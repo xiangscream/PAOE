@@ -180,7 +180,7 @@ class CodexContextHookTests(unittest.TestCase):
     def test_stop_continues_once_without_completing_task(self):
         before=self.todo.read_bytes()
         first=self.invoke(self.stop_event())
-        self.assertEqual(first,{'decision':'block','reason':'Read the next original'})
+        self.assertEqual(first,{})
         self.assertEqual(self.invoke(self.stop_event()),{})
         self.assertEqual(self.invoke(self.stop_event(True)),{})
         self.assertEqual(self.todo.read_bytes(),before)
@@ -213,7 +213,7 @@ class CodexContextHookTests(unittest.TestCase):
         try:
             result=self.invoke(self.stop_event(True),'--cat-url',f'http://127.0.0.1:{server.server_port}')
             self.assertEqual(result,{})
-            self.assertEqual(writes,[('/api/rooms/open/members/S010/progress',{'presence':'offline'})])
+            self.assertEqual(writes,[])
         finally:
             server.shutdown();server.server_close();worker.join()
 

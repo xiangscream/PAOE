@@ -5,8 +5,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"))
-from paos_phase_stop import on_stop
-from paos_todo import render_todo
+from paos_phase_stop import executable_tasks, on_stop
+from paos_todo import parse_todo, render_todo
 
 
 class PhaseStopTests(unittest.TestCase):
@@ -36,34 +36,27 @@ class PhaseStopTests(unittest.TestCase):
                        task_id="", interrupted=False, reentry=args.pop("reentry", False),
                        waiting_human=False, client=self.client, **args)
 
-    def test_inflight_description_does_not_globally_stop_or_flicker_presence(self):
-        for value in ("无。", "S034 is preparing a report", "background job is running"):
-            self.todo(inflight=value)
-            result = self.stop(event=value)
-            self.assertEqual(result["action"], "continue")
-            self.assertEqual(result["rooms_offline"], [])
+    def test_common_stop_never_continues_or_changes_cat(self):
+        self.todo()
+        before = (self.home / 'TODO.md').read_bytes()
+        for event, reentry in [('native-1', False), ('native-1', True), ('native-2', False)]:
+            result = self.stop(event=event, reentry=reentry)
+            self.assertEqual((result['action'], result['reason']), ('stop', 'automatic_continuation_retired'))
+            self.assertEqual(result['rooms_offline'], [])
+            self.assertFalse(result['presence_checked'])
         self.assertEqual(self.writes, [])
+        self.assertEqual((self.home / 'TODO.md').read_bytes(), before)
+        self.assertFalse((self.base / 'Data').exists())
 
-    def test_waiting_current_skips_to_independent_task(self):
+    def test_shared_eligibility_still_skips_waiting_to_independent_task(self):
         self.todo([dict(id="T1", title="Main", state="doing"), dict(id="T2", title="Independent", state="todo")],
                   waiting="Waiting for original author")
-        result = self.stop()
-        self.assertEqual(result["task_id"], "T2")
-        self.assertIn("T2", result["next_action"])
-        self.assertEqual(self.writes, [])
+        todo = parse_todo((self.home / 'TODO.md').read_text(encoding='utf-8'))
+        self.assertEqual([t['id'] for t in executable_tasks(todo)], ['T2'])
 
-    def test_real_waiting_and_reentry_keep_existing_stop_boundary(self):
-        self.todo(waiting="Human input")
-        result = self.stop()
-        self.assertEqual(result["action"], "stop")
-        self.assertEqual(result["rooms_offline"], ["one"])
-        self.assertEqual(self.stop(reentry=True)["reason"], "reentry")
-
-    def test_same_native_event_is_not_reissued(self):
-        self.todo()
-        self.assertEqual(self.stop()["action"], "continue")
-        self.assertEqual(self.stop()["reason"], "already_observed")
-        self.assertEqual(self.stop(event="native-2")["action"], "continue")
+    def test_empty_event_is_still_rejected(self):
+        with self.assertRaises(ValueError):
+            self.stop(event='')
 
 
 if __name__ == "__main__":
