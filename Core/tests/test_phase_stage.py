@@ -322,9 +322,9 @@ class StageCliTests(unittest.TestCase):
     def test_stop_only_continues_active_unblocked_work_once(self):
         args = ["context", "stop", "S010", "--event", "run.1"]
         presence = self.cli(*args, "--presence-only")
-        self.assertEqual((presence["action"], presence["reason"]), ("stop", "presence_only"))
+        self.assertEqual((presence["action"], presence["reason"]), ("stop", "automatic_continuation_retired"))
         self.assertEqual(self.cli(*args, "--interrupted")["action"], "stop")
-        self.assertEqual(self.cli(*args)["action"], "continue")
+        self.assertEqual(self.cli(*args)["action"], "stop")
         self.assertEqual(self.cli(*args)["action"], "stop")
         self.assertEqual(self.cli(*args, "--reentry")["action"], "stop")
         self.assertEqual(parse_todo(self.todo.read_text(encoding="utf8"))["tasks"][0]["state"], "doing")

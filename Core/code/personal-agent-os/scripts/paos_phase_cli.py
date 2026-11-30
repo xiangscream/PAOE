@@ -52,7 +52,7 @@ def add_phase_parsers(sub):
         help="CAT endpoint for a governed role in this Task; default CAT_BASE_URL or "
              "http://127.0.0.1:8870",
     )
-    stop = ctx.add_parser("stop", help="End room presence and decide on one continuation")
+    stop = ctx.add_parser("stop", help="Retired automatic continuation entry; returns stop")
     stop.add_argument("home")
     stop.add_argument("--event", required=True)
     stop.add_argument("--task", default="")
