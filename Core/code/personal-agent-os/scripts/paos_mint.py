@@ -42,10 +42,13 @@ def reserve(data, home, key, source='', request_id=''):
         previous = [db.execute('SELECT * FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
                                (home, k)).fetchone() for k in keys]
         if any(previous):
+            auto_recheck = (not request_id and previous[0] and not any(previous[1:])
+                            and previous[0]['status'] == 'suppressed'
+                            and json.loads(previous[0]['receipt']).get('reason') == 'responsibility_changed_before_submit')
             # A new explicit check can revisit a rejection, never a submitted
             # or unknown call. Replaying the same explicit request is inert.
-            if not request_id or any(r and (r['status'] not in {'rejected', 'suppressed'}
-                or json.loads(r['receipt']).get('check_request_id') == request_id) for r in previous):
+            if not auto_recheck and (not request_id or any(r and (r['status'] not in {'rejected', 'suppressed'}
+                or json.loads(r['receipt']).get('check_request_id') == request_id) for r in previous)):
                 return False
         for k in keys:
             db.execute('INSERT OR REPLACE INTO mint_runs VALUES(?,?,?,?)',
@@ -290,6 +293,9 @@ class MintRunner:
             available = executable_tasks(fresh)
             # A timer resumes an executable responsibility. A new explicit
             # delivery is input even when its recipient is waiting for it.
+            from paos_presence import time_eligible
+            if task_id and not time_eligible(self.data, target, task_id, now):
+                continue
             eligible = any(t['id'] == task_id for t in available) if task_id else True
             if task_id:
                 p_id = json.loads(key)[2]

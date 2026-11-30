@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
 import test_history_archive as fixtures
@@ -171,6 +171,43 @@ class MintTests(unittest.TestCase):
         self.assertEqual(result[0]['status'], 'submitted')
         self.assertIn('RUN', self.wake.call_args.args[2])
         self.assertNotIn('WAIT', self.wake.call_args.args[2])
+
+    def test_due_timer_waits_for_explicit_earliest_and_then_runs(self):
+        from paos_presence import set_earliest
+        self.point()
+        set_earliest(self.f.data, self.ident, 'RUN', (self.now + timedelta(hours=1)).isoformat())
+        runner = self.runner()
+        self.assertEqual(runner.step(self.now), [])
+        self.wake.assert_not_called()
+        self.assertEqual(runner.step(self.now + timedelta(hours=1))[0]['status'], 'submitted')
+        self.wake.assert_called_once()
+
+    def test_sleep_reservation_cancelled_before_submit_remains_eligible(self):
+        from paos_data_paths import contact_store_path
+        import paos_presence
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}), encoding='utf-8')
+        active = paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                                   generation=active['generation'])
+        original = paos_presence.runnable_node
+        count = 0
+        def change_before_send(*args):
+            nonlocal count
+            count += 1
+            if count == 2:
+                paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+            return original(*args)
+        with patch.object(paos_presence, 'runnable_node', side_effect=change_before_send):
+            result = self.runner().step(self.now)
+        self.assertEqual(result[0]['status'], 'suppressed')
+        self.wake.assert_not_called()
+        current = paos_presence.read(self.f.data, self.ident, 'session-one')
+        paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                                   generation=current['generation'])
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+        self.wake.assert_called_once()
 
     def test_ordinary_text_and_future_save_do_not_wake(self):
         self.put([dict(id='RUN', title='Original', state='doing', notify_after=[
