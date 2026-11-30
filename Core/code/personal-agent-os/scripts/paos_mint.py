@@ -42,10 +42,13 @@ def reserve(data, home, key, source='', request_id=''):
         previous = [db.execute('SELECT * FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
                                (home, k)).fetchone() for k in keys]
         if any(previous):
+            auto_recheck = (not request_id and previous[0] and not any(previous[1:])
+                            and previous[0]['status'] == 'suppressed'
+                            and json.loads(previous[0]['receipt']).get('reason') == 'responsibility_changed_before_submit')
             # A new explicit check can revisit a rejection, never a submitted
             # or unknown call. Replaying the same explicit request is inert.
-            if not request_id or any(r and (r['status'] not in {'rejected', 'suppressed'}
-                or json.loads(r['receipt']).get('check_request_id') == request_id) for r in previous):
+            if not auto_recheck and (not request_id or any(r and (r['status'] not in {'rejected', 'suppressed'}
+                or json.loads(r['receipt']).get('check_request_id') == request_id) for r in previous)):
                 return False
         for k in keys:
             db.execute('INSERT OR REPLACE INTO mint_runs VALUES(?,?,?,?)',
@@ -290,6 +293,9 @@ class MintRunner:
             available = executable_tasks(fresh)
             # A timer resumes an executable responsibility. A new explicit
             # delivery is input even when its recipient is waiting for it.
+            from paos_presence import time_eligible
+            if task_id and not time_eligible(self.data, target, task_id, now):
+                continue
             eligible = any(t['id'] == task_id for t in available) if task_id else True
             if task_id:
                 p_id = json.loads(key)[2]
@@ -318,13 +324,59 @@ class MintRunner:
                 continue
             self.observed.add(observed)
             groups.setdefault(target, []).append((key, source, shared))
+        # Sleeping opens eligibility; it does not itself constitute progress.
+        from paos_presence import bound_target, runnable_node
+        for target, doc in self.docs.items():
+            if only_home is not None and target != only_home:
+                continue
+            home = self.homes[target]
+            if target in self.paused or (self.data / 'mint-paused' / target).is_file():
+                continue
+            try:
+                binding = bound_target(self.installation, home)
+            except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                continue
+            try:
+                fresh = home_todo(home)
+            except (OSError, ValueError, TodoProblem) as error:
+                self.emit({'home': target, 'status': 'unavailable', 'error': str(error)})
+                continue
+            node = runnable_node(self.data, target, binding['session_id'], fresh, now)
+            if node is None or not reserve(self.data, target, node['key'], node['source'], request_id=request_id):
+                continue
+            targets[target] = home
+            groups.setdefault(target, []).append((node['key'], node['task_id'], node['source']))
         for target, points in groups.items():
             home = targets[target]
+            sleep_points = [p for p in points if json.loads(p[0])[0] == 'sleep']
+            if sleep_points:
+                try:
+                    binding = bound_target(self.installation, home)
+                    fresh = home_todo(home)
+                    latest = runnable_node(self.data, target, binding['session_id'], fresh, now)
+                except (OSError, ValueError, TodoProblem, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                    latest = None
+                if (target in self.paused or (self.data / 'mint-paused' / target).is_file()
+                        or latest is None or latest['key'] != sleep_points[0][0]):
+                    for key, _, shared in sleep_points:
+                        row = finish(self.data, target, key, {'accepted': False, 'suppressed': True,
+                                                             'reason': 'responsibility_changed_before_submit'})
+                        if shared:
+                            with ledger(self.data) as db:
+                                db.execute('DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status=?',
+                                           (target, 'source:' + shared, 'uncertain'))
+                        self.emit(row)
+                        rows.append(row)
+                    points = [p for p in points if p not in sleep_points]
+                    if not points:
+                        continue
             references = []
             for key, source, shared in points:
                 parts = json.loads(key)
                 if parts[0] == 'at':
                     references.append(f"本人Task {parts[1]}，检查点 {parts[2]}，来源 {source}")
+                elif parts[0] == 'sleep':
+                    references.append(f"本人Task {parts[2]}，请读取原TODO和业务来源后继续。")
                 else:
                     owner, source_task, item, event = parts
                     references.append(f"来源工位 {owner} / Task {source_task}，{item['when']}：{source}；原事件 {shared or event}")
@@ -370,9 +422,102 @@ def add_parser(sub):
         cmd.add_argument('home')
         if name == 'pause':
             cmd.add_argument('--reason', required=True)
+    presence = commands.add_parser('presence', help='Report the bound original session state')
+    presence.add_argument('home')
+    presence.add_argument('--session', required=True)
+    presence.add_argument('--state', choices=['active', 'sleeping'], required=True)
+    presence.add_argument('--generation', type=int)
+    earliest = commands.add_parser('earliest', help='Set an explicit earliest executable time')
+    earliest.add_argument('home')
+    earliest.add_argument('--task', required=True)
+    earliest.add_argument('--at', required=True)
+    clear_gate = commands.add_parser('earliest-clear', help='Remove an explicit earliest executable time')
+    clear_gate.add_argument('home')
+    clear_gate.add_argument('--task', required=True)
+    presence_status = commands.add_parser('presence-status', help='Read the bound session state and last automatic attempt')
+    presence_status.add_argument('home')
+    node = commands.add_parser('node-register', help='Register an explicit business checkpoint')
+    node.add_argument('home')
+    node.add_argument('--task', required=True)
+    node.add_argument('--id', required=True)
+    node.add_argument('--artifact', required=True)
+    node.add_argument('--source-ref', default='', help='Exact Task Mail or CAT event shared with explicit contact')
+    for action in ('reload-register', 'reload-read'):
+        reload_cmd = commands.add_parser(action, help='Register or acknowledge explicit original reread')
+        reload_cmd.add_argument('home')
+        reload_cmd.add_argument('--session', required=True)
+        reload_cmd.add_argument('--id', required=True)
+        reload_cmd.add_argument('--source', action='append', required=True)
+    reload_list = commands.add_parser('reload-list', help='Show pending explicit rereads for the bound session')
+    reload_list.add_argument('home')
+    reload_list.add_argument('--session', required=True)
 
 
 def execute(args, installation):
+    if args.mint_command == 'reload-list':
+        from paos_presence import bound_target, pending_reload
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        if bound_target(installation, home)['session_id'] != args.session:
+            raise ValueError('原会话与本人绑定不一致')
+        data = effective_data_root(load_installation_descriptor(installation))
+        return {'ok': True, 'home': home['home_id'], 'pending': pending_reload(data, home['home_id'], args.session)}
+    if args.mint_command == 'node-register':
+        from paos_presence import register_node
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        _, _, _, task = task_snapshot(home, args.task)
+        if task['state'] in {'done', 'cancelled'}:
+            raise ValueError('已结束Task不能登记业务节点')
+        artifact = Path(args.artifact)
+        if not artifact.is_absolute():
+            artifact = Path(home['project_root'] or home['home_path']) / artifact
+        data = effective_data_root(load_installation_descriptor(installation))
+        register_node(data, home['home_id'], task, args.id, artifact.resolve(), args.source_ref)
+        return {'ok': True, 'home': home['home_id'], 'task': args.task, 'id': args.id}
+    if args.mint_command == 'earliest-clear':
+        from paos_presence import clear_earliest
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        task_snapshot(home, args.task)
+        data = effective_data_root(load_installation_descriptor(installation))
+        clear_earliest(data, home['home_id'], args.task)
+        return {'ok': True, 'home': home['home_id'], 'task': args.task, 'earliest': None}
+    if args.mint_command == 'presence-status':
+        from paos_presence import bound_target, read as read_presence, runnable_node
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        target = bound_target(installation, home)
+        data = effective_data_root(load_installation_descriptor(installation))
+        presence = read_presence(data, home['home_id'], target['session_id'])
+        node = runnable_node(data, home['home_id'], target['session_id'], home_todo(home), datetime.now(timezone.utc))
+        last = None
+        if node:
+            with ledger(data) as db:
+                row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                 (home['home_id'], node['key'])).fetchone()
+                last = dict(row) if row else None
+        return {'ok': True, 'home': home['home_id'], 'presence': presence, 'node': node, 'attempt': last}
+    if args.mint_command in {'reload-register', 'reload-read'}:
+        from paos_presence import acknowledge_reload, bound_target, register_reload
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        if bound_target(installation, home)['session_id'] != args.session:
+            raise ValueError('原会话与本人绑定不一致')
+        data = effective_data_root(load_installation_descriptor(installation))
+        operation = register_reload if args.mint_command == 'reload-register' else acknowledge_reload
+        state = operation(data, home['home_id'], args.session, args.id, args.source)
+        return {'ok': True, 'home': home['home_id'], 'id': args.id, 'state': state}
+    if args.mint_command == 'earliest':
+        from paos_presence import set_earliest
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        _, _, _, task = task_snapshot(home, args.task)
+        if task['state'] in {'done', 'cancelled'}:
+            raise ValueError('已结束Task不能登记最早执行时间')
+        data = effective_data_root(load_installation_descriptor(installation))
+        set_earliest(data, home['home_id'], args.task, args.at)
+        return {'ok': True, 'home': home['home_id'], 'task': args.task, 'earliest': args.at}
+    if args.mint_command == 'presence':
+        from paos_presence import report_bound
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        data = effective_data_root(load_installation_descriptor(installation))
+        return {'ok': True, **report_bound(installation, data, home, args.session,
+                                           args.state, generation=args.generation)}
     if args.mint_command in {'pause', 'resume'}:
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         data = effective_data_root(load_installation_descriptor(installation))

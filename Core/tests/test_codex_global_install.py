@@ -23,7 +23,18 @@ class GlobalInstallTests(unittest.TestCase):
         self.fixture = self.base.fixture
         self.sessions = ['own-session'] + [f'global-{n:02}' for n in range(2, 12)] + ['global-rooter']
         self.base.prepare()
-        install.apply(self.base.packet)
+        # Retain the actual three-event packet shape produced by older releases.
+        plan_path = self.base.packet / 'plan.json'
+        plan = json.loads(plan_path.read_bytes())
+        candidate_path = self.base.packet / 'candidate.json'
+        candidate = json.loads(candidate_path.read_bytes())
+        legacy = install.selected_groups(plan['sessions'], plan['installation_file'], plan['cat_url'],
+                                         plan['router'], legacy_stop=True)['Stop']
+        plan['managed_slots']['Stop'] = len(candidate['hooks']['Stop'])
+        candidate['hooks']['Stop'].append(legacy)
+        plan_path.write_bytes(install.encode(plan))
+        candidate_path.write_bytes(install.encode(candidate))
+        self.base.hooks.write_bytes(install.encode(candidate))
         self.prior_bytes = self.base.hooks.read_bytes()
         self.packet = self.root / 'global-packet'
 
@@ -42,6 +53,9 @@ class GlobalInstallTests(unittest.TestCase):
         slots, _ = install.previous_slots(self.base.packet)
         count = 0
         for event, groups in current['hooks'].items():
+            if event == 'Stop':
+                self.assertEqual(candidate['hooks'][event], [g for i, g in enumerate(groups) if i != slots[event]])
+                continue
             self.assertEqual(len(candidate['hooks'][event]), len(groups))
             for index, group in enumerate(groups):
                 got = candidate['hooks'][event][index]
@@ -52,7 +66,7 @@ class GlobalInstallTests(unittest.TestCase):
                     self.assertNotIn('--mode', command)
                 else:
                     self.assertEqual(got, group)
-        self.assertEqual(count, 3)
+        self.assertEqual(count, 2)
         self.assertEqual(self.base.hooks.read_bytes(), before)
         install.apply(self.packet)
         install.apply(self.packet, restore=True)
@@ -100,6 +114,15 @@ class GlobalInstallTests(unittest.TestCase):
             install.apply(self.packet)
         self.assertEqual(self.base.hooks.read_bytes(), self.prior_bytes)
 
+    def test_upgrade_accepts_owner_already_removing_legacy_stop(self):
+        current = json.loads(self.prior_bytes)
+        current['hooks']['Stop'].pop(1)
+        self.base.hooks.write_bytes(install.encode(current))
+        self.upgrade()
+        candidate = json.loads((self.packet / 'candidate.json').read_bytes())
+        self.assertEqual(candidate['hooks']['Stop'], current['hooks']['Stop'])
+        install.apply(self.packet)
+
     def test_public_cli_accepts_twelve_sessions_and_retained_packet(self):
         command = [sys.executable, '-X', 'utf8', str(install.ROUTER.with_name('paos_codex_hook_install.py')),
                    'prepare', '--hooks-file', str(self.base.hooks), '--packet', str(self.packet),
@@ -145,7 +168,7 @@ class GlobalInstallTests(unittest.TestCase):
         self.upgrade()
         config = json.loads((self.packet / 'candidate.json').read_bytes())
         handler = config['hooks']['UserPromptSubmit'][1]['hooks'][0]['command']
-        stop_handler = config['hooks']['Stop'][1]['hooks'][0]['command']
+        self.assertEqual(config['hooks']['Stop'], self.base.original['hooks']['Stop'])
         for session, ident in zip(self.sessions, homes + ['rooter-001']):
             with self.subTest(home=ident):
                 event = dict(hook_event_name='UserPromptSubmit', session_id=session)
@@ -154,14 +177,6 @@ class GlobalInstallTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 response = json.loads(result.stdout)
                 self.assertIn('ONLY-' + ident, response['hookSpecificOutput']['additionalContext'])
-                event = dict(hook_event_name='Stop', session_id=session, turn_id='native-one', stop_hook_active=False)
-                responses = []
-                for _ in range(2):
-                    result = subprocess.run(stop_handler, input=json.dumps(event), capture_output=True,
-                        text=True, encoding='utf8', env=self.base.env, timeout=20)
-                    responses.append(json.loads(result.stdout))
-                self.assertEqual(responses[0].get('decision'), 'block')
-                self.assertEqual(responses[1], {})
         for session in ('unregistered', 'registered-but-unselected'):
             if session.startswith('registered'):
                 targets['S010']['session_id'] = session
