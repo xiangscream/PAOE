@@ -71,6 +71,11 @@ CAT signals use the existing content journal; `mint_runs` reserves native calls
 before submission and shares exact Mail source identities with normal reminders.
 No transport, business completion state, or per-Harness scheduler is added.
 
+`paos_presence.py` keeps explicit bound-session turn presence, earliest-time
+gates, artifact-backed business nodes and explicit reread registrations in the
+existing local journal. The same consumer evaluates sleeping responsibilities;
+registration alone does not claim a reread or business completion.
+
 | Module(s) | Why retained | Important boundary |
 | --- | --- | --- |
 | `paos.py`, `paos_orient.py` | CLI command dispatch and human-readable current entry | No parallel Project database |

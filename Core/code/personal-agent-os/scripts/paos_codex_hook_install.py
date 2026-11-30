@@ -19,7 +19,7 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf8')
 
 
-def selected_groups(sessions, installation, cat_url, router=ROUTER):
+def selected_groups(sessions, installation, cat_url, router=ROUTER, *, legacy_stop=False):
     if not sessions or any(not re.fullmatch(r'[A-Za-z0-9_-]+', s) for s in sessions) or len(set(sessions)) != len(sessions):
         raise ValueError('Provide distinct exact native session IDs')
     args = [sys.executable, '-X', 'utf8', '-B', str(router),
@@ -29,7 +29,8 @@ def selected_groups(sessions, installation, cat_url, router=ROUTER):
     if cat_url:
         args.extend(['--cat-url', cat_url])
     groups = {}
-    for event in ('SessionStart', 'UserPromptSubmit', 'Stop'):
+    events = ('SessionStart', 'UserPromptSubmit', 'Stop') if legacy_stop else ('SessionStart', 'UserPromptSubmit')
+    for event in events:
         handler = dict(type='command', command=subprocess.list2cmdline(args), timeout=30)
         if event != 'Stop':
             handler['additionalContextLimit'] = 0
@@ -48,12 +49,20 @@ def previous_slots(packet):
         raise ValueError('Unknown previous installation packet')
     original = json.loads((packet / 'original.json').read_bytes())
     installed = json.loads((packet / 'candidate.json').read_bytes())
-    expected = selected_groups(plan['sessions'], plan['installation_file'], plan['cat_url'], plan['router'])
     slots = plan.get('managed_slots')
+    events = slots.keys() if slots is not None else ('SessionStart', 'UserPromptSubmit', 'Stop')
+    expected = selected_groups(plan['sessions'], plan['installation_file'], plan['cat_url'], plan['router'],
+                               legacy_stop='Stop' in events)
     if slots is None:  # Existing 2cf6327 packet appended one group to each event.
         slots = {event: len(original['hooks'].get(event, [])) for event in expected}
     if set(slots) != set(expected) or any(type(i) is not int or i < 0 for i in slots.values()):
         raise ValueError('Previous packet has invalid managed definition positions')
+    if plan.get('upgrade_from'):
+        rebuilt = build(original, plan['sessions'], plan['installation_file'], plan['cat_url'],
+                        upgrade_from=plan['upgrade_from'])
+        if rebuilt != installed:
+            raise ValueError('Previous candidate differs from its recorded selection')
+        return slots, expected
     rebuilt = copy.deepcopy(original)
     for event, group in expected.items():
         groups = rebuilt['hooks'].setdefault(event, [])
@@ -80,9 +89,16 @@ def build(original, sessions, installation, cat_url=None, *, upgrade_from=None):
         slots, previous = previous_slots(upgrade_from)
         for event, index in slots.items():
             groups = hooks.get(event, [])
+            if event == 'Stop' and previous[event] not in groups:
+                # The installation owner may already have removed the old Stop.
+                # Unknown or modified PAOE handlers are still rejected below.
+                continue
             if index >= len(groups) or groups[index] != previous[event]:
                 raise ValueError(f'Installed PAOE definition conflict: {event}:{index}')
-            groups[index] = {'hooks': []}  # Replace in place; other definitions never move.
+            if event == 'Stop':
+                groups.pop(index)  # Remove only the previously recorded PAOE handler.
+            else:
+                groups[index] = {'hooks': []}
     found = {}
     for event, groups in hooks.items():
         for group in groups:
@@ -136,9 +152,9 @@ def prepare(hooks_file, packet, sessions, installation, cat_url=None, *, upgrade
     original = hooks_file.read_bytes()
     upgrade_from = str(Path(upgrade_from).resolve()) if upgrade_from else None
     candidate = build(json.loads(original), sessions, installation, cat_url, upgrade_from=upgrade_from)
-    slots = (previous_slots(upgrade_from)[0] if upgrade_from else
+    slots = ({event: index for event, index in previous_slots(upgrade_from)[0].items() if event != 'Stop'} if upgrade_from else
              {event: len(json.loads(original)['hooks'].get(event, []))
-              for event in ('SessionStart', 'UserPromptSubmit', 'Stop')})
+              for event in ('SessionStart', 'UserPromptSubmit')})
     packet.mkdir(parents=True, exist_ok=False)
     (packet / 'original.json').write_bytes(original)
     (packet / 'candidate.json').write_bytes(encode(candidate))

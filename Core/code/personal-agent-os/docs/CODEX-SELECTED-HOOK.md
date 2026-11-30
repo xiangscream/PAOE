@@ -11,11 +11,11 @@ personal thread ID is built into shared code. It does not install itself.
 | startup/resume | Original handler retained; appended adapter checks the Owner receiver and reads context | Unchanged original handler once |
 | UserPromptSubmit | Original handler retained; appended adapter checks the Owner receiver and reads context | Unchanged original handler once |
 | compact | One new adapter invocation | Empty result; no installation/context/receiver access |
-| Stop | One new adapter invocation, existing STOP and turn dedup unchanged | Empty result; no PAOE stop action |
+| Stop | No PAOE automatic continuation handler is installed | Existing unrelated handlers unchanged |
 
-All existing definitions and their event/group/handler positions are preserved,
-including both original preparation commands and unrelated Stop hooks. Only new
-groups are appended. Before the appended definitions are trusted, the host can
+Original preparation commands and unrelated Stop hooks are preserved. An upgrade
+from a retained older packet removes only its recorded PAOE Stop handler.
+Before the appended definitions are trusted, the host can
 continue running the exact original trusted definitions for every session. After
 review, the selected adapter runs the existing Owner preparation check and one
 context read for each reading event. Both handlers can reuse the same healthy
@@ -117,8 +117,8 @@ selected, S052 example and unregistered sessions. The pre-review test selects on
 the unchanged definitions at their original positions, modelling the documented
 host rule that unreviewed definitions are skipped; it is not a live trust-UI test.
 It checks the selected preparation route when the original hook is unavailable,
-native-event Owner preparation, the missing-connection instruction, one context read, one Stop
-action, unchanged old output, STOP/owner guards, full-byte restoration,
+native-event Owner preparation, the missing-connection instruction, one context read,
+absence of a new Stop handler, unchanged old output, STOP/owner guards, full-byte restoration,
 unrelated fields, and conflict refusal. The
 original 13 adapter tests remain separate.
 

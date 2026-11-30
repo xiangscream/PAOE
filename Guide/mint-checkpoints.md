@@ -2,6 +2,24 @@
 
 铸币程序读取原TODO中的安排，由现有 `content watch` 托管，经已有Contact向原会话提醒一次。Task与成果仍由本人维护；程序不替人判业务完成、不拉起离线App，也不依赖各Harness的Stop续工Hook。
 
+## 会话状态与休眠接续
+
+本人开工时登记原Contact绑定的会话，保留回执的generation；正常结束前先保存成果和TODO，再用同一generation登记休眠：
+
+```text
+paos mint presence S034 --session 原会话ID --state active
+paos mint presence S034 --session 原会话ID --state sleeping --generation 回执序号
+paos mint presence-status S034
+```
+
+新回合登记后，旧序号的休眠上报会被拒绝。程序只将已登记休眠且本人TODO仍有可执行责任的节点送进既有提醒通道；回合序号与普通改字不构成新业务节点。已受理或结果不明的同一节点不自动重发。Stop、mint pause及Task waiting保持各自含义；App停止按钮不会自动登记休眠。上报active后异常中断留下的active需本人核对，不能按超时推定休眠。
+
+真实推进后，除正式阶段交付外，本人也可为已有成果显式登记一次业务节点：`paos mint node-register S034 --task T1 --id N1 --artifact Works/example/result.md`。ID绑定该成果及当前正式阶段，重复登记同一节点不会重复投递；普通改字或换回合不产生新节点。若该节点与Task已关联的某封Mail或CAT事件是同一事件，可同时传 `--source-ref` 和准确来源，使原直接提醒与休眠续工共享一次提交记录。
+
+明确某项任务到指定时间才可执行，用 `paos mint earliest S034 --task T1 --at 2030-01-01T09:00:00+08:00`；用 `paos mint earliest-clear S034 --task T1` 撤销该条件。普通waiting不会被时间自动解除，未来回看检查点也不阻止当前可做的工作。
+
+主动压缩前固化下一步和原件，用 `paos mint reload-register S034 --session 原会话ID --id R1 --source ENTRY.md --source TODO.md` 登记；恢复后用 `paos mint reload-list S034 --session 原会话ID` 查看待重读项，实际读完原件后以相同参数执行 `reload-read` 核销。该登记本身不触发压缩或盲目注入；可验证的宿主恢复信号需沿实际接线判断。
+
 ## 先有安排，再进入业务
 
 给本人已有Task登记准确时间和业务来源：

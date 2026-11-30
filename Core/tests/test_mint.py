@@ -52,6 +52,126 @@ class MintTests(unittest.TestCase):
         self.assertIn('ENTRY.md', self.wake.call_args.args[2])
         self.assertEqual(read_todo(self.path / 'TODO.md')['tasks'][0]['state'], 'doing')
 
+    def test_presence_cli_uses_registered_contact_and_rejects_other_session(self):
+        from paos_data_paths import contact_store_path
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}),
+                         encoding='utf-8')
+        scripts = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+        def invoke(*args):
+            return subprocess.run([sys.executable, '-B', '-X', 'utf8', str(scripts / 'paos.py'),
+                '--installation-file', str(self.f.install), '--json', 'mint', 'presence', self.ident,
+                *args], capture_output=True, text=True, encoding='utf-8', timeout=20)
+        bad = invoke('--session', 'other', '--state', 'active')
+        self.assertNotEqual(bad.returncode, 0)
+        good = invoke('--session', 'session-one', '--state', 'active')
+        self.assertEqual(good.returncode, 0, good.stderr)
+        active = json.loads(good.stdout)
+        self.assertEqual(active['state'], 'active')
+        sleeping = invoke('--session', 'session-one', '--state', 'sleeping',
+                          '--generation', str(active['generation']))
+        self.assertEqual(sleeping.returncode, 0, sleeping.stderr)
+        self.assertEqual(json.loads(sleeping.stdout)['state'], 'sleeping')
+
+    def test_sleep_continuation_once_per_actual_node_across_runner_restarts(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}),
+                         encoding='utf-8')
+        active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                     generation=active['generation'])
+        result = self.runner().step(self.now)
+        self.assertEqual(result[0]['status'], 'submitted')
+        self.assertEqual(self.runner().step(self.now), [])
+        active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                     generation=active['generation'])
+        self.assertEqual(self.runner().step(self.now), [])
+        self.wake.assert_called_once()
+
+    def test_sleep_pause_and_uncertain_are_not_retried(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}),
+                         encoding='utf-8')
+        active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                     generation=active['generation'])
+        self.assertEqual(self.runner(paused=[self.ident]).step(self.now), [])
+        self.wake.assert_not_called()
+        self.wake.return_value = {'accepted': None}
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'uncertain')
+        self.assertEqual(self.runner().step(self.now, request_id='EXPLICIT'), [])
+        self.wake.assert_called_once()
+
+    def test_sleep_node_and_explicit_reminder_share_exact_source_in_either_order(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import register_node, report_bound
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}), encoding='utf-8')
+        for index, explicit_first in enumerate((True, False)):
+            task_id, source = 'T' + str(index), 'mail:EXACT-' + str(index)
+            self.put([dict(id=task_id, title='Work', state='doing', source_refs=[source])])
+            task = read_todo(self.path / 'TODO.md')['tasks'][0]
+            artifact = self.f.vault / ('result-' + str(index) + '.md')
+            artifact.write_text('actual result', encoding='utf-8')
+            register_node(self.f.data, self.ident, task, 'N', artifact, source)
+            active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+            report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping', generation=active['generation'])
+            explicit = Mock(return_value={'accepted': True})
+            before = self.wake.call_count
+            if explicit_first:
+                self.assertTrue(reminder_once(self.f.install, self.ident, source, explicit)['accepted'])
+                self.assertEqual(self.runner().step(self.now), [])
+            else:
+                self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+                self.assertFalse(reminder_once(self.f.install, self.ident, source, explicit)['accepted'])
+            self.assertEqual(self.wake.call_count - before, 0 if explicit_first else 1)
+            self.assertEqual(explicit.call_count, 1 if explicit_first else 0)
+
+    def test_sleep_continuation_new_formal_stage_is_a_new_node(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}),
+                         encoding='utf-8')
+        active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                     generation=active['generation'])
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+        self.f.vault.joinpath('out.md').write_text('Actual stage result', encoding='utf-8')
+        deliver(self.f.data, self.home, task_id='RUN', operation='NEW-STAGE', artifacts=['out.md'],
+                intents=['out.md'], result='Actual result', next_action='Continue', waiting='', current=False)
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+        self.assertEqual(self.wake.call_count, 2)
+
+    def test_sleep_time_gate_does_not_override_business_waiting(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound, set_earliest
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}), encoding='utf-8')
+        self.put([dict(id='WAIT', title='Await approval', state='doing', waiting='Human approval'),
+                  dict(id='RUN', title='Only time gate', state='doing')])
+        active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                     generation=active['generation'])
+        set_earliest(self.f.data, self.ident, 'WAIT', self.now.isoformat())
+        set_earliest(self.f.data, self.ident, 'RUN', (self.now + timedelta(hours=1)).isoformat())
+        self.assertEqual(self.runner().step(self.now), [])
+        result = self.runner().step(self.now + timedelta(hours=1))
+        self.assertEqual(result[0]['status'], 'submitted')
+        self.assertIn('RUN', self.wake.call_args.args[2])
+        self.assertNotIn('WAIT', self.wake.call_args.args[2])
+
     def test_ordinary_text_and_future_save_do_not_wake(self):
         self.put([dict(id='RUN', title='Original', state='doing', notify_after=[
             dict(to=self.ident, when='完成后', source_ref='original')])])
@@ -573,6 +693,23 @@ class MintObserverTests(unittest.TestCase):
         self.addCleanup(watcher.close)
         self.assertIn(f.rooter, watcher.streams)
         return f, project_home, wake, watcher
+
+    def test_sleeping_registered_session_is_consumed_by_existing_observer(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound
+        f, home, wake, watcher = self.start_observer()
+        store = contact_store_path(f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({'S031': {'runtime': 'codex', 'session_id': 'original-session'}}), encoding='utf-8')
+        ref = dict(home_kind='project_agent', home_id='S031', project_id='3002',
+                   home_path=str(home), project_root=str(f.project))
+        turn = report_bound(f.install, f.data, ref, 'original-session', 'active')
+        report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
+        f.wait_for(lambda: wake.call_count == 1, watcher)
+        for _ in range(3):
+            watcher.step()
+        self.assertEqual(wake.call_count, 1)
+        self.assertIn('RUN', wake.call_args.args[2])
 
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
         from paos_content import list_changes
