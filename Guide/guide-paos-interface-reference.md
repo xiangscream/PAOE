@@ -37,6 +37,7 @@ Rooter 使用 `attention rooter-show`。`inbox` 给待处理优先的 Mail 短�
 
 TODO 写入走 `attention todo-update/todo-write`，Rooter 使用对应 `rooter-*` 命令；
 现行格式为 `paos-todo/v4`：身份 frontmatter、自由 Markdown 的 Pinned、Current 小字段和 Tasks 标准勾选列表。
+`Current.doing` 是本人填写的可选当前动作，Markdown 中写作 `Doing`。工位与 Rooter 可用 `--set "doing=正在核对原件"` 更新，或用 `--set "doing="` 清空。成员摘要和详情读取同一原句；旧 TODO 无该字段时返回空字符串。目标、下一步和等待各自保留。
 `attention takeover` 把一条 Mail 输入接到当前工作，随后 `attention handle`
 记录具体处理结果。没有新增原始要求、项目概览或全局待办表。
 

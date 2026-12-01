@@ -46,6 +46,25 @@ class ObsidianBridgeTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(dashboard["project"], "1001")
 
+    def test_member_summary_and_detail_read_the_same_optional_current_action(self):
+        from paos_todo import update_todo_current
+
+        home_id = "1001-s001"
+        path = self.vault / "Workstations" / home_id / "TODO.md"
+        for doing in ("", "核对第一章引文", ""):
+            update_todo_current(path, {"doing": doing, "waiting": "另一项等回复"})
+            original = path.read_bytes()
+            status, dashboard = self.call("GET", "/api/dashboard")
+            self.assertEqual(status, 200)
+            summary = next(row for row in dashboard["agents"] if row["id"] == home_id)
+            status, detail = self.call("GET", "/api/agent/" + home_id)
+            self.assertEqual(status, 200)
+            self.assertEqual(summary["doing"], doing)
+            self.assertEqual(summary["waiting"], "另一项等回复")
+            for field in ("objective", "doing", "next_action", "waiting", "updated_at"):
+                self.assertEqual(summary[field], detail[field])
+            self.assertEqual(original, path.read_bytes())
+
     def test_project_dashboard_never_calls_configured_cat(self):
         self.board.cat_url = "http://127.0.0.1:1"
         with patch.object(self.board, "cat", side_effect=AssertionError("project files must not wait for CAT")):

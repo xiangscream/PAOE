@@ -792,7 +792,7 @@ def write_home_todo(
         normalized = render_todo(
             home_kind=candidate["home_kind"], home_id=candidate["home_id"],
             project_id=candidate["project_id"], pinned=candidate["pinned"],
-            objective=current["objective"], next_action=current["next_action"],
+            objective=current["objective"], doing=current["doing"], next_action=current["next_action"],
             waiting=current.get("waiting", ""), inflight=current.get("inflight", ""),
             context_refs=current.get("context_refs", []),
             result_refs=current.get("result_refs", []),
