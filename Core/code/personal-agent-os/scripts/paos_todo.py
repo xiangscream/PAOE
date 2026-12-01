@@ -27,6 +27,7 @@ MARKER_STATES = {value: key for key, value in TASK_MARKERS.items()}
 TASK_STATES = frozenset(TASK_MARKERS)
 CURRENT_FIELDS = {
     "objective": "Objective",
+    "doing": "Doing",
     "next_action": "Next action",
     "waiting": "Waiting",
     "inflight": "Inflight",
@@ -173,7 +174,7 @@ def _current_lines(current: dict[str, Any]) -> list[str]:
 
 def render_todo(*, home_kind: str, home_id: str, project_id: str = "",
                 pinned: str = "", objective: str, next_action: str,
-                waiting: str = "", inflight: str = "",
+                doing: str = "", waiting: str = "", inflight: str = "",
                 context_refs: Iterable[str] = (), result_refs: Iterable[str] = (),
                 updated_at: str = "", tasks: Iterable[dict[str, Any]] = ()) -> str:
     _validate_identity(home_kind, home_id, project_id)
@@ -181,7 +182,7 @@ def render_todo(*, home_kind: str, home_id: str, project_id: str = "",
         _bad("Pinned 必须是 Markdown 文本。")
     if any(line.strip() in {"# Pinned", "# Current", "# Tasks"} for line in pinned.splitlines()):
         _bad("Pinned 内不能嵌套保留的一级标题；使用二级标题。")
-    current = dict(objective=objective, next_action=next_action, waiting=waiting,
+    current = dict(objective=objective, doing=doing, next_action=next_action, waiting=waiting,
                    inflight=inflight, context_refs=list(context_refs or []),
                    result_refs=list(result_refs or []), updated_at=updated_at)
     task_rows = [normalize_task(t) for t in tasks]
@@ -280,7 +281,7 @@ def _parse_current(rows: list[str], first_line: int) -> dict[str, Any]:
         _bad("Current 中只能写可识别的 Markdown 属性列表；长说明放 Pinned。", line=first_line+offset)
     if not current.get("objective") or not current.get("next_action"):
         _bad("Current 必须包含 Objective 和 Next action。")
-    return {**{"waiting": "", "inflight": "", "context_refs": [], "result_refs": [], "updated_at": ""}, **current}
+    return {**{"doing": "", "waiting": "", "inflight": "", "context_refs": [], "result_refs": [], "updated_at": ""}, **current}
 
 
 def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:

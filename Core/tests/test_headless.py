@@ -258,6 +258,34 @@ class HeadlessTests(unittest.TestCase):
         self.assertEqual(parse_todo(text)['current']['next_action'],'整理今日原件')
         self.assertNotIn('projection',r)
 
+    def test_current_doing_survives_mail_claim_full_write_and_explicit_clear(self):
+        home_id = '3002-s002'
+        attention = ('attention', 'todo-update', '3002', home_id)
+        path = self.vault / 'Workstations' / home_id / 'TODO.md'
+        self.assertEqual(parse_todo(path.read_text(encoding='utf-8'))['current']['doing'], '')
+        current = self.call(*attention, '--set', 'doing=核对当前原件',
+                            '--set', 'waiting=另一个任务等回复')[1]['current']
+        self.assertEqual(current['doing'], '核对当前原件')
+        mid = 'parallel-doing-fixture'
+        self.send(mid)
+        self.call('mail', 'claim', '3002', home_id, mid)
+        self.call('mail', 'result', '3002', home_id, mid, '--result', '另项已办')
+        receipt = self.call('attention', 'todo-write', '3002', home_id,
+                            '--body', '@' + str(path))[1]
+        self.assertEqual(receipt['todo']['current']['doing'], '核对当前原件')
+        cleared = self.call(*attention, '--set', 'doing=')[1]['current']
+        self.assertEqual(cleared['doing'], '')
+        for field in ('objective', 'next_action', 'waiting'):
+            self.assertEqual(cleared[field], current[field])
+        self.assertNotIn('**Doing:**', path.read_text(encoding='utf-8'))
+
+    def test_rooter_current_doing_round_trips_through_the_same_writer(self):
+        update = ('attention', 'rooter-todo-update', '--set')
+        self.call(*update, 'doing=核对安装包')
+        shown = self.call('attention', 'rooter-show')[1]['todo']['current']
+        self.assertEqual(shown['doing'], '核对安装包')
+        self.assertEqual(self.call(*update, 'doing=')[1]['current']['doing'], '')
+
     def test_pinned_and_task_checkboxes_survive_current_update(self):
         from paos_todo import render_todo, parse_todo
         path=self.vault/'Workstations/3002-s001/TODO.md'

@@ -1776,6 +1776,7 @@ def _todo_write_receipt(write_result: dict[str, Any]) -> dict[str, Any]:
             "project_id": todo.get("project_id"),
             "current": {
                 "stage": current.get("stage"),
+                "doing": current.get("doing"),
                 "next_action": current.get("next_action"),
             },
             "counts": todo.get("counts") or {},
@@ -3525,7 +3526,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="FIELD=VALUE",
         help=(
-            "Current: objective, next_action, waiting, inflight, updated_at, "
+            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
             "context_refs, result_refs. List refs: repeat --set key=value. "
             "Pinned and Tasks: use a fingerprint-guarded full todo-write."
         ),
@@ -3684,7 +3685,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="FIELD=VALUE",
         help=(
-            "Current: objective, next_action, waiting, inflight, updated_at, "
+            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
             "context_refs, result_refs. List refs: repeat --set key=value. "
             "Pinned and Tasks: use a fingerprint-guarded full todo-write."
         ),

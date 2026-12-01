@@ -386,7 +386,9 @@ class Board:
 
     def _agent_summary(self, row: dict, legacy_aliases: dict[str, list[str]] | None = None) -> dict:
         summary = {"ok": row.get("ok"), "id": row.get("id"), "project": row.get("project"),
-                   "objective": row.get("objective", ""), "next_action": row.get("next_action", ""),
+                   "objective": row["objective"], "doing": row["doing"],
+                   "next_action": row["next_action"], "waiting": row["waiting"],
+                   "updated_at": row["updated_at"],
                    "tasks": row.get("tasks", {}), "pending_notices": row.get("pending_notices", 0),
                    "mail_total": row.get("mail_total", 0)}
         for key in ("number", "name", "role", "description", "member_status", "registered", "can_contact", "team_path"):

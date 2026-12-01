@@ -234,7 +234,7 @@ Mail 与关联 Notice 一起归档；独立 Notice 用 `--notice-id`，历史读
 
 Rooter Current 使用 `paos attention rooter-todo-update --set objective=... --set next_action=...`，沿登记 Home 复用同一字段合同；`--home-id` 默认 `rooter-001`。
 
-现行 TODO 为 `paos-todo/v4`，Current 仅含 `objective`、`next_action`、`waiting`、`inflight`、`context_refs`、`result_refs`、`updated_at`；目标和输入引用可在同一次 `todo-update` 中用多个 `--set` 更新。
+现行 TODO 为 `paos-todo/v4`。Current 用 `doing` 写一句当前在做的事，另有 `objective`、`next_action`、`waiting`、`inflight`、`context_refs`、`result_refs`、`updated_at`。可在同一次 `todo-update` 中用多个 `--set` 更新，确实没有当前动作时用 `--set "doing="` 清空。
 
 已发布字段合同：`updated_at` 属 Current；`todo-update` 与 `rooter-todo-update` 实际改动才刷新它，no-op 不刷新。任务层 `source_refs`（原输入）与 `acceptance_refs`（已接受成果的具体版本）随**完整 `todo-write` 载荷**维护，**不放入 Current**；只写本人当前页，不新增 `task-id`。字段可空，按需维护，不补写全部历史任务或造演示任务；引用存在不等于 PASS，PASS 仍按实际验证。Project 与 Rooter 的 `todo-update`、`todo-write` 都可带 `--expected-fingerprint` 做过期守卫；全量写入前从本人最新 TODO 原始字节取得 SHA-256，失配则回读并重新整理候选。
 
