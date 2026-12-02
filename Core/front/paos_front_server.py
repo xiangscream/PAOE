@@ -27,6 +27,8 @@ DIST = STATIC / "dist"
 sys.path.insert(0, str(PACKAGE / "code" / "personal-agent-os" / "scripts"))
 
 from paos_attention_service import AttentionServiceProblem, read_home_state, resolve_home_by_registry
+from paos_cat_activation import CatActivationProblem, CatClient
+from paos_cat_cli import execute_cat
 from paos_home import HomeProblem, project_agent_home, rooter_home
 from paos_installation import InstallationProblem, effective_data_root, load_installation_descriptor
 from paos_library import LibraryProblem, load_library_roots, scan_skills, scan_workflows
@@ -508,7 +510,18 @@ class Board:
     def cat(self, args: list[str], *, input_text: str | None = None) -> dict:
         if not self.cat_url:
             return {"ok": False, "error_code": "cat_not_configured", "error": "CAT 未配置；工位文件功能仍可使用。"}
-        return self.run_paos(["cat", "--url", self.cat_url, *args], input_text=input_text)
+        if args[:1] == ["list"]:
+            read = argparse.Namespace(cat_command="list", home=args[2] if len(args) > 2 else None)
+        elif args[:1] == ["members"]:
+            read = argparse.Namespace(cat_command="members", room_id=args[1])
+        else:
+            return self.run_paos(["cat", "--url", self.cat_url, *args], input_text=input_text)
+        # Project filtering reads one roster per room. Use the same CAT reads
+        # as the CLI without paying for a new CLI process for each roster.
+        try:
+            return execute_cat(read, CatClient(self.cat_url), None)
+        except CatActivationProblem as error:
+            return {**error_view(error), "details": error.details}
 
     def dashboard(self, project_id: str = "", *, include_cat: bool = True) -> dict:
         projects = self.projects()

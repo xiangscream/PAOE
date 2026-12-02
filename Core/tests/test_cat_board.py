@@ -4,12 +4,13 @@ import json
 import io
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import test_board
 from front.paos_front_server import make_server
+from paos_cat_activation import CatActivationProblem
 from paos_cat_cli import add_cat_parser, execute_cat
 
 
@@ -148,6 +149,37 @@ class CatBoardTests(unittest.TestCase):
                          [["list"], ["members", "one"], ["members", "two"]])
         with patch.object(self.board, "cat", side_effect=[replies[0], {"ok": False, "error_code": "unreachable"}]):
             self.assertFalse(self.call("/api/cat/rooms?project=1001")[1]["ok"])
+
+    def test_related_rooms_use_cat_client_without_starting_cli_processes(self):
+        self.board.cat_url = "http://127.0.0.1:8870"
+        cross_project = {"id": "one", "task_context": {"project_id": "2001"}}
+        other = {"id": "two"}
+        with patch("front.paos_front_server.CatClient") as client, patch.object(
+            self.board, "run_paos", side_effect=AssertionError("room reads should stay in-process")
+        ):
+            request = client.return_value.request
+            request.side_effect = [
+                {"ok": True, "rooms": [cross_project, other]},
+                {"ok": True, "room": {"members": [{"home_id": "1001-s001"}]}},
+                {"ok": True, "room": {"members": [{"home_id": "2001-s009"}]}},
+            ]
+            status, body = self.call("/api/cat/rooms?project=1001&home_id=S010")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["rooms"], [cross_project])
+        self.assertEqual(request.call_args_list, [
+            call("GET", "/api/rooms?home_id=S010"),
+            call("GET", "/api/rooms/one"),
+            call("GET", "/api/rooms/two"),
+        ])
+
+    def test_related_rooms_preserve_cat_read_failure(self):
+        self.board.cat_url = "http://127.0.0.1:8870"
+        problem = CatActivationProblem("cat_unreachable", "CAT unavailable", {"path": "/api/rooms/one"})
+        with patch("front.paos_front_server.CatClient") as client:
+            client.return_value.request.side_effect = [{"ok": True, "rooms": [{"id": "one"}]}, problem]
+            _, body = self.call("/api/cat/rooms?project=1001")
+        self.assertEqual(body, {"ok": False, "error_code": "cat_unreachable",
+                                "error": "CAT unavailable", "details": {"path": "/api/rooms/one"}})
 
     def test_invalid_collaboration_status_input_does_not_call_cli(self):
         with patch.object(self.board, "cat") as cat, patch.object(self.board, "run_paos") as cli:
