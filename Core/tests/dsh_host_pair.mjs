@@ -37,7 +37,7 @@ for (const step of [1, 2, 3, 4]) {
   }))
   const messages = step === 1 ? [input] : []
   const decision = await hooks.get('agent/pre-step')({ agent, turn: 1, step, messages, signal }, async () => ({ kind: 'enter', messages }))
-  if (step === 2) assert.deepEqual(decision.messages.map(m => m.source.kind), ['paoe-turn'])
+  if (step === 2) assert.deepEqual(decision.messages.map(m => m.source.kind), ['paoe-turn', 'paoe-guidance'])
   if (step === 4) assert.equal(decision.messages.length, 0)
   if (step === 3) assert.deepEqual(decision.messages[0].source.checkpoints, ['fixture-compaction'])
   surface.push(...decision.messages)
@@ -49,9 +49,13 @@ for (const step of [1, 2, 3, 4]) {
   if (step > 1) assert.match(current.content[0].text, /Check the changed action/)
   assert.doesNotMatch(current.content[0].text, /SYNTHETIC-BACKGROUND-END/)
   const guidance = surface.filter(m => m.source?.kind === 'paoe-guidance')
-  assert.equal(guidance.length, 1)
+  assert.equal(guidance.length, step === 1 ? 2 : 3)
   assert.match(guidance[0].content[0].text, /恢复、收件与记录/)
-  assert.match(guidance[0].content[0].text, /日常顺手维护/)
+  assert.match(guidance[1].content[0].text, /日常顺手维护/)
+  if (step > 1) {
+    assert.match(guidance[2].content[0].text, /FILING-SOURCE-END/)
+    assert.doesNotMatch(guidance[2].content[0].text, /OMIT-FROM-TURN/)
+  }
   const request = sdk.markAgentLoopRequest(Object.freeze({ sessionId: agent.session.id, messages: Object.freeze([...surface]), signal,
     provider: 'fixture', model: 'fixture' }))
   const result = hooks.get('llm/stream')(request, async function* () { yield 'verified-without-provider' })

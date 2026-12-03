@@ -79,6 +79,18 @@ class ContextReadTests(unittest.TestCase):
         for text in ("SKIP ME", "The actual request", "Other responsibility", "# Pinned"):
             self.assertNotIn(text, bodies)
 
+    def test_turn_loads_only_the_selected_workflow_chapter(self):
+        workflow = self.root / "workflow"
+        workflow.mkdir()
+        original = workflow / "organization.md"
+        original.write_text("## One\n\nFirst section\n\n## Two\n\nSecond section\n", encoding="utf8")
+        got = read_context(self.ref, staff_number="S001", reason="turn", workflow_root=workflow,
+                           sources=["workflow:organization.md#One", str(original) + "#Two"])
+        self.assertTrue(got["ok"], got["missing"])
+        sections = [doc for doc in got["documents"] if doc["kind"] == "work_guidance"]
+        self.assertEqual([(doc["section"], doc["body"]) for doc in sections],
+                         [("One", "## One\n\nFirst section"), ("Two", "## Two\n\nSecond section")])
+
     def test_missing_original_is_actionable_and_not_a_load_receipt(self):
         self.source.unlink()
         (self.home / "AGENTS.md").write_text("", encoding="utf8")

@@ -16,18 +16,19 @@ function sameFrame(message, frame) {
     isDeepStrictEqual(message.source, frame.source) && isDeepStrictEqual(message.content, frame.content)
 }
 
-function turnFrame(documents, kind, target, create) {
-  if (!documents.length) return undefined
-  const text = documents.map(doc => '## ' + doc.kind + ' · ' + doc.path + '\n' + doc.body).join('\n\n')
+function turnFrame(documents, kind, target, create, locator) {
+  const text = documents.map(doc => '## ' + doc.kind + ' · ' + doc.path +
+    (doc.section ? '#' + doc.section : '') + '\n' + doc.body).join('\n\n')
   return create({
-    source: { kind, form: 'instructions', home: target.home },
+    source: { kind, form: 'instructions', home: target.home, ...(locator ? { locator } : {}) },
     content: [{ type: 'text', text: (kind === 'paoe-turn' ? '[PAOE 当前任务与动作]\n\n' : '') + text }],
   })
 }
 
 function latestFrame(history, frame) {
   return history.findLast(message => message.role === 'user' &&
-    message.source?.kind === frame.source.kind && message.source.home === frame.source.home)
+    message.source?.kind === frame.source.kind && message.source.home === frame.source.home &&
+    message.source.locator === frame.source.locator)
 }
 
 function hasInput(messages, original) {
@@ -122,8 +123,9 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     const facts = phase.documents.filter(doc => doc.kind !== 'work_guidance')
     s.work = { full: s.frame, path: current.path, version: current.version, frames: [
       turnFrame(facts, 'paoe-turn', s.target, createUserMessage),
-      turnFrame(guidance, 'paoe-guidance', s.target, createUserMessage),
-    ].filter(Boolean) }
+      ...guidance.map(doc => turnFrame([doc], 'paoe-guidance', s.target, createUserMessage,
+        doc.section ? doc.path + '#' + doc.section : doc.path)),
+    ] }
     await observe(s, 'turn_context_read', { task: phase.task_id })
   }
 

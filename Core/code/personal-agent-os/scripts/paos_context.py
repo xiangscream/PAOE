@@ -54,7 +54,8 @@ def read_current_task(home):
     return {"ok": True, "task_id": task_id}
 
 
-def read_context(home, *, staff_number, reason="resume", task_id="", sources=(), guide_root=None):
+def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
+                 guide_root=None, workflow_root=None):
     home_path = Path(home["home_path"])
     project = Path(home["project_root"]) if home["project_root"] else home_path
     rooter = home["home_kind"] == "rooter"
@@ -72,7 +73,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
     }
     seen = set()
 
-    def read(kind, path, *, transform=None, optional=False):
+    def read(kind, path, *, transform=None, optional=False, section=""):
         path = Path(path)
         issues = omitted if optional else missing
         try:
@@ -85,17 +86,23 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         except (OSError, UnicodeError) as exc:
             issues.append({"kind": kind, "path": str(path), "reason": str(exc)})
             return ""
-        body = transform(text) if transform else text
+        if section:
+            header = next((line.rstrip() for line in text.splitlines()
+                           if re.fullmatch(r"#{1,6}\s+" + re.escape(section), line.rstrip())), "")
+            body = _section(text, header) if header else ""
+        else:
+            body = transform(text) if transform else text
         if not body.strip():
             issues.append({"kind": kind, "path": str(path), "reason": "text_missing"})
-        elif (kind, str(path)) not in seen:
-            seen.add((kind, str(path)))
+        elif (kind, str(path), section) not in seen:
+            seen.add((kind, str(path), section))
             documents.append(
                 {
                     "kind": kind,
                     "path": str(path),
                     "body": body,
                     "version": f"{stat.st_mtime_ns}:{stat.st_size}",
+                    **({"section": section} if section else {}),
                 }
             )
         return text
@@ -169,11 +176,10 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         references.extend(dict.fromkeys(ref for ref in related if not ref.startswith("task:")))
         if guide_root is not None:
             for name, heading in (
-                ("ops-entry.md", "### 恢复、收件与记录"),
-                ("guide-project-work-world.md", "## 日常顺手维护"),
+                ("ops-entry.md", "恢复、收件与记录"),
+                ("guide-project-work-world.md", "日常顺手维护"),
             ):
-                read("work_guidance", Path(guide_root) / name,
-                     transform=lambda text: _section(text, heading))
+                read("work_guidance", Path(guide_root) / name, section=heading)
     else:
         background = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
         if background:
@@ -191,7 +197,29 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             })
 
     # Explicit inputs are required. Other external links remain references.
-    for locator in dict.fromkeys([*sources, *([] if turn else related)]):
+    documents_roots = [Path(value).resolve() for value in (guide_root, workflow_root) if value]
+    for locator in dict.fromkeys([*sources, *related]):
+        if turn:
+            raw, _, anchor = locator.partition("#")
+            if raw.startswith("workflow:"):
+                path = local_source(Path(workflow_root), raw.removeprefix("workflow:")) if workflow_root else None
+                scoped = path is not None and path.is_relative_to(Path(workflow_root).resolve())
+                if not scoped or path.suffix.lower() != ".md":
+                    missing.append({"kind": "work_guidance", "path": locator, "reason": "workflow_original_required"})
+                    continue
+            else:
+                raw = raw.removeprefix("file:")
+                path = None
+                if not re.match(r"^[\w-]+:", raw) or re.match(r"^[a-z]:[/\\]", raw, re.I):
+                    path = local_source(project, raw)
+                scoped = path is not None and path.suffix.lower() == ".md" and any(
+                    path.is_relative_to(root) for root in documents_roots)
+            if scoped:
+                read("work_guidance", path, section=unquote(anchor),
+                     optional=locator not in sources and not locator.startswith("workflow:"))
+                continue
+            if locator not in sources:
+                continue
         if locator.startswith("mail:"):
             mid = locator.removeprefix("mail:").removesuffix(".md")
             path = (

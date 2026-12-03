@@ -9,7 +9,9 @@ from paos_content import consume, consumer_progress, list_changes, read_change
 from paos_content_watch_cli import add_watch_parser, execute_watch
 from paos_context import read_context, read_current_task
 from paos_context_search import add_search_parser, collection_plan, search_context
-from paos_installation import effective_data_root, load_installation_descriptor
+from paos_installation import effective_data_root, load_installation_descriptor, resolve_library_roots_path
+from paos_library import load_library_roots
+from paos_workstation import posix_windows_drive_locator
 from paos_phase_stop import on_stop
 from paos_stage import deliver
 from paos_stage import task_snapshot
@@ -183,6 +185,10 @@ def execute_phase(args, installation, identity, cat_client):
     def phase():
         reason = getattr(args, "reason", "stage")
         guide_root = Path(__file__).resolve().parents[4] / "Guide" if reason == "turn" else None
+        workflow_root = ""
+        if reason == "turn":
+            library = load_library_roots(resolve_library_roots_path(installation=descriptor), validate_roots=False)
+            workflow_root = posix_windows_drive_locator(library["workflow_root"])
         result = read_context(
             home,
             staff_number=staff,
@@ -190,6 +196,7 @@ def execute_phase(args, installation, identity, cat_client):
             task_id=args.task,
             sources=getattr(args, "source", ()),
             guide_root=guide_root,
+            workflow_root=workflow_root,
         )
         if not result["task_id"] or not any(d["kind"] == "task" for d in result["documents"]):
             return result

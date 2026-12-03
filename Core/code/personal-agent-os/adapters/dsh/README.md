@@ -30,6 +30,8 @@ Web 会话使用自己已加载预设中的原生压缩服务。无预设的 hea
 
 正常回合与 TODO 更新通过共用 `paos context read <工位> --reason turn` 读取 Current、该 Task、适用的 CAT 角色，以及 System 的 CLI 速查和库组织小节。两份指南保留原文件路径。本地 Mail、CAT 消息和阶段材料沿当前责任的来源按需打开。DSH 比较实际历史中最近的当前事实和指南，仅加入变化或缺失的内容。
 
+任务需要特定方法时，把 Markdown 原件的绝对路径，或 `workflow:Guides/<文件>.md` 写进 Current 的 `Context refs` 或该 Task 的 `Source refs`。System Guide 与已登记 Workflow 库都可按原件读取。路径后可加 `#标题` 只取指定小节。也可以用 `--source` 在当次读取明确选取。选读同一文件的另一节时，当前请求沿用已经存在且未变的其他章节。
+
 每个正常 AgentLoop 请求在 `llm/stream` 对照实际消息和输入来源。缺失必读原件会报告路径，仍可在本机补读。容量依据宿主当前窗口和当前请求的计量，未知窗口记为未知。
 容量拒绝后的恢复和正常停轮经 `paos context current-task` 读取 TODO 当前任务 ID，普通模型步骤不因此重读整包。
 

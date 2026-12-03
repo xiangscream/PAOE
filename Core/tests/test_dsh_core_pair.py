@@ -29,6 +29,16 @@ class DshCorePair(unittest.TestCase):
             install = root / "installation.json"
             numbers = root / "numbers.json"
             numbers.write_text('{"3997-s001":"S841"}', encoding="utf-8")
+            workflow = root / "workflow"
+            workflow.mkdir()
+            (workflow / "organization.md").write_text(
+                "# File organization\n\n## Filing steps\n\nFILING-SOURCE-END\n\n## Other steps\n\nOMIT-FROM-TURN\n",
+                encoding="utf-8",
+            )
+            (root / "libraries.json").write_text(json.dumps({
+                "schema": "paos-library-roots/v1", "workflow_root": str(workflow),
+                "skill_root": str(root / "skill"),
+            }), encoding="utf-8")
             write_installation_descriptor(
                 install,
                 source_root=str(SCRIPTS.parent),
@@ -56,7 +66,8 @@ class DshCorePair(unittest.TestCase):
                     next_action="Continue the original task",
                     context_refs=["task:T1"],
                     tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END"),
-                           dict(id="T2", state="todo", title="TASK-SWITCHED-END")],
+                           dict(id="T2", state="todo", title="TASK-SWITCHED-END",
+                                source_refs=["workflow:organization.md#Filing steps"])],
                 ),
                 encoding="utf-8",
             )
