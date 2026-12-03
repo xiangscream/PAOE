@@ -64,9 +64,10 @@ export class PaosCore {
     catch (error) { if (error.code === 'ENOENT') return false; throw error }
   }
 
-  async phase(target, reason, signal) {
+  async phase(target, reason, signal, { stable = false } = {}) {
     const cat = this.config.catUrl ? ['--cat-url', this.config.catUrl] : []
-    const value = await this.cli(['context', 'read', target.home, '--reason', reason, ...cat], signal)
+    const value = await this.cli(['context', 'read', target.home, '--reason', reason,
+      ...(stable ? ['--stable'] : []), ...cat], signal)
     if (value.schema !== 'paoe-context/v1' || value.home_id !== target.home || !value.documents?.length) {
       throw new Error('PAOE returned no verified originals for ' + target.home)
     }

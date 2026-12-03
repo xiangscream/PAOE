@@ -55,7 +55,7 @@ def read_current_task(home):
 
 
 def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
-                 guide_root=None, workflow_root=None):
+                 guide_root=None, workflow_root=None, stable=False):
     home_path = Path(home["home_path"])
     project = Path(home["project_root"]) if home["project_root"] else home_path
     rooter = home["home_kind"] == "rooter"
@@ -64,13 +64,18 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
     result = {
         "schema": "paoe-context/v1",
         "home_id": home["home_id"],
-        "task_id": task_id,
+        "task_id": "" if stable else task_id,
         "reason": reason,
         "documents": documents,
         "missing": missing,
         "references": references,
         "omitted": omitted,
     }
+    if turn:
+        result["authority"] = (
+            "以下 Current、Task 和角色是本次工作的当前依据。"
+            "旧上下文中的 Current、Task、动作和角色仅用于追溯，后续工作以本段为准。"
+        )
     seen = set()
 
     def read(kind, path, *, transform=None, optional=False, section=""):
@@ -115,13 +120,15 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             read("project", project / "INDEX.md")
         read("entry", home_path / "ENTRY.md")
     todo_path = home_path / "TODO.md"
-    todo_text = read(
-        "current",
-        todo_path,
-        transform=lambda t: "\n\n".join(
-            part for part in ("" if turn else _section(t, "# Pinned"), _section(t, "# Current")) if part
-        ),
-    )
+    if stable:
+        todo_text = read("pinned", todo_path, transform=lambda t: _section(t, "# Pinned"), optional=True)
+    else:
+        todo_text = read(
+            "current", todo_path,
+            transform=lambda t: "\n\n".join(
+                part for part in ("" if turn else _section(t, "# Pinned"), _section(t, "# Current")) if part
+            ),
+        )
     related = []
     if todo_text:
         try:
@@ -132,9 +139,9 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             related = list(todo["current"].get("context_refs", []))
             if not task_id:
                 task_id, anchors = _current_task(todo)
-                if task_id:
+                if task_id and not stable:
                     result["task_id"] = task_id
-                elif anchors:
+                elif anchors and not task_id and not stable:
                     result["task_selection"] = {
                         "state": "unresolved",
                         "context_refs": anchors,
@@ -152,23 +159,24 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                 if not task:
                     missing.append({"kind": "task", "path": str(todo_path), "reason": "task_missing"})
                 else:
-                    rows = _section(todo_text, "# Tasks").splitlines(keepends=True)[1:]
-                    start = next(
-                        i
-                        for i, row in enumerate(rows)
-                        if re.match(r"^- \[[ /?x-]\] \*\*" + re.escape(task_id) + r"\*\* · ", row)
-                    )
-                    end = next(
-                        (i for i in range(start + 1, len(rows)) if rows[i].startswith("- [")), len(rows)
-                    )
-                    documents.append(
-                        {
-                            "kind": "task",
-                            "path": str(todo_path),
-                            "version": next(d["version"] for d in documents if d["kind"] == "current"),
-                            "body": "".join(rows[start:end]).strip(),
-                        }
-                    )
+                    if not stable:
+                        rows = _section(todo_text, "# Tasks").splitlines(keepends=True)[1:]
+                        start = next(
+                            i
+                            for i, row in enumerate(rows)
+                            if re.match(r"^- \[[ /?x-]\] \*\*" + re.escape(task_id) + r"\*\* · ", row)
+                        )
+                        end = next(
+                            (i for i in range(start + 1, len(rows)) if rows[i].startswith("- [")), len(rows)
+                        )
+                        documents.append(
+                            {
+                                "kind": "task",
+                                "path": str(todo_path),
+                                "version": next(d["version"] for d in documents if d["kind"] == "current"),
+                                "body": "".join(rows[start:end]).strip(),
+                            }
+                        )
                     related += task["source_refs"]
                     if not turn and any(ref.startswith("team-plan:") for ref in task["source_refs"]):
                         read("work_lead", project / "WORK-LEAD.md")

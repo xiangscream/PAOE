@@ -45,22 +45,21 @@ function harness() {
     currentVersion: async path => { assert.equal(path, 'TODO.md'); return fixture.version },
     currentTask: async () => { fixture.taskReads++; return fixture.task },
     stopped: async () => fixture.stopFile,
-    phase: async (_target, reason) => {
+    phase: async (_target, reason, _signal, options) => {
       const current = { kind: 'current', path: 'TODO.md', version: fixture.version,
         body: 'Original work ' + fixture.task + ' · ' + (fixture.doing || 'old action') }
       const role = fixture.role ? [{ kind: 'active_role', path: 'cat-role:room-1', version: fixture.role,
         body: 'Role ' + fixture.role }] : []
       if (reason === 'turn') {
         fixture.turnReads++
-        return { task_id: fixture.task, documents: [current, ...role,
+        return { task_id: fixture.task, authority: 'Latest Current and Task are authoritative.', documents: [current, ...role,
           { kind: 'work_guidance', path: 'Guide.md', version: '1', body: 'CLI and library practices' }] }
       }
+      assert.equal(options.stable, true)
       fixture.phaseReads++
       if (fixture.missing) throw new Error('required approval.md missing')
-      return { task_id: fixture.task, documents: [
-        current,
+      return { task_id: '', documents: [
         { kind: 'background', path: 'context.md', version: '1', body: 'background tail marker' },
-        ...role,
       ] }
     },
     rolesChanged: async () => assert.fail('ordinary steps must not recheck role versions'),
@@ -95,7 +94,8 @@ test('keeps the complete original and reuses a single frame on successive steps'
   const h = harness()
   const entered = await h.enter([h.direct])
   assert.match(entered[1].content[0].text, /background tail marker$/)
-  assert.match(entered[2].content[0].text, /old action/)
+  assert.doesNotMatch(entered[1].content[0].text, /old action/)
+  assert.match(entered[2].content[0].text, /Latest Current and Task are authoritative.*old action/s)
   assert.match(entered[3].content[0].text, /CLI and library practices/)
   assert.deepEqual(await h.request(), ['model'])
   assert.deepEqual(await h.enter([], 1, 2), [])
@@ -298,11 +298,12 @@ test('a new action, Task and role refresh current facts without repeating guidan
   const input = h.createUserMessage({ source: { kind: 'user' }, content: h.direct.content })
   assert.deepEqual(await h.enter([input], 2, 1), [input])
   await h.request()
+  assert.equal(h.observed.at(-1).task, 'T2')
   assert.equal(h.fixture.phaseReads, 1)
   assert.equal(h.fixture.taskReads, 0)
   h.surface.push(h.checkpoint('manual-with-old-frame'))
   const [updated] = await h.enter([], 2, 2)
-  assert.match(updated.content[0].text, /Role 2/)
+  assert.doesNotMatch(updated.content[0].text, /Role 2/)
   assert.equal(h.fixture.phaseReads, 2)
   h.hooks.get('session/event')(h.agent.session, { type: 'compaction/summary', data: {} })
   assert.deepEqual(await h.enter([], 2, 3), [])
@@ -313,15 +314,21 @@ test('resume uses a legacy visible frame and detects a later persisted compact c
   const h = harness()
   const [, frame] = await h.enter([h.direct])
   const { checkpoints: _, ...legacy } = frame.source
-  h.surface.splice(1, 1, { ...frame, source: legacy })
+  h.surface.splice(1, 1, { ...frame, source: { ...legacy, task: 'RETIRED-TASK' },
+    content: [{ type: 'text', text: 'Retired Current and Task stay in native history' }] })
+  h.fixture.task = 'T2'
   const resume = () => {
     h.hooks.get('agent/disposed')({ agent: h.agent })
     h.hooks.get('agent/created')({ agent: h.agent, source: 'resume' })
   }
   resume()
-  assert.deepEqual(await h.enter([], 2, 2), [])
+  const [turn] = await h.enter([], 2, 2)
+  assert.equal(turn.source.kind, 'paoe-turn')
+  assert.match(turn.content[0].text, /Latest Current and Task are authoritative.*T2/s)
+  assert.equal(h.surface[1].source.task, 'RETIRED-TASK')
   assert.equal(h.fixture.phaseReads, 1)
   await h.request()
+  assert.equal(h.observed.at(-1).task, 'T2')
   h.surface.push(h.checkpoint('manual-1'))
   await h.enter([], 2, 3)
   assert.equal(h.fixture.phaseReads, 2)

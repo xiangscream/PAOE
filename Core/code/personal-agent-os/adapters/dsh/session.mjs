@@ -6,7 +6,7 @@ function originalFrame(phase, target, checkpoints, create) {
     : { kind: doc.kind, path: doc.path, version: doc.version })
   const text = phase.documents.map(doc => '## ' + doc.kind + ' · ' + doc.path + '\n' + doc.body).join('\n\n')
   return create({
-    source: { kind: 'paoe-context', form: 'instructions', home: target.home, task: phase.task_id, versions, checkpoints },
+    source: { kind: 'paoe-context', form: 'instructions', home: target.home, versions, checkpoints },
     content: [{ type: 'text', text }],
   })
 }
@@ -16,12 +16,12 @@ function sameFrame(message, frame) {
     isDeepStrictEqual(message.source, frame.source) && isDeepStrictEqual(message.content, frame.content)
 }
 
-function turnFrame(documents, kind, target, create, locator) {
+function turnFrame(documents, kind, target, create, { locator, authority } = {}) {
   const text = documents.map(doc => '## ' + doc.kind + ' · ' + doc.path +
     (doc.section ? '#' + doc.section : '') + '\n' + doc.body).join('\n\n')
   return create({
     source: { kind, form: 'instructions', home: target.home, ...(locator ? { locator } : {}) },
-    content: [{ type: 'text', text: (kind === 'paoe-turn' ? '[PAOE 当前任务与动作]\n\n' : '') + text }],
+    content: [{ type: 'text', text: (authority ? '[PAOE 当前任务与动作]\n' + authority + '\n\n' : '') + text }],
   })
 }
 
@@ -71,7 +71,7 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
   async function observe(s, action, detail = {}) {
     try {
       await core.observe(s.target, { session: s.agent.session.id, turn: s.turn, step: s.step, action,
-        task: s.frame?.source.task ?? '', ...detail })
+        task: s.work?.task ?? '', ...detail })
     } catch (error) {
       ctx.logger.warn('PAOE could not record %s: %s', action, error.message)
     }
@@ -81,17 +81,16 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     s.blocked = true
     let phase
     try {
-      phase = await core.phase(s.target, reason, signal)
+      phase = await core.phase(s.target, reason, signal, { stable: true })
     } catch (error) {
       await observe(s, 'originals_unavailable', { reason, missing: error.missing ?? [] })
       throw error
     }
-    if (!phase.documents.some(doc => doc.kind === 'current')) throw new Error('PAOE did not return the current Home TODO')
     s.frame = originalFrame(phase, s.target, checkpoints, createUserMessage)
     s.checkpoints = checkpoints
     s.framePending = true
     s.reason = undefined
-    await observe(s, 'originals_read', { reason, versions: s.frame.source.versions })
+    await observe(s, 'originals_read', { reason, task: '', versions: s.frame.source.versions })
   }
 
   async function prepareFrame(s, history, signal) {
@@ -121,10 +120,11 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     if (!current) throw new Error('PAOE did not return the current Home TODO')
     const guidance = phase.documents.filter(doc => doc.kind === 'work_guidance')
     const facts = phase.documents.filter(doc => doc.kind !== 'work_guidance')
-    s.work = { full: s.frame, path: current.path, version: current.version, frames: [
-      turnFrame(facts, 'paoe-turn', s.target, createUserMessage),
-      ...guidance.map(doc => turnFrame([doc], 'paoe-guidance', s.target, createUserMessage,
-        doc.section ? doc.path + '#' + doc.section : doc.path)),
+    s.work = { full: s.frame, path: current.path, version: current.version, task: phase.task_id, frames: [
+      turnFrame(facts, 'paoe-turn', s.target, createUserMessage, { authority: phase.authority }),
+      ...guidance.map(doc => turnFrame([doc], 'paoe-guidance', s.target, createUserMessage, {
+        locator: doc.section ? doc.path + '#' + doc.section : doc.path,
+      })),
     ] }
     await observe(s, 'turn_context_read', { task: phase.task_id })
   }
@@ -267,9 +267,9 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     if (!result) { await observe(s, 'no_compactable_history'); return }
     const prior = s.frame
     await prepareFrame(s, agent.session.deriveMessages(), signal)
-    if (s.frame === prior || s.frame.source.task !== pending.task || signal.aborted || agent.status !== 'idle' ||
-        s.turn !== pending.turn || await core.stopped(contact.stopFile)) return
-    await observe(s, 'compaction_completed', { summarySeq: result.summarySeq })
+    if (s.frame === prior || signal.aborted || await core.currentTask(target, signal) !== pending.task ||
+        signal.aborted || agent.status !== 'idle' || s.turn !== pending.turn || await core.stopped(contact.stopFile)) return
+    await observe(s, 'compaction_completed', { summarySeq: result.summarySeq, task: pending.task })
     agent.followup(createUserMessage({ source: { kind: 'paoe-recovery', form: 'instructions' },
       content: [{ type: 'text', text: '原生压缩已完成，沿当前工位原件接续 ' + pending.task + '。' }] }))
   }
