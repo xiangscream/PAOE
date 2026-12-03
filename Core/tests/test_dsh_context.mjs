@@ -15,7 +15,7 @@ function harness() {
     content: [{ type: 'text', text: 'Native summary' }],
   })
   const fixture = {
-    phaseReads: 0, taskReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
+    phaseReads: 0, turnReads: 0, taskReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
     version: '1:12', task: 'T1', stopFile: false, modelReplied: false,
   }
   const agent = { session: { id: 'own-session', deriveMessages: () => surface }, status: 'running',
@@ -42,16 +42,25 @@ function harness() {
       if (fixture.unbound) throw new Error('Contact does not match')
       return { stopped: fixture.stopFile, stopFile: 'stop' }
     },
-    currentVersion: async () => assert.fail('ordinary steps must not recheck the frame source'),
+    currentVersion: async path => { assert.equal(path, 'TODO.md'); return fixture.version },
     currentTask: async () => { fixture.taskReads++; return fixture.task },
     stopped: async () => fixture.stopFile,
-    phase: async () => {
+    phase: async (_target, reason) => {
+      const current = { kind: 'current', path: 'TODO.md', version: fixture.version,
+        body: 'Original work ' + fixture.task + ' · ' + (fixture.doing || 'old action') }
+      const role = fixture.role ? [{ kind: 'active_role', path: 'cat-role:room-1', version: fixture.role,
+        body: 'Role ' + fixture.role }] : []
+      if (reason === 'turn') {
+        fixture.turnReads++
+        return { task_id: fixture.task, documents: [current, ...role,
+          { kind: 'work_guidance', path: 'Guide.md', version: '1', body: 'CLI and library practices' }] }
+      }
       fixture.phaseReads++
       if (fixture.missing) throw new Error('required approval.md missing')
       return { task_id: fixture.task, documents: [
-        { kind: 'current', path: 'TODO.md', version: fixture.version, body: 'Original work' },
+        current,
         { kind: 'background', path: 'context.md', version: '1', body: 'background tail marker' },
-        ...(fixture.role ? [{ kind: 'active_role', path: 'cat-role:room-1', version: fixture.role, body: 'Role ' + fixture.role }] : []),
+        ...role,
       ] }
     },
     rolesChanged: async () => assert.fail('ordinary steps must not recheck role versions'),
@@ -86,9 +95,12 @@ test('keeps the complete original and reuses a single frame on successive steps'
   const h = harness()
   const entered = await h.enter([h.direct])
   assert.match(entered[1].content[0].text, /background tail marker$/)
+  assert.match(entered[2].content[0].text, /old action/)
+  assert.match(entered[3].content[0].text, /CLI and library practices/)
   assert.deepEqual(await h.request(), ['model'])
   assert.deepEqual(await h.enter([], 1, 2), [])
   assert.equal(h.fixture.phaseReads, 1)
+  assert.equal(h.fixture.turnReads, 1)
   assert.deepEqual(await h.request(), ['model'])
   assert.equal(h.observed.at(-1).frameId, entered[1].id)
   assert.equal(JSON.stringify(h.observed).includes('Do the original task'), false)
@@ -116,7 +128,7 @@ test('reads a new stage after compaction and restores the original input as attr
   const added = await h.enter([], 1, 3)
   assert.equal(h.fixture.phaseReads, 2)
   assert.equal(added[0].source.kind, 'paoe-context')
-  assert.equal(added[1].source.originalId, h.direct.id)
+  assert.equal(added.at(-1).source.originalId, h.direct.id)
   await h.request()
   h.fixture.version = '2:13'
   h.fixture.missing = true
@@ -267,7 +279,7 @@ test('unknown model capacity stays unknown and does not manufacture a threshold'
   assert.equal(h.observed.at(-1).contextWindow, null)
 })
 
-test('TODO, role and fresh input changes reuse the injected frame until compaction', async () => {
+test('a new action, Task and role refresh current facts without repeating guidance or the whole frame', async () => {
   const h = harness()
   h.fixture.role = '1'
   await h.enter([h.direct])
@@ -275,7 +287,14 @@ test('TODO, role and fresh input changes reuse the injected frame until compacti
   assert.equal((await h.enter([], 1, 2)).length, 0)
   assert.equal(h.fixture.phaseReads, 1)
   h.fixture.role = '2'
+  h.fixture.doing = 'new action'
+  h.fixture.task = 'T2'
   h.fixture.version = '2:13'
+  const [work] = await h.enter([], 1, 3)
+  assert.equal(work.source.kind, 'paoe-turn')
+  assert.match(work.content[0].text, /T2 · new action/)
+  assert.match(work.content[0].text, /Role 2/)
+  assert.deepEqual(await h.enter([], 1, 4), [])
   const input = h.createUserMessage({ source: { kind: 'user' }, content: h.direct.content })
   assert.deepEqual(await h.enter([input], 2, 1), [input])
   await h.request()

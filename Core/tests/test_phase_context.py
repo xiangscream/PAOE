@@ -60,6 +60,37 @@ class ContextReadTests(unittest.TestCase):
             {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()},
         )
 
+    def test_turn_reads_only_current_task_and_the_two_authoritative_guide_sections(self):
+        guide_root = self.root / "Guide"
+        guide_root.mkdir()
+        for file, heading, body in (
+            ("ops-entry.md", "### 恢复、收件与记录", "CLI command"),
+            ("guide-project-work-world.md", "## 日常顺手维护", "Library rule"),
+        ):
+            (guide_root / file).write_text(f"{heading}\n\n{body}\n\n## Other\nSKIP ME", encoding="utf8")
+        (self.root / "AGENTS.md").unlink()
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="turn", guide_root=guide_root)
+        self.assertTrue(got["ok"], got["missing"])
+        self.assertEqual(got["references"], ["mail:one"])
+        self.assertEqual([d["kind"] for d in got["documents"]], ["current", "task", "work_guidance", "work_guidance"])
+        bodies = "\n".join(d["body"] for d in got["documents"])
+        for text in ("CLI command", "Library rule", "Read first message"):
+            self.assertIn(text, bodies)
+        for text in ("SKIP ME", "The actual request", "Other responsibility", "# Pinned"):
+            self.assertNotIn(text, bodies)
+
+    def test_turn_loads_only_the_selected_workflow_chapter(self):
+        workflow = self.root / "workflow"
+        workflow.mkdir()
+        original = workflow / "organization.md"
+        original.write_text("## One\n\nFirst section\n\n## Two\n\nSecond section\n", encoding="utf8")
+        got = read_context(self.ref, staff_number="S001", reason="turn", workflow_root=workflow,
+                           sources=["workflow:organization.md#One", str(original) + "#Two"])
+        self.assertTrue(got["ok"], got["missing"])
+        sections = [doc for doc in got["documents"] if doc["kind"] == "work_guidance"]
+        self.assertEqual([(doc["section"], doc["body"]) for doc in sections],
+                         [("One", "## One\n\nFirst section"), ("Two", "## Two\n\nSecond section")])
+
     def test_missing_original_is_actionable_and_not_a_load_receipt(self):
         self.source.unlink()
         (self.home / "AGENTS.md").write_text("", encoding="utf8")
