@@ -104,7 +104,8 @@ class DshCorePair(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             trace_file = root / "Data/runtime/dsh-context/S841/events.jsonl"
             rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual([r["action"] for r in rows].count("request_checked"), 2)
-            self.assertEqual([r["action"] for r in rows].count("originals_read"), 1)
+            self.assertEqual([r["action"] for r in rows].count("request_checked"), 4)
+            self.assertEqual([r["reason"] for r in rows if r["action"] == "originals_read"],
+                             ["resume", "compact"])
             self.assertEqual(rows[-1]["task"], "T1")
             self.assertNotIn("SYNTHETIC-BACKGROUND-END", trace_file.read_text(encoding="utf-8"))

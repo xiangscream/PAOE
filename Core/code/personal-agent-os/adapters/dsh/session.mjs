@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 
-function originalFrame(phase, target, create) {
+function originalFrame(phase, target, checkpoints, create) {
   const versions = phase.documents.map(doc => doc.kind === 'active_role'
     ? { kind: doc.kind, path: doc.path, version: doc.version, plan: doc.plan_version, approval: doc.roles_receipt }
     : { kind: doc.kind, path: doc.path, version: doc.version })
   const text = phase.documents.map(doc => '## ' + doc.kind + ' · ' + doc.path + '\n' + doc.body).join('\n\n')
   return create({
-    source: { kind: 'paoe-context', form: 'instructions', home: target.home, task: phase.task_id, versions },
+    source: { kind: 'paoe-context', form: 'instructions', home: target.home, task: phase.task_id, versions, checkpoints },
     content: [{ type: 'text', text }],
   })
 }
@@ -62,26 +62,42 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     }
   }
 
-  async function reload(s, reason, signal) {
+  async function reload(s, reason, checkpoints, signal) {
     s.blocked = true
     let phase
     try {
       phase = await core.phase(s.target, reason, signal)
     } catch (error) {
-      s.frame = undefined
-      s.reason = reason
       await observe(s, 'originals_unavailable', { reason, missing: error.missing ?? [] })
       throw error
     }
-    const current = phase.documents.find(doc => doc.kind === 'current')
-    if (!current) throw new Error('PAOE did not return the current Home TODO')
-    const frame = originalFrame(phase, s.target, createUserMessage)
-    const same = sameFrame(s.frame, frame)
-    if (!same) s.frame = frame
-    s.current = current
-    s.roles = phase.documents.filter(doc => doc.kind === 'active_role')
+    if (!phase.documents.some(doc => doc.kind === 'current')) throw new Error('PAOE did not return the current Home TODO')
+    s.frame = originalFrame(phase, s.target, checkpoints, createUserMessage)
+    s.checkpoints = checkpoints
+    s.framePending = true
     s.reason = undefined
-    if (!same || reason !== 'request') await observe(s, 'originals_read', { reason, versions: s.frame.source.versions })
+    await observe(s, 'originals_read', { reason, versions: s.frame.source.versions })
+  }
+
+  async function prepareFrame(s, history, signal) {
+    const last = history.findLast(message => message.role === 'user' &&
+      message.source?.kind === 'paoe-context' && message.source.home === s.target.home)
+    // The native checkpoint enters the request surface only when compaction
+    // replaces history. A summary callback alone may precede that write.
+    const checkpoints = history
+      .filter(message => message.source?.kind === 'compact-checkpoint')
+      .map(message => message.source.compactionId)
+    if (!s.frame && last) {
+      s.frame = last
+      // Frames from 0.1.2 already in the visible history remain usable on resume.
+      s.checkpoints = last.source.checkpoints ?? checkpoints
+      s.reason = undefined
+    }
+    const compacted = checkpoints.some(id => !s.checkpoints?.includes(id))
+    if (compacted || !s.frame) {
+      await reload(s, compacted ? 'compact' : s.reason || 'resume', checkpoints, signal)
+    }
+    if (sameFrame(last, s.frame)) s.framePending = false
   }
 
   ctx.on('agent/created', ({ agent, source }) => {
@@ -132,16 +148,11 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
       s.recovery?.abort()
       s.recoveries = 0
     }
-    const changed = s.current && await core.currentVersion(s.current.path) !== s.current.version
-    if (s.reason || !s.frame || changed || fresh.length || (s.roles.length && await core.rolesChanged(s.roles, s.target, signal))) {
-      // Only a new boundary or changed working facts reload the full project and background originals.
-      await reload(s, s.reason || 'request', signal)
-    }
-    signal.throwIfAborted()
     const history = [...agent.session.deriveMessages(), ...decision.messages]
+    await prepareFrame(s, history, signal)
+    signal.throwIfAborted()
     const additions = []
-    const last = history.findLast(message => message.source?.kind === 'paoe-context' && message.source.home === s.target.home)
-    if (!sameFrame(last, s.frame)) additions.push(s.frame)
+    if (s.framePending) additions.push(s.frame)
     for (const input of s.inputs) {
       if (!hasInput(history, input)) {
         additions.push(createUserMessage({ source: { kind: 'paoe-original-input', form: 'instructions', originalId: input.id },
@@ -214,8 +225,9 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     if (!engine) { await observe(s, 'compaction_unavailable', { scope }); return }
     const result = await engine.compactNow(agent, signal)
     if (!result) { await observe(s, 'no_compactable_history'); return }
-    await reload(s, 'compact', signal)
-    if (s.frame.source.task !== pending.task || signal.aborted || agent.status !== 'idle' ||
+    const prior = s.frame
+    await prepareFrame(s, agent.session.deriveMessages(), signal)
+    if (s.frame === prior || s.frame.source.task !== pending.task || signal.aborted || agent.status !== 'idle' ||
         s.turn !== pending.turn || await core.stopped(contact.stopFile)) return
     await observe(s, 'compaction_completed', { summarySeq: result.summarySeq })
     agent.followup(createUserMessage({ source: { kind: 'paoe-recovery', form: 'instructions' },
@@ -269,7 +281,6 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
   ctx.on('session/event', (session, event) => {
     const s = states.get(session.id)
     if (!s || s.agent.session !== session) return
-    if (event.type === 'compaction/summary') s.reason = 'compact'
     if (event.type === 'turn/end' && ['aborted', 'interrupted'].includes(event.data.reason.kind)) {
       s.pending = undefined
       s.recovery?.abort()
