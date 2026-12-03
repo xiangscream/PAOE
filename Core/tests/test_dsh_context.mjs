@@ -15,7 +15,7 @@ function harness() {
     content: [{ type: 'text', text: 'Native summary' }],
   })
   const fixture = {
-    phaseReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
+    phaseReads: 0, taskReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
     version: '1:12', task: 'T1', stopFile: false, modelReplied: false,
   }
   const agent = { session: { id: 'own-session', deriveMessages: () => surface }, status: 'running',
@@ -43,6 +43,7 @@ function harness() {
       return { stopped: fixture.stopFile, stopFile: 'stop' }
     },
     currentVersion: async () => assert.fail('ordinary steps must not recheck the frame source'),
+    currentTask: async () => { fixture.taskReads++; return fixture.task },
     stopped: async () => fixture.stopFile,
     phase: async () => {
       fixture.phaseReads++
@@ -128,24 +129,39 @@ test('reads a new stage after compaction and restores the original input as attr
 test('recovery only runs at idle once and retains the same task and model selection', async () => {
   const h = harness()
   await h.enter([h.direct])
+  h.fixture.task = 'T2'
   h.fixture.total = 150
   await assert.rejects(h.request(), /after idle/)
   assert.equal(h.fixture.compactions, 0)
   const stopping = h.hooks.get('agent/turn-stopping')
   await stopping({ agent: h.agent, turn: 1, signal: h.signal })
-  assert.deepEqual(h.stops, [{ event: 'dsh:own-session:1', task: 'T1', flags: ['--presence-only'] }])
+  assert.deepEqual(h.stops, [{ event: 'dsh:own-session:1', task: '', flags: ['--presence-only'] }])
   assert.equal(h.steering.length, 0)
   h.agent.status = 'idle'
   h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
   await nextTick()
   assert.equal(h.fixture.compactions, 1)
   assert.equal(h.followups.length, 1)
-  assert.match(h.followups[0].content[0].text, /T1/)
+  assert.match(h.followups[0].content[0].text, /T2/)
   await h.enter(h.followups, 2)
   await assert.rejects(h.request(), /recovery: owner/)
   h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
   await nextTick()
   assert.equal(h.fixture.compactions, 1)
+})
+
+test('an idle recovery is cancelled if current responsibility has moved', async () => {
+  const h = harness()
+  await h.enter([h.direct])
+  h.fixture.total = 150
+  await assert.rejects(h.request(), /after idle/)
+  h.fixture.task = 'T2'
+  h.agent.status = 'idle'
+  h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
+  await nextTick()
+  assert.equal(h.fixture.compactions, 0)
+  assert.equal(h.followups.length, 0)
+  assert.equal(h.fixture.phaseReads, 1)
 })
 
 test('a Web agent uses its retained preset compactor, independently of the Host service', async () => {
@@ -209,10 +225,13 @@ test('one normal stop can steer once; a second stop, unregistered session and ST
   await h.enter([h.direct])
   await h.request()
   const handle = h.hooks.get('agent/turn-stopping'), event = { agent: h.agent, turn: 1, signal: h.signal }
+  h.fixture.task = 'T2'
   await handle(event)
   await handle(event)
   assert.equal(h.steering.length, 1)
   assert.deepEqual(h.stops.map(s => s.flags), [[], ['--reentry']])
+  assert.deepEqual(h.stops.map(s => s.task), ['T2', 'T2'])
+  assert.equal(h.fixture.phaseReads, 1)
   h.fixture.stopFile = true
   await handle(event)
   assert.deepEqual(h.stops.at(-1).flags, ['--presence-only'])
@@ -261,6 +280,7 @@ test('TODO, role and fresh input changes reuse the injected frame until compacti
   assert.deepEqual(await h.enter([input], 2, 1), [input])
   await h.request()
   assert.equal(h.fixture.phaseReads, 1)
+  assert.equal(h.fixture.taskReads, 0)
   h.surface.push(h.checkpoint('manual-with-old-frame'))
   const [updated] = await h.enter([], 2, 2)
   assert.match(updated.content[0].text, /Role 2/)

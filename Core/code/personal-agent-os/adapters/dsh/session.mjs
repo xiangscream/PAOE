@@ -203,12 +203,14 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
       const selectedTokens = visible.length === pressure.nodes.length
         ? visible.reduce((sum, m, i) => required.has(m.id) || required.has(m.source?.originalId) ? sum + pressure.nodes[i].tokens : sum, 0)
         : undefined
-      const recoverable = Boolean(s.frame.source.task) && s.recoveries === 0 && !(selectedTokens > available)
+      const task = s.recoveries === 0 && !(selectedTokens > available)
+        ? await core.currentTask(s.target, request.signal) : ''
+      const recoverable = Boolean(task)
       if (recoverable) {
         s.recoveries++
-        s.pending = { task: s.frame.source.task, turn: s.turn }
+        s.pending = { task, turn: s.turn }
       }
-      await observe(s, 'capacity_refused', { ...basis, selectedTokens, recovery: recoverable ? 'after_idle' : 'owner' })
+      await observe(s, 'capacity_refused', { ...basis, task, selectedTokens, recovery: recoverable ? 'after_idle' : 'owner' })
       throw new Error('DSH request exceeds capacity for ' + s.target.home + '; external recovery: ' + (recoverable ? 'after idle' : 'owner'))
     }
     s.blocked = false
@@ -220,7 +222,8 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     const { agent, target } = s, { signal } = controller
     if (agent.status !== 'idle' || s.turn !== pending.turn || signal.aborted) return
     const contact = await core.contact(target, agent.session.id, signal)
-    if (contact.stopped || signal.aborted || agent.status !== 'idle' || s.turn !== pending.turn) return
+    if (contact.stopped || signal.aborted || await core.currentTask(target, signal) !== pending.task ||
+        signal.aborted || agent.status !== 'idle' || s.turn !== pending.turn) return
     const { scope, engine } = nativeCompaction(ctx, agent)
     if (!engine) { await observe(s, 'compaction_unavailable', { scope }); return }
     const result = await engine.compactNow(agent, signal)
@@ -255,7 +258,7 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     s.offlineTurn = turn
     try {
       await core.stop(s.target, 'dsh:' + s.agent.session.id + ':' + turn,
-        s.frame?.source.task || '', [flag])
+        '', [flag])
     } catch (error) {
       if (s.offlineTurn === turn) s.offlineTurn = undefined
       throw error
@@ -270,7 +273,8 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
       return
     }
     const flags = s.correctedTurn === turn ? ['--reentry'] : []
-    const decision = await core.stop(s.target, 'dsh:' + agent.session.id + ':' + turn, s.frame.source.task, flags, signal)
+    const task = await core.currentTask(s.target, signal)
+    const decision = await core.stop(s.target, 'dsh:' + agent.session.id + ':' + turn, task, flags, signal)
     if (decision.action === 'continue' && !flags.length && !signal.aborted && !await core.stopped(s.contact.stopFile)) {
       s.correctedTurn = turn
       agent.steer(createUserMessage({ source: { kind: 'paoe-continuation', form: 'instructions' },

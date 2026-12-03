@@ -7,7 +7,7 @@ from paos_attention_service import resolve_home_by_registry
 from paos_cat_activation import CatActivationProblem
 from paos_content import consume, consumer_progress, list_changes, read_change
 from paos_content_watch_cli import add_watch_parser, execute_watch
-from paos_context import read_context
+from paos_context import read_context, read_current_task
 from paos_context_search import add_search_parser, collection_plan, search_context
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_phase_stop import on_stop
@@ -52,6 +52,8 @@ def add_phase_parsers(sub):
         help="CAT endpoint for a governed role in this Task; default CAT_BASE_URL or "
              "http://127.0.0.1:8870",
     )
+    current = ctx.add_parser("current-task", help="Read the current Task ID from the registered Home")
+    current.add_argument("home")
     stop = ctx.add_parser("stop", help="Retired automatic continuation entry; returns stop")
     stop.add_argument("home")
     stop.add_argument("--event", required=True)
@@ -145,6 +147,8 @@ def execute_phase(args, installation, identity, cat_client):
     if args.command == "content" and args.content_command == "show":
         return read_change(data, args.seq)
     home = resolve_home_by_registry(args.home, installation_file=str(installation))
+    if args.command == "context" and args.context_command == "current-task":
+        return read_current_task(home)
     if args.command == "context" and args.context_command == "related":
         project = args.project or home["project_id"]
         if not project:

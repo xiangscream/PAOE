@@ -78,6 +78,11 @@ export class PaosCore {
     return info.mtimeNs + ':' + info.size
   }
 
+  async currentTask(target, signal) {
+    const result = await this.cli(['context', 'current-task', target.home], signal)
+    return result.task_id
+  }
+
   async rolesChanged(roles, target, signal) {
     for (const role of roles) {
       const room = role.path.slice('cat-role:'.length)

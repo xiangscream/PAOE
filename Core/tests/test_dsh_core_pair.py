@@ -94,6 +94,9 @@ class DshCorePair(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(bound.returncode, 0, bound.stdout + bound.stderr)
+            current_task = [*cli, "context", "current-task", "S841"]
+            result = subprocess.run(current_task, capture_output=True, encoding="utf-8", check=True)
+            self.assertEqual(json.loads(result.stdout), {"ok": True, "task_id": "T1"})
             runner = Path(__file__).with_name("dsh_host_pair.mjs")
             result = subprocess.run(
                 ["node", str(runner), str(install), sys.executable],
