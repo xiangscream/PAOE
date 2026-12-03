@@ -42,6 +42,8 @@ def add_phase_parsers(sub):
     read = ctx.add_parser("read", help="Read original phase inputs from the registered Home")
     read.add_argument("home")
     read.add_argument("--task", default="")
+    read.add_argument("--stable", action="store_true",
+                      help="Keep recovery originals and pinned rules separate from live Current and Task")
     read.add_argument(
         "--reason", choices=["startup", "resume", "compact", "stage", "request", "turn"], default="resume"
     )
@@ -184,6 +186,9 @@ def execute_phase(args, installation, identity, cat_client):
 
     def phase():
         reason = getattr(args, "reason", "stage")
+        stable = getattr(args, "stable", False)
+        if stable and reason not in {"startup", "resume", "compact"}:
+            raise ValueError("--stable 仅用于 startup、resume 或 compact 恢复读取")
         guide_root = Path(__file__).resolve().parents[4] / "Guide" if reason == "turn" else None
         workflow_root = ""
         if reason == "turn":
@@ -197,6 +202,7 @@ def execute_phase(args, installation, identity, cat_client):
             sources=getattr(args, "source", ()),
             guide_root=guide_root,
             workflow_root=workflow_root,
+            stable=stable,
         )
         if not result["task_id"] or not any(d["kind"] == "task" for d in result["documents"]):
             return result

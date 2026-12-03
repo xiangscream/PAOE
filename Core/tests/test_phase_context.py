@@ -91,6 +91,16 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual([(doc["section"], doc["body"]) for doc in sections],
                          [("One", "## One\n\nFirst section"), ("Two", "## Two\n\nSecond section")])
 
+    def test_stable_restore_keeps_original_inputs_without_old_current_or_task_text(self):
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact", stable=True)
+        self.assertTrue(got["ok"], got["missing"])
+        self.assertEqual(got["task_id"], "")
+        bodies = {d["kind"]: d["body"] for d in got["documents"]}
+        self.assertEqual(bodies["input"], "The actual request")
+        self.assertEqual(bodies["background"], "Why it matters")
+        self.assertNotIn("current", bodies)
+        self.assertNotIn("task", bodies)
+
     def test_missing_original_is_actionable_and_not_a_load_receipt(self):
         self.source.unlink()
         (self.home / "AGENTS.md").write_text("", encoding="utf8")
