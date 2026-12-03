@@ -1,9 +1,9 @@
 {
-  "core_commit": "26bc7b3a4610b316120113fd377b2add294b1690",
-  "core_tree": "98e5a00f22dc4cd13b39dbde846087f7a45a0ac8",
+  "core_commit": "6bda7d2a31a6661eabedb08d0bf20ab588b6efac",
+  "core_tree": "f781c754ef2e8fd06a5a764406c81df7e9f94636",
   "libraries": "independent registered roots; not bundled",
   "machine_state": "not release source; retain on each machine",
   "platform": "Windows",
   "schema": "paoe-system-source/v1",
-  "system_version": "0.3.22"
+  "system_version": "0.3.23"
 }
