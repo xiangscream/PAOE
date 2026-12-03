@@ -54,10 +54,11 @@ def read_current_task(home):
     return {"ok": True, "task_id": task_id}
 
 
-def read_context(home, *, staff_number, reason="resume", task_id="", sources=()):
+def read_context(home, *, staff_number, reason="resume", task_id="", sources=(), guide_root=None):
     home_path = Path(home["home_path"])
     project = Path(home["project_root"]) if home["project_root"] else home_path
     rooter = home["home_kind"] == "rooter"
+    turn = reason == "turn"
     documents, missing, references, omitted = [], [], [], []
     result = {
         "schema": "paoe-context/v1",
@@ -99,18 +100,19 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=())
             )
         return text
 
-    guide = read("guide", project / "AGENTS.md")
-    if not rooter:
-        read("home_rules", home_path / "AGENTS.md", optional=True)
-        read("role", project / "TEAM.md", transform=lambda text: _section(text, "### " + staff_number))
-        read("project", project / "INDEX.md")
-    read("entry", home_path / "ENTRY.md")
+    if not turn:
+        guide = read("guide", project / "AGENTS.md")
+        if not rooter:
+            read("home_rules", home_path / "AGENTS.md", optional=True)
+            read("role", project / "TEAM.md", transform=lambda text: _section(text, "### " + staff_number))
+            read("project", project / "INDEX.md")
+        read("entry", home_path / "ENTRY.md")
     todo_path = home_path / "TODO.md"
     todo_text = read(
         "current",
         todo_path,
         transform=lambda t: "\n\n".join(
-            part for part in (_section(t, "# Pinned"), _section(t, "# Current")) if part
+            part for part in ("" if turn else _section(t, "# Pinned"), _section(t, "# Current")) if part
         ),
     )
     related = []
@@ -161,27 +163,35 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=())
                         }
                     )
                     related += task["source_refs"]
-                    if any(ref.startswith("team-plan:") for ref in task["source_refs"]):
+                    if not turn and any(ref.startswith("team-plan:") for ref in task["source_refs"]):
                         read("work_lead", project / "WORK-LEAD.md")
-    background = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
-    if background:
-        locator = background.group(1) or background.group(2)
-        path = local_source(project, locator)
-        if path is None:
-            missing.append({"kind": "background", "path": locator, "reason": "local_source_required"})
-        else:
-            read("background", path)
+    if turn:
+        references.extend(dict.fromkeys(ref for ref in related if not ref.startswith("task:")))
+        if guide_root is not None:
+            for name, heading in (
+                ("ops-entry.md", "### 恢复、收件与记录"),
+                ("guide-project-work-world.md", "## 日常顺手维护"),
+            ):
+                read("work_guidance", Path(guide_root) / name,
+                     transform=lambda text: _section(text, heading))
     else:
-        missing.append(
-            {
+        background = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
+        if background:
+            locator = background.group(1) or background.group(2)
+            path = local_source(project, locator)
+            if path is None:
+                missing.append({"kind": "background", "path": locator, "reason": "local_source_required"})
+            else:
+                read("background", path)
+        else:
+            missing.append({
                 "kind": "background",
                 "path": str(project / "AGENTS.md"),
                 "reason": "background_locator_missing",
-            }
-        )
+            })
 
     # Explicit inputs are required. Other external links remain references.
-    for locator in dict.fromkeys([*sources, *related]):
+    for locator in dict.fromkeys([*sources, *([] if turn else related)]):
         if locator.startswith("mail:"):
             mid = locator.removeprefix("mail:").removesuffix(".md")
             path = (

@@ -1,11 +1,12 @@
 // The callbacks below are test-driven. Message objects and the request brand are the installed host's.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { apply } from '../code/personal-agent-os/adapters/dsh/index.mjs'
 
-const [installation, python] = process.argv.slice(2)
+const [installation, python, todoPath] = process.argv.slice(2)
 const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const loop = createRequire(host.resolve('@deepseek-ai/dsh-agent-loop'))
 const sdk = await import(pathToFileURL(loop.resolve('@deepseek-ai/dsh-llm')).href)
@@ -26,18 +27,31 @@ await apply(ctx, { installation, python, sessions: { 'fixture-dsh-session': { ho
 hooks.get('agent/created')({ agent, source: 'resume', signal })
 const input = sdk.createUserMessage({ content: [{ type: 'text', text: 'Synthetic job' }], source: { kind: 'user' } })
 for (const step of [1, 2, 3, 4]) {
+  if (step === 2) {
+    const todo = await readFile(todoPath, 'utf8')
+    await writeFile(todoPath, todo.replace('task:T1', 'task:T2').replace('Continue the original task', 'Check the changed action'))
+  }
   if (step === 3) surface.unshift(sdk.createUserMessage({
     content: [{ type: 'text', text: 'Synthetic compacted history' }],
     source: compactCheckpointSource('fixture-compaction', 'fixture-manual-command'),
   }))
   const messages = step === 1 ? [input] : []
   const decision = await hooks.get('agent/pre-step')({ agent, turn: 1, step, messages, signal }, async () => ({ kind: 'enter', messages }))
-  if (step === 2 || step === 4) assert.equal(decision.messages.length, 0)
+  if (step === 2) assert.deepEqual(decision.messages.map(m => m.source.kind), ['paoe-turn'])
+  if (step === 4) assert.equal(decision.messages.length, 0)
   if (step === 3) assert.deepEqual(decision.messages[0].source.checkpoints, ['fixture-compaction'])
   surface.push(...decision.messages)
   const frame = surface.findLast(m => m.source?.kind === 'paoe-context')
-  assert.match(frame.content[0].text, /TASK-ORIGINAL-END/)
+  assert.match(frame.content[0].text, step < 3 ? /TASK-ORIGINAL-END/ : /TASK-SWITCHED-END/)
   assert.match(frame.content[0].text, /SYNTHETIC-BACKGROUND-END/)
+  const current = surface.findLast(m => m.source?.kind === 'paoe-turn')
+  assert.match(current.content[0].text, step === 1 ? /TASK-ORIGINAL-END/ : /TASK-SWITCHED-END/)
+  if (step > 1) assert.match(current.content[0].text, /Check the changed action/)
+  assert.doesNotMatch(current.content[0].text, /SYNTHETIC-BACKGROUND-END/)
+  const guidance = surface.filter(m => m.source?.kind === 'paoe-guidance')
+  assert.equal(guidance.length, 1)
+  assert.match(guidance[0].content[0].text, /恢复、收件与记录/)
+  assert.match(guidance[0].content[0].text, /日常顺手维护/)
   const request = sdk.markAgentLoopRequest(Object.freeze({ sessionId: agent.session.id, messages: Object.freeze([...surface]), signal,
     provider: 'fixture', model: 'fixture' }))
   const result = hooks.get('llm/stream')(request, async function* () { yield 'verified-without-provider' })

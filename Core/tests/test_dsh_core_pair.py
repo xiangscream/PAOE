@@ -55,7 +55,8 @@ class DshCorePair(unittest.TestCase):
                     objective="Review the guide",
                     next_action="Continue the original task",
                     context_refs=["task:T1"],
-                    tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END")],
+                    tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END"),
+                           dict(id="T2", state="todo", title="TASK-SWITCHED-END")],
                 ),
                 encoding="utf-8",
             )
@@ -99,7 +100,7 @@ class DshCorePair(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout), {"ok": True, "task_id": "T1"})
             runner = Path(__file__).with_name("dsh_host_pair.mjs")
             result = subprocess.run(
-                ["node", str(runner), str(install), sys.executable],
+                ["node", str(runner), str(install), sys.executable, str(home / "TODO.md")],
                 capture_output=True,
                 encoding="utf-8",
                 timeout=40,
@@ -110,5 +111,5 @@ class DshCorePair(unittest.TestCase):
             self.assertEqual([r["action"] for r in rows].count("request_checked"), 4)
             self.assertEqual([r["reason"] for r in rows if r["action"] == "originals_read"],
                              ["resume", "compact"])
-            self.assertEqual(rows[-1]["task"], "T1")
+            self.assertEqual([r["task"] for r in rows if r["action"] == "turn_context_read"], ["T1", "T2", "T2"])
             self.assertNotIn("SYNTHETIC-BACKGROUND-END", trace_file.read_text(encoding="utf-8"))

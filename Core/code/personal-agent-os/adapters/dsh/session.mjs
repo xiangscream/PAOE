@@ -12,8 +12,22 @@ function originalFrame(phase, target, checkpoints, create) {
 }
 
 function sameFrame(message, frame) {
-  return message?.role === 'user' && message.source?.kind === 'paoe-context' &&
+  return message?.role === 'user' && frame &&
     isDeepStrictEqual(message.source, frame.source) && isDeepStrictEqual(message.content, frame.content)
+}
+
+function turnFrame(documents, kind, target, create) {
+  if (!documents.length) return undefined
+  const text = documents.map(doc => '## ' + doc.kind + ' · ' + doc.path + '\n' + doc.body).join('\n\n')
+  return create({
+    source: { kind, form: 'instructions', home: target.home },
+    content: [{ type: 'text', text: (kind === 'paoe-turn' ? '[PAOE 当前任务与动作]\n\n' : '') + text }],
+  })
+}
+
+function latestFrame(history, frame) {
+  return history.findLast(message => message.role === 'user' &&
+    message.source?.kind === frame.source.kind && message.source.home === frame.source.home)
 }
 
 function hasInput(messages, original) {
@@ -100,6 +114,19 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     if (sameFrame(last, s.frame)) s.framePending = false
   }
 
+  async function readTurn(s, signal) {
+    const phase = await core.phase(s.target, 'turn', signal)
+    const current = phase.documents.find(doc => doc.kind === 'current')
+    if (!current) throw new Error('PAOE did not return the current Home TODO')
+    const guidance = phase.documents.filter(doc => doc.kind === 'work_guidance')
+    const facts = phase.documents.filter(doc => doc.kind !== 'work_guidance')
+    s.work = { full: s.frame, path: current.path, version: current.version, frames: [
+      turnFrame(facts, 'paoe-turn', s.target, createUserMessage),
+      turnFrame(guidance, 'paoe-guidance', s.target, createUserMessage),
+    ].filter(Boolean) }
+    await observe(s, 'turn_context_read', { task: phase.task_id })
+  }
+
   ctx.on('agent/created', ({ agent, source }) => {
     const s = stateFor(agent)
     if (s) s.reason = source === 'clear' ? 'startup' : source
@@ -150,9 +177,16 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     }
     const history = [...agent.session.deriveMessages(), ...decision.messages]
     await prepareFrame(s, history, signal)
+    if (newTurn || s.work?.full !== s.frame || await core.currentVersion(s.work.path) !== s.work.version) {
+      s.blocked = true
+      await readTurn(s, signal)
+    }
     signal.throwIfAborted()
     const additions = []
     if (s.framePending) additions.push(s.frame)
+    for (const frame of s.work.frames) {
+      if (!sameFrame(latestFrame(history, frame), frame)) additions.push(frame)
+    }
     for (const input of s.inputs) {
       if (!hasInput(history, input)) {
         additions.push(createUserMessage({ source: { kind: 'paoe-original-input', form: 'instructions', originalId: input.id },
@@ -182,10 +216,11 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     // DSH deep-freezes this exact loop request before dispatch. Read it without rewriting it.
     const frame = request.messages.findLast(message => message.source?.kind === 'paoe-context' && message.source.home === s.target.home)
     const missing = s.inputs.filter(message => !hasInput(request.messages, message)).map(message => message.id)
-    if (!sameFrame(frame, s.frame) || missing.length) {
+    const missingTurn = s.work.frames.filter(part => !sameFrame(latestFrame(request.messages, part), part))
+    if (!sameFrame(frame, s.frame) || missing.length || missingTurn.length) {
       s.blocked = true
       await observe(s, 'request_missing_originals', { checkpoint: 'DSH llm/stream', missingInputIds: missing,
-        framePresent: sameFrame(frame, s.frame) })
+        framePresent: sameFrame(frame, s.frame), missingTurn: missingTurn.map(part => part.source.kind) })
       throw new Error('DSH request lacks current PAOE originals for ' + s.target.home)
     }
     const model = await ctx.llm.resolveModelInfo(request.provider, request.model, request.signal)
@@ -198,7 +233,7 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
       inputTokens: pressure.totalTokens, outputReserve: reserve, contextWindow: window ?? null }
     if (available !== undefined && pressure.totalTokens > available) {
       s.blocked = true
-      const required = new Set([frame.id, ...s.inputs.map(m => m.id)])
+      const required = new Set([frame.id, ...s.work.frames.map(part => latestFrame(request.messages, part).id), ...s.inputs.map(m => m.id)])
       const visible = s.agent.session.deriveMessages()
       const selectedTokens = visible.length === pressure.nodes.length
         ? visible.reduce((sum, m, i) => required.has(m.id) || required.has(m.source?.originalId) ? sum + pressure.nodes[i].tokens : sum, 0)

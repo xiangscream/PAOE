@@ -41,7 +41,7 @@ def add_phase_parsers(sub):
     read.add_argument("home")
     read.add_argument("--task", default="")
     read.add_argument(
-        "--reason", choices=["startup", "resume", "compact", "stage", "request"], default="resume"
+        "--reason", choices=["startup", "resume", "compact", "stage", "request", "turn"], default="resume"
     )
     read.add_argument(
         "--source", action="append", default=[], help="Required local text source (repeatable)"
@@ -181,12 +181,15 @@ def execute_phase(args, installation, identity, cat_client):
         )
 
     def phase():
+        reason = getattr(args, "reason", "stage")
+        guide_root = Path(__file__).resolve().parents[4] / "Guide" if reason == "turn" else None
         result = read_context(
             home,
             staff_number=staff,
-            reason=getattr(args, "reason", "stage"),
+            reason=reason,
             task_id=args.task,
             sources=getattr(args, "source", ()),
+            guide_root=guide_root,
         )
         if not result["task_id"] or not any(d["kind"] == "task" for d in result["documents"]):
             return result
