@@ -10,8 +10,12 @@ function harness() {
   const signal = new AbortController().signal
   let serial = 0
   const createUserMessage = value => ({ ...value, id: 'm' + ++serial, role: 'user' })
+  const checkpoint = compactionId => createUserMessage({
+    source: { kind: 'compact-checkpoint', compactionId },
+    content: [{ type: 'text', text: 'Native summary' }],
+  })
   const fixture = {
-    phaseReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
+    phaseReads: 0, taskReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
     version: '1:12', task: 'T1', stopFile: false, modelReplied: false,
   }
   const agent = { session: { id: 'own-session', deriveMessages: () => surface }, status: 'running',
@@ -27,6 +31,7 @@ function harness() {
       assert.equal(actual, agent)
       assert.equal(agent.status, 'idle')
       fixture.compactions++
+      surface.splice(0, surface.length, checkpoint('recovery-27'))
       return { summarySeq: 27 }
     } },
   }
@@ -37,7 +42,8 @@ function harness() {
       if (fixture.unbound) throw new Error('Contact does not match')
       return { stopped: fixture.stopFile, stopFile: 'stop' }
     },
-    currentVersion: async () => fixture.version,
+    currentVersion: async () => assert.fail('ordinary steps must not recheck the frame source'),
+    currentTask: async () => { fixture.taskReads++; return fixture.task },
     stopped: async () => fixture.stopFile,
     phase: async () => {
       fixture.phaseReads++
@@ -48,7 +54,7 @@ function harness() {
         ...(fixture.role ? [{ kind: 'active_role', path: 'cat-role:room-1', version: fixture.role, body: 'Role ' + fixture.role }] : []),
       ] }
     },
-    rolesChanged: async roles => roles[0].version !== fixture.role,
+    rolesChanged: async () => assert.fail('ordinary steps must not recheck role versions'),
     stop: async (_target, event, task, flags) => {
       stops.push({ event, task, flags })
       return { action: flags.length ? 'stop' : 'continue', next_action: 'Finish the original work' }
@@ -72,7 +78,8 @@ function harness() {
     const stream = hooks.get('llm/stream')(options, async function* () { fixture.nativeCalls++; yield 'model' })
     return Array.fromAsync(stream)
   }
-  return { ctx, fixture, hooks, agent, signal, surface, direct, observed, stops, followups, steering, warnings, enter, request }
+  return { ctx, fixture, hooks, agent, signal, surface, direct, checkpoint, createUserMessage,
+    observed, stops, followups, steering, warnings, enter, request }
 }
 
 test('keeps the complete original and reuses a single frame on successive steps', async () => {
@@ -103,39 +110,58 @@ test('checks the actual loop request and distinguishes native compaction from ot
 test('reads a new stage after compaction and restores the original input as attributed context', async () => {
   const h = harness()
   await h.enter([h.direct])
-  h.surface.length = 0
   h.hooks.get('session/event')(h.agent.session, { type: 'compaction/summary', data: {} })
-  const added = await h.enter([], 1, 2)
+  assert.deepEqual(await h.enter([], 1, 2), [])
+  h.surface.splice(0, h.surface.length, h.checkpoint('native-1'))
+  const added = await h.enter([], 1, 3)
   assert.equal(h.fixture.phaseReads, 2)
   assert.equal(added[0].source.kind, 'paoe-context')
   assert.equal(added[1].source.originalId, h.direct.id)
   await h.request()
   h.fixture.version = '2:13'
   h.fixture.missing = true
-  await assert.rejects(h.enter([], 1, 3), /approval.md/)
+  assert.deepEqual(await h.enter([], 1, 4), [])
+  assert.equal(h.fixture.phaseReads, 2)
+  h.surface.unshift(h.checkpoint('manual-2'))
+  await assert.rejects(h.enter([], 1, 5), /approval.md/)
 })
 
 test('recovery only runs at idle once and retains the same task and model selection', async () => {
   const h = harness()
   await h.enter([h.direct])
+  h.fixture.task = 'T2'
   h.fixture.total = 150
   await assert.rejects(h.request(), /after idle/)
   assert.equal(h.fixture.compactions, 0)
   const stopping = h.hooks.get('agent/turn-stopping')
   await stopping({ agent: h.agent, turn: 1, signal: h.signal })
-  assert.deepEqual(h.stops, [{ event: 'dsh:own-session:1', task: 'T1', flags: ['--presence-only'] }])
+  assert.deepEqual(h.stops, [{ event: 'dsh:own-session:1', task: '', flags: ['--presence-only'] }])
   assert.equal(h.steering.length, 0)
   h.agent.status = 'idle'
   h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
   await nextTick()
   assert.equal(h.fixture.compactions, 1)
   assert.equal(h.followups.length, 1)
-  assert.match(h.followups[0].content[0].text, /T1/)
+  assert.match(h.followups[0].content[0].text, /T2/)
   await h.enter(h.followups, 2)
   await assert.rejects(h.request(), /recovery: owner/)
   h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
   await nextTick()
   assert.equal(h.fixture.compactions, 1)
+})
+
+test('an idle recovery is cancelled if current responsibility has moved', async () => {
+  const h = harness()
+  await h.enter([h.direct])
+  h.fixture.total = 150
+  await assert.rejects(h.request(), /after idle/)
+  h.fixture.task = 'T2'
+  h.agent.status = 'idle'
+  h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
+  await nextTick()
+  assert.equal(h.fixture.compactions, 0)
+  assert.equal(h.followups.length, 0)
+  assert.equal(h.fixture.phaseReads, 1)
 })
 
 test('a Web agent uses its retained preset compactor, independently of the Host service', async () => {
@@ -199,10 +225,13 @@ test('one normal stop can steer once; a second stop, unregistered session and ST
   await h.enter([h.direct])
   await h.request()
   const handle = h.hooks.get('agent/turn-stopping'), event = { agent: h.agent, turn: 1, signal: h.signal }
+  h.fixture.task = 'T2'
   await handle(event)
   await handle(event)
   assert.equal(h.steering.length, 1)
   assert.deepEqual(h.stops.map(s => s.flags), [[], ['--reentry']])
+  assert.deepEqual(h.stops.map(s => s.task), ['T2', 'T2'])
+  assert.equal(h.fixture.phaseReads, 1)
   h.fixture.stopFile = true
   await handle(event)
   assert.deepEqual(h.stops.at(-1).flags, ['--presence-only'])
@@ -238,7 +267,7 @@ test('unknown model capacity stays unknown and does not manufacture a threshold'
   assert.equal(h.observed.at(-1).contextWindow, null)
 })
 
-test('a registered role update reloads the new text while an unchanged role reuses the current frame', async () => {
+test('TODO, role and fresh input changes reuse the injected frame until compaction', async () => {
   const h = harness()
   h.fixture.role = '1'
   await h.enter([h.direct])
@@ -246,7 +275,42 @@ test('a registered role update reloads the new text while an unchanged role reus
   assert.equal((await h.enter([], 1, 2)).length, 0)
   assert.equal(h.fixture.phaseReads, 1)
   h.fixture.role = '2'
-  const [updated] = await h.enter([], 1, 3)
+  h.fixture.version = '2:13'
+  const input = h.createUserMessage({ source: { kind: 'user' }, content: h.direct.content })
+  assert.deepEqual(await h.enter([input], 2, 1), [input])
+  await h.request()
+  assert.equal(h.fixture.phaseReads, 1)
+  assert.equal(h.fixture.taskReads, 0)
+  h.surface.push(h.checkpoint('manual-with-old-frame'))
+  const [updated] = await h.enter([], 2, 2)
   assert.match(updated.content[0].text, /Role 2/)
   assert.equal(h.fixture.phaseReads, 2)
+  h.hooks.get('session/event')(h.agent.session, { type: 'compaction/summary', data: {} })
+  assert.deepEqual(await h.enter([], 2, 3), [])
+  assert.equal(h.fixture.phaseReads, 2)
+})
+
+test('resume uses a legacy visible frame and detects a later persisted compact checkpoint once', async () => {
+  const h = harness()
+  const [, frame] = await h.enter([h.direct])
+  const { checkpoints: _, ...legacy } = frame.source
+  h.surface.splice(1, 1, { ...frame, source: legacy })
+  const resume = () => {
+    h.hooks.get('agent/disposed')({ agent: h.agent })
+    h.hooks.get('agent/created')({ agent: h.agent, source: 'resume' })
+  }
+  resume()
+  assert.deepEqual(await h.enter([], 2, 2), [])
+  assert.equal(h.fixture.phaseReads, 1)
+  await h.request()
+  h.surface.push(h.checkpoint('manual-1'))
+  await h.enter([], 2, 3)
+  assert.equal(h.fixture.phaseReads, 2)
+  h.surface.unshift(h.checkpoint('manual-2'))
+  resume()
+  const [newFrame] = await h.enter([], 3, 2)
+  assert.deepEqual(newFrame.source.checkpoints, ['manual-2', 'manual-1'])
+  resume()
+  assert.deepEqual(await h.enter([], 4, 2), [])
+  assert.equal(h.fixture.phaseReads, 3)
 })

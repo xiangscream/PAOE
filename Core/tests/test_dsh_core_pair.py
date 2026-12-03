@@ -94,6 +94,9 @@ class DshCorePair(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(bound.returncode, 0, bound.stdout + bound.stderr)
+            current_task = [*cli, "context", "current-task", "S841"]
+            result = subprocess.run(current_task, capture_output=True, encoding="utf-8", check=True)
+            self.assertEqual(json.loads(result.stdout), {"ok": True, "task_id": "T1"})
             runner = Path(__file__).with_name("dsh_host_pair.mjs")
             result = subprocess.run(
                 ["node", str(runner), str(install), sys.executable],
@@ -104,7 +107,8 @@ class DshCorePair(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             trace_file = root / "Data/runtime/dsh-context/S841/events.jsonl"
             rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual([r["action"] for r in rows].count("request_checked"), 2)
-            self.assertEqual([r["action"] for r in rows].count("originals_read"), 1)
+            self.assertEqual([r["action"] for r in rows].count("request_checked"), 4)
+            self.assertEqual([r["reason"] for r in rows if r["action"] == "originals_read"],
+                             ["resume", "compact"])
             self.assertEqual(rows[-1]["task"], "T1")
             self.assertNotIn("SYNTHETIC-BACKGROUND-END", trace_file.read_text(encoding="utf-8"))

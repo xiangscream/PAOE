@@ -9,6 +9,7 @@ const [installation, python] = process.argv.slice(2)
 const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const loop = createRequire(host.resolve('@deepseek-ai/dsh-agent-loop'))
 const sdk = await import(pathToFileURL(loop.resolve('@deepseek-ai/dsh-llm')).href)
+const { compactCheckpointSource } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-compaction/checkpoint')).href)
 const hooks = new Map(), surface = []
 const ctx = {
   get(name) { return this[name] },
@@ -24,12 +25,17 @@ const signal = new AbortController().signal
 await apply(ctx, { installation, python, sessions: { 'fixture-dsh-session': { home: 'S841', project: '3997' } } })
 hooks.get('agent/created')({ agent, source: 'resume', signal })
 const input = sdk.createUserMessage({ content: [{ type: 'text', text: 'Synthetic job' }], source: { kind: 'user' } })
-for (const step of [1, 2]) {
+for (const step of [1, 2, 3, 4]) {
+  if (step === 3) surface.unshift(sdk.createUserMessage({
+    content: [{ type: 'text', text: 'Synthetic compacted history' }],
+    source: compactCheckpointSource('fixture-compaction', 'fixture-manual-command'),
+  }))
   const messages = step === 1 ? [input] : []
   const decision = await hooks.get('agent/pre-step')({ agent, turn: 1, step, messages, signal }, async () => ({ kind: 'enter', messages }))
-  if (step === 2) assert.equal(decision.messages.length, 0)
+  if (step === 2 || step === 4) assert.equal(decision.messages.length, 0)
+  if (step === 3) assert.deepEqual(decision.messages[0].source.checkpoints, ['fixture-compaction'])
   surface.push(...decision.messages)
-  const frame = surface.find(m => m.source?.kind === 'paoe-context')
+  const frame = surface.findLast(m => m.source?.kind === 'paoe-context')
   assert.match(frame.content[0].text, /TASK-ORIGINAL-END/)
   assert.match(frame.content[0].text, /SYNTHETIC-BACKGROUND-END/)
   const request = sdk.markAgentLoopRequest(Object.freeze({ sessionId: agent.session.id, messages: Object.freeze([...surface]), signal,

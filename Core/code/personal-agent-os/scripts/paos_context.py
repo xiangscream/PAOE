@@ -36,6 +36,24 @@ def local_source(root, locator):
     return (root / posix_windows_drive_locator(raw)).resolve()
 
 
+def _current_task(todo):
+    anchors = [ref for ref in todo["current"]["context_refs"] if ref.startswith("task:")]
+    if len(anchors) == 1 and any(task["id"] == anchors[0][5:] for task in todo["tasks"]):
+        return anchors[0][5:], []
+    return "", anchors
+
+
+def read_current_task(home):
+    path = Path(home["home_path"]) / "TODO.md"
+    try:
+        todo = parse_todo(path.read_text(encoding="utf-8-sig"))
+    except (TodoProblem, OSError, UnicodeError) as exc:
+        reason = exc.code if isinstance(exc, TodoProblem) else str(exc)
+        return {"ok": False, "missing": [{"kind": "current", "path": str(path), "reason": reason}]}
+    task_id, _ = _current_task(todo)
+    return {"ok": True, "task_id": task_id}
+
+
 def read_context(home, *, staff_number, reason="resume", task_id="", sources=()):
     home_path = Path(home["home_path"])
     project = Path(home["project_root"]) if home["project_root"] else home_path
@@ -104,14 +122,13 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=())
         else:
             related = list(todo["current"].get("context_refs", []))
             if not task_id:
-                anchors = [r[5:] for r in related if r.startswith("task:")]
-                if len(anchors) == 1 and any(t["id"] == anchors[0] for t in todo["tasks"]):
-                    task_id = anchors[0]
+                task_id, anchors = _current_task(todo)
+                if task_id:
                     result["task_id"] = task_id
                 elif anchors:
                     result["task_selection"] = {
                         "state": "unresolved",
-                        "context_refs": ["task:" + anchor for anchor in anchors],
+                        "context_refs": anchors,
                     }
                     documents.append(
                         {
