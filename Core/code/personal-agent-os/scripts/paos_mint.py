@@ -15,10 +15,50 @@ from paos_content import changes_db, pack, record_version
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_attention_service import resolve_home_by_registry, AttentionServiceProblem
 from paos_home import HomeProblem
+from paos_guidance import (
+    DELIVERY_GUIDE, PROMPT_BUDGET, RESUME_GUIDE,
+    byte_count, guide_excerpt, resolve_guide_ref, whole_sentences,
+)
 from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_stage import task_snapshot, render
-from paos_todo import read_todo, write_todo, TodoProblem
+from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
+
+
+def event_fields(item):
+    """Keep the exact pre-guidance ledger key and transition signature."""
+    return {key: value for key, value in item.items() if key not in GUIDANCE_FIELDS}
+
+
+def prompt_prefix(home):
+    intro = '业务检查点已到。请从本人固定ENTRY和TODO恢复，实读匹配来源并继续已授权责任。\n'
+    entry = str(Path(home['home_path']) / 'ENTRY.md') + '\n'
+    return intro + entry if byte_count(entry) < PROMPT_BUDGET // 2 else intro
+
+
+def prompt_item(label, source, next_action, item):
+    ref = resolve_guide_ref(item.get('guide_ref', RESUME_GUIDE))
+    locator = f"{ref[0].as_posix()}#{ref[1]}" if ref else ''
+    line = f'{label}。下一步：{item.get("note") or next_action or "实读原件后推进"}。'
+    if source:
+        line += f' 来源：{source}。'
+    if locator:
+        line += f' 指南：{locator}'
+    return line, ref
+
+
+def fit_item(prefix, earlier, label, source, next_action, item):
+    line, ref = prompt_item(label, source, next_action, item)
+    if byte_count(prefix + line) > PROMPT_BUDGET:
+        # Long TODO fields are still available at their authoritative source.
+        link = {k: v for k, v in item.items() if k == 'guide_ref'}
+        line, ref = prompt_item(label, source, '打开本项 TODO 读取完整动作', link)
+        if byte_count(prefix + line) > PROMPT_BUDGET:
+            line, ref = prompt_item(label, '', '打开本项 TODO 读取完整动作与来源', link)
+    if byte_count(prefix + line) > PROMPT_BUDGET:
+        line = f'{label[:120]}。打开本人 TODO 读取完整动作、来源与指南。'
+        ref = None
+    return (line, ref) if byte_count(prefix + '\n'.join([*earlier, line])) <= PROMPT_BUDGET else None
 
 
 @contextmanager
@@ -141,7 +181,7 @@ def registered_homes(installation, emit=lambda event: None):
     return result
 
 
-def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False):
+def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False, guidance=None):
     path, before, doc, task = task_snapshot(home, task_id)
     point = next((p for p in task['checkpoints'] if p['id'] == ident), None)
     if cancel:
@@ -150,10 +190,11 @@ def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False
         point['cancelled'] = True
     else:
         proposed = dict(id=ident, on=on, at=at, source_ref=source,
-                        armed=on == 'manual', cancelled=False)
+                        armed=on == 'manual', cancelled=False, **(guidance or {}))
         if point is not None:
-            if point != proposed:
+            if event_fields(point) != event_fields(proposed):
                 raise ValueError('检查点ID已存在；改期请取消原点并使用新ID')
+            point.update(guidance or {})
         else:
             if task['state'] in {'done', 'cancelled'}:
                 raise ValueError('已结束Task不能登记新的续工检查点')
@@ -243,7 +284,7 @@ class MintRunner:
                                        'task_id': task['id'], 'error': str(error)})
                             continue
                         for event, request_source in matched:
-                            yield target['home_id'], pack([owner, task['id'], item, event]), source, '', False, request_source
+                            yield target['home_id'], pack([owner, task['id'], event_fields(item), event]), source, '', False, request_source
 
     def step(self, now=None, monotonic=None, *, request_id='', only_home=None):
         now = now or datetime.now(timezone.utc)
@@ -265,7 +306,7 @@ class MintRunner:
                 point = next(p for p in task['checkpoints'] if p['id'] == json.loads(key)[2])
                 # Only an actual responsibility/arrangement transition or a
                 # new formal stage is a new trigger, never an arbitrary save.
-                signature = pack(['todo', task_id, task['state'], task['waiting'], point,
+                signature = pack(['todo', task_id, task['state'], task['waiting'], event_fields(point),
                     sorted({r for r in task['source_refs'] if r.startswith('stage:')}),
                     doc['current']['waiting'] if 'task:' + task_id in doc['current']['context_refs'] else ''])
                 transition = observe_transition(self.data, target, key, signature)
@@ -303,6 +344,9 @@ class MintRunner:
                              for p in t['checkpoints'] if p['id'] == p_id), None)
                 cancelled = (cancelled or live is None or live['cancelled'] or not live['armed']
                              or datetime.fromisoformat(live['at']) > now)
+                label = f'本人Task {task_id}，检查点 {p_id}'
+                next_action = (fresh['current']['next_action']
+                               if 'task:' + task_id in fresh['current']['context_refs'] else '')
             else:
                 owner, source_task, item, event = json.loads(key)
                 try:
@@ -311,19 +355,28 @@ class MintRunner:
                     record_without_submit(dict(accepted=False, state='source_unavailable', error=str(error)))
                     continue
                 live_source = next((t for t in source_doc['tasks'] if t['id'] == source_task), None)
-                cancelled = (live_source is None or item not in live_source['notify_after']
+                live = next((value for value in live_source['notify_after'] if event_fields(value) == item),
+                            None) if live_source else None
+                cancelled = (live is None
                              or (item['when'] == 'task_done' and live_source['state'] != 'done')
                              or (item['when'] == 'cat_checkpoint' and live_source['state'] in {'done', 'cancelled'}))
+                label = f"来源工位 {owner} / Task {source_task}，{item['when']}"
+                next_action = '实读上游交付，核对原等待条件'
             paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
             if cancelled or paused or not eligible:
                 record_without_submit(dict(suppressed=True, accepted=False,
                     reason='cancelled' if cancelled else 'paused' if paused else 'no_executable_task'))
                 continue
+            guidance = live if task_id else {'guide_ref': DELIVERY_GUIDE, **live}
+            rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
+                                label, request_source or source, next_action, guidance)
+            if rendered is None:
+                continue  # Leave room for the next scan before reserving an attempt.
             if not reserve(self.data, target, key, shared, trigger):
                 self.observed.add(observed)
                 continue
             self.observed.add(observed)
-            groups.setdefault(target, []).append((key, source, shared))
+            groups.setdefault(target, []).append((key, source, shared, rendered))
         # Sleeping opens eligibility; it does not itself constitute progress.
         from paos_presence import bound_target, runnable_node
         for target, doc in self.docs.items():
@@ -342,10 +395,17 @@ class MintRunner:
                 self.emit({'home': target, 'status': 'unavailable', 'error': str(error)})
                 continue
             node = runnable_node(self.data, target, binding['session_id'], fresh, now)
-            if node is None or not reserve(self.data, target, node['key'], node['source'], request_id=request_id):
+            if node is None:
+                continue
+            label = f"本人Task {node['task_id']}，休眠接续"
+            next_action = (fresh['current']['next_action']
+                           if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
+            rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
+                                label, node['source'], next_action, {})
+            if rendered is None or not reserve(self.data, target, node['key'], node['source'], request_id=request_id):
                 continue
             targets[target] = home
-            groups.setdefault(target, []).append((node['key'], node['task_id'], node['source']))
+            groups.setdefault(target, []).append((node['key'], node['task_id'], node['source'], rendered))
         for target, points in groups.items():
             home = targets[target]
             sleep_points = [p for p in points if json.loads(p[0])[0] == 'sleep']
@@ -358,7 +418,7 @@ class MintRunner:
                     latest = None
                 if (target in self.paused or (self.data / 'mint-paused' / target).is_file()
                         or latest is None or latest['key'] != sleep_points[0][0]):
-                    for key, _, shared in sleep_points:
+                    for key, _, shared, _ in sleep_points:
                         row = finish(self.data, target, key, {'accepted': False, 'suppressed': True,
                                                              'reason': 'responsibility_changed_before_submit'})
                         if shared:
@@ -370,19 +430,16 @@ class MintRunner:
                     points = [p for p in points if p not in sleep_points]
                     if not points:
                         continue
-            references = []
-            for key, source, shared in points:
-                parts = json.loads(key)
-                if parts[0] == 'at':
-                    references.append(f"本人Task {parts[1]}，检查点 {parts[2]}，来源 {source}")
-                elif parts[0] == 'sleep':
-                    references.append(f"本人Task {parts[2]}，请读取原TODO和业务来源后继续。")
-                else:
-                    owner, source_task, item, event = parts
-                    references.append(f"来源工位 {owner} / Task {source_task}，{item['when']}：{source}；原事件 {shared or event}")
-            prompt = ('业务检查点已到。请从本人固定ENTRY和TODO恢复，实读匹配来源并继续已授权责任。\n'
-                      + str(Path(home['home_path']) / 'ENTRY.md') + '\n'
-                      + '\n'.join(references))
+            prompt = prompt_prefix(home) + '\n'.join(rendered[0] for _, _, _, rendered in points)
+            excerpts = {}
+            included = set()
+            for key, _, _, (_, reference) in points:
+                if reference and reference not in included:
+                    snippet = whole_sentences(guide_excerpt(reference), PROMPT_BUDGET - byte_count(prompt) - 1)
+                    if snippet:
+                        prompt += '\n' + snippet
+                        included.add(reference)
+                excerpts[key] = reference in included
             from paos import CliError
             try:
                 receipt = self.wake(self.installation, home, prompt)
@@ -391,8 +448,9 @@ class MintRunner:
             # Missing/not-configured is a rejection, not an invented success.
             if receipt.get('state') in {'not_configured', 'manual_required'}:
                 receipt = {**receipt, 'accepted': False}
-            for key, _, shared in points:
-                row = finish(self.data, target, key, receipt)
+            for key, _, shared, _ in points:
+                row = finish(self.data, target, key, {**receipt, 'prompt_bytes': byte_count(prompt),
+                                                       'guidance_expanded': excerpts[key]})
                 if shared:
                     finish(self.data, target, 'source:' + shared, receipt)
                 self.emit(row)
@@ -411,6 +469,8 @@ def add_parser(sub):
         if name != 'cancel':
             cmd.add_argument('--at', required=True, help='Explicit ISO time with timezone; no invented interval')
             cmd.add_argument('--source-ref', required=True)
+            cmd.add_argument('--guide-ref', help='Trusted Markdown section for the reminder')
+            cmd.add_argument('--note', help='One-line action for the reminder')
         if name == 'plan':
             cmd.add_argument('--on', choices=['claim', 'doing', 'stage'], required=True)
     check = commands.add_parser('check')
@@ -535,4 +595,5 @@ def execute(args, installation):
     home = resolve_home_by_registry(args.home, installation_file=str(installation))
     return arrange(home, args.task, ident=args.id, at=getattr(args, 'at', ''),
         source=getattr(args, 'source_ref', ''), on=getattr(args, 'on', 'manual'),
-        cancel=args.mint_command == 'cancel')
+        cancel=args.mint_command == 'cancel',
+        guidance={key: value for key in GUIDANCE_FIELDS if (value := getattr(args, key, None)) is not None})

@@ -11,8 +11,66 @@ import re
 from pathlib import Path
 from urllib.parse import unquote
 
+from paos_guide_paths import guide_path
 from paos_todo import TodoProblem, parse_todo
 from paos_workstation import posix_windows_drive_locator
+
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)")
+_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_NON_GUIDANCE_PAGES = {"readme.md", "system-overview.md", "migration-map.md", "extensions.md"}
+
+
+def guidance_text(text, section="", *, ssot_only=False):
+    """Select an original section and, in marked documents, its rule blocks."""
+    headings, blocks = [], []
+    fence = None
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        marker = _FENCE.match(line)
+        if fence:
+            if (marker and marker[1][0] == fence[1][0] and len(marker[1]) >= len(fence[1])
+                    and not marker[2].strip()):
+                start, _, rule = fence
+                if rule:
+                    blocks.append((start, "".join(lines[start + 1:index]).strip()))
+                fence = None
+            continue
+        if marker:
+            fence = (index, marker[1], marker[2].strip() == "paoe-ssot")
+        elif heading := _HEADING.match(line):
+            headings.append((index, len(heading[1]), heading[2]))
+    if section:
+        match = next((row for row in headings if row[2] == section), None)
+        if match is None:
+            return ""
+        start, level, _ = match
+        end = next((i for i, n, _ in headings if i > start and n <= level), len(lines))
+    else:
+        start, end = 0, len(lines)
+    if not blocks and not (fence and fence[2]):
+        if ssot_only:
+            return ""
+        return "".join(lines[start:end]).rstrip() if section else text
+    result, previous = [], None
+    for index, body in blocks:
+        if start <= index < end and body:
+            heading = next((i for i, _, _ in reversed(headings) if start <= i < index), None)
+            if heading is not None and heading != previous:
+                result.append(lines[heading].rstrip())
+                previous = heading
+            result.append(body)
+    return "\n\n".join(result)
+
+
+def guide_is_reference(path, roots):
+    """Navigation and examples can be linked without injecting their prose."""
+    for root in roots:
+        if path.is_relative_to(root):
+            rel = path.relative_to(root)
+            return (path.name.lower() in _NON_GUIDANCE_PAGES
+                    or any(p.lower() in {"starter", "examples"} for p in rel.parts[:-1]))
+    return False
 
 
 def _section(text, header):
@@ -58,6 +116,10 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                  guide_root=None, workflow_root=None, stable=False):
     home_path = Path(home["home_path"])
     project = Path(home["project_root"]) if home["project_root"] else home_path
+    guide_roots = []
+    if guide_root is not None:
+        root = Path(guide_root).resolve()
+        guide_roots = [root, root.with_name("Guide-Experiment")]
     rooter = home["home_kind"] == "rooter"
     turn = reason == "turn"
     documents, missing, references, omitted = [], [], [], []
@@ -91,10 +153,9 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         except (OSError, UnicodeError) as exc:
             issues.append({"kind": kind, "path": str(path), "reason": str(exc)})
             return ""
-        if section:
-            header = next((line.rstrip() for line in text.splitlines()
-                           if re.fullmatch(r"#{1,6}\s+" + re.escape(section), line.rstrip())), "")
-            body = _section(text, header) if header else ""
+        if kind in {"guide", "home_rules", "work_lead", "work_guidance"} or any(
+                path.resolve().is_relative_to(root) for root in guide_roots):
+            body = guidance_text(text, section)
         else:
             body = transform(text) if transform else text
         if not body.strip():
@@ -110,7 +171,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     **({"section": section} if section else {}),
                 }
             )
-        return text
+        return body if kind == "guide" else text
 
     if not turn:
         guide = read("guide", project / "AGENTS.md")
@@ -182,12 +243,15 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                         read("work_lead", project / "WORK-LEAD.md")
     if turn:
         references.extend(dict.fromkeys(ref for ref in related if not ref.startswith("task:")))
-        if guide_root is not None:
-            for name, heading in (
-                ("ops-entry.md", "恢复、收件与记录"),
-                ("guide-project-work-world.md", "日常顺手维护"),
-            ):
-                read("work_guidance", Path(guide_root) / name, section=heading)
+        entry = home_path / "ENTRY.md"
+        navigation = [f"[本人 ENTRY](<{entry.as_posix()}>)"]
+        if not rooter:
+            navigation.append(f"[项目 INDEX](<{(project / 'INDEX.md').as_posix()}>)")
+        if guide_roots:
+            navigation.append(f"[System Guide](<{(guide_roots[0] / 'README.md').as_posix()}>)")
+        navigation.append('按需查方法：`paos library search "问题"`')
+        documents.append({"kind": "navigation", "path": str(entry),
+                          "body": " · ".join(navigation), "version": "1"})
     else:
         background = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
         if background:
@@ -205,10 +269,20 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             })
 
     # Explicit inputs are required. Other external links remain references.
-    documents_roots = [Path(value).resolve() for value in (guide_root, workflow_root) if value]
+    documents_roots = [*guide_roots, *([Path(workflow_root).resolve()] if workflow_root else [])]
     for locator in dict.fromkeys([*sources, *related]):
+        raw, _, anchor = locator.partition("#")
+        candidate = None
+        file_ref = raw.removeprefix("file:")
+        if not re.match(r"^[\w-]+:", file_ref) or re.match(r"^[a-z]:[/\\]", file_ref, re.I):
+            candidate = local_source(project, file_ref)
+            if candidate is not None and guide_roots and candidate.parent == guide_roots[0]:
+                candidate = guide_path(guide_roots[0], candidate.name)
+        if candidate is not None and guide_is_reference(candidate, guide_roots):
+            if locator not in references:
+                references.append(locator)
+            continue
         if turn:
-            raw, _, anchor = locator.partition("#")
             if raw.startswith("workflow:"):
                 path = local_source(Path(workflow_root), raw.removeprefix("workflow:")) if workflow_root else None
                 scoped = path is not None and path.is_relative_to(Path(workflow_root).resolve())
@@ -216,10 +290,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     missing.append({"kind": "work_guidance", "path": locator, "reason": "workflow_original_required"})
                     continue
             else:
-                raw = raw.removeprefix("file:")
-                path = None
-                if not re.match(r"^[\w-]+:", raw) or re.match(r"^[a-z]:[/\\]", raw, re.I):
-                    path = local_source(project, raw)
+                path = candidate
                 scoped = path is not None and path.suffix.lower() == ".md" and any(
                     path.is_relative_to(root) for root in documents_roots)
             if scoped:
@@ -238,7 +309,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         ):
             path = None
         else:
-            path = local_source(project, locator)
+            path = candidate
         if path is None:
             references.append(locator)
             (missing if locator in sources else omitted).append(
@@ -251,6 +322,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                 {"kind": "input", "path": locator, "reason": "text_original_required"}
             )
             continue
-        read("input", path, optional=locator not in sources)
+        guide_input = any(path.is_relative_to(root) for root in guide_roots)
+        read("input", path, optional=locator not in sources, section=unquote(anchor) if guide_input else "")
     result["ok"] = not missing
     return result

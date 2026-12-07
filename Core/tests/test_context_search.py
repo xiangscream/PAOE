@@ -1,13 +1,17 @@
+import io
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_context_search import QmdUnavailable, search_context
+from paos import main
 from paos_installation import load_installation_descriptor, write_installation_descriptor
 from paos_registry import ProjectRegistry
 
@@ -76,6 +80,40 @@ class OriginalSearchTests(unittest.TestCase):
         answer = self.search({})
         self.assertFalse(answer["ok"])
         self.assertEqual(answer["coverage"][0]["source"], "method-catalog")
+
+    def test_direct_cli_keeps_installed_project_and_experience_entrypoints(self):
+        original = self.project / "memo.md"
+        original.write_text("# Memo", encoding="utf-8")
+        for flags, expected in ((["--project", "3997"], "project-3997"),
+                                (["--scope", "experience"], "exm"),
+                                ([], "system")):
+            hits = [{"file": str(original)}] if expected == "project-3997" else []
+            output = io.StringIO()
+            with patch("paos_context_search.query_qmd", return_value=hits) as query:
+                with redirect_stdout(output):
+                    code = main(["--installation-file", str(self.install), "--json",
+                                 "search", "memo", "--limit", "1", *flags])
+            self.assertEqual(code, 0, output.getvalue())
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["mode"], "lexical")
+            self.assertEqual(result["coverage"][0]["source"], expected)
+            query.assert_called_once()
+            if hits:
+                self.assertEqual(result["results"][0]["locator"], str(original))
+
+    def test_system_search_rejects_original_outside_installed_system(self):
+        system = self.project.parent / "system"
+        self.descriptor["source_root"] = str(system / "Core/code/personal-agent-os")
+        guide = system / "Guide" / "mint-checkpoints.md"
+        guide.parent.mkdir(parents=True)
+        guide.write_text("# Checkpoints", encoding="utf-8")
+        self.home = {"project_id": ""}
+        self.args.scope = ["system"]
+        result = self.search({"system": [{"file": str(guide), "line": 1}]})
+        self.assertEqual(result["results"][0]["locator"], str(guide))
+        invalid = self.search({"system": [{"file": str(self.project / "Other.md")}]})
+        self.assertFalse(invalid["ok"])
+        self.assertEqual(invalid["results"], [])
 
     def test_topic_view_reads_current_experience_sources_separately(self):
         self.args.scope = ["experience"]

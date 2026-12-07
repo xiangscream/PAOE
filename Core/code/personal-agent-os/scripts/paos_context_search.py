@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +12,9 @@ from paos_installation import effective_data_root, resolve_library_roots_path
 from paos_library import LibraryProblem, load_library_roots, parse_frontmatter, search_library_resources
 from paos_registry import ProjectRegistry
 from paos_workstation import posix_windows_drive_locator
+
+SEARCH_SCOPES = ("project", "system", "methods", "experience")
+SYSTEM_MASK = "HOME.md,SYSTEM.md,README.md,PROJECTS.md,MAINTENANCE.md,Guide/**/*.md,Project-Template/{AGENTS,WORK-LEAD}.md"
 
 EXPERIENCE_VIEWS = {
     "topics": ("exm-topics", "{Topics,Projects,心得}/**/*.md"),
@@ -22,16 +26,31 @@ EXPERIENCE_VIEWS = {
 def add_search_parser(group):
     command = group.add_parser("search", help="Find originals across the project, methods and experience")
     command.add_argument("home", help="Registered Home; its own project is selected by default")
-    command.add_argument("query")
-    command.add_argument("--scope", choices=["project", "methods", "experience"], action="append")
-    command.add_argument("--project", help="Select another registered project")
-    command.add_argument("--mode", choices=["hybrid", "lexical", "semantic"], default="hybrid")
-    command.add_argument("--limit", type=int, default=8)
-    command.add_argument("--experience-view", choices=["all", *EXPERIENCE_VIEWS], default="all",
-                         help="Select current topics, original sources or dates in the same QMD")
+    _add_query_arguments(command, mode="hybrid")
     plan = group.add_parser("collections", help="Show QMD collection roots and registration commands")
     plan.add_argument("home")
     plan.add_argument("--project", help="Select another registered project")
+
+
+def add_direct_search_parser(group):
+    command = group.add_parser("search", help="Search installed PAOE collections with QMD")
+    command.add_argument("--home", help="Use the registered Home's project")
+    _add_query_arguments(command, mode="lexical")
+
+
+def _add_query_arguments(command, *, mode):
+    command.add_argument("query")
+    command.add_argument("--scope", choices=SEARCH_SCOPES, action="append")
+    command.add_argument("--project", help="Select a registered project")
+    command.add_argument("--mode", choices=["hybrid", "lexical", "semantic"], default=mode)
+    command.add_argument("--limit", type=int, default=8)
+    command.add_argument("--experience-view", choices=["all", *EXPERIENCE_VIEWS], default="all",
+                         help="Select current topics, original sources or dates in the same QMD")
+
+
+def _system_collection(descriptor):
+    source = Path(posix_windows_drive_locator(descriptor["source_root"])).resolve()
+    return ("system", "system", str(source.parents[2]), SYSTEM_MASK)
 
 
 class QmdUnavailable(ValueError):
@@ -58,7 +77,9 @@ def collection_plan(home, installation, descriptor, project):
     roots = load_library_roots(resolve_library_roots_path(installation=descriptor))
     if not roots.get("registered"):
         raise LibraryProblem("library_roots_not_registered", "此安装尚未登记方法库", {})
-    targets = [_project_collection(home, installation, project), *_method_collections(roots)]
+    targets = [_system_collection(descriptor), *_method_collections(roots)]
+    if project or home["project_id"]:
+        targets.insert(0, _project_collection(home, installation, project))
     rows = []
     for scope, name, expected, mask in targets:
         root = Path(posix_windows_drive_locator(str(expected)))
@@ -78,11 +99,17 @@ def collection_plan(home, installation, descriptor, project):
 def _run_qmd(launcher, arguments):
     if not launcher.is_file():
         raise QmdUnavailable(f"登记安装缺少 QMD 入口：{launcher}")
-    shell = shutil.which("pwsh") or shutil.which("powershell")
+    launcher_path = str(launcher)
+    if os.environ.get("WSL_DISTRO_NAME"):
+        shell = shutil.which("powershell.exe")
+        if shell:
+            launcher_path = subprocess.check_output(["wslpath", "-w", launcher_path], text=True).strip()
+    else:
+        shell = shutil.which("pwsh") or shutil.which("powershell")
     if not shell:
         raise QmdUnavailable("当前安装没有运行 QMD 入口所需的 PowerShell")
     result = subprocess.run(
-        [shell, "-NoProfile", "-NonInteractive", "-File", str(launcher), *arguments],
+        [shell, "-NoProfile", "-NonInteractive", "-File", launcher_path, *arguments],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if result.returncode:
@@ -94,8 +121,10 @@ def qmd_collection_root(launcher, name):
     info = _run_qmd(launcher, ["collection", "show", name])
     for line in info.splitlines():
         key, sep, value = line.strip().partition(":")
-        if key == "Path" and sep and Path(value.strip()).is_absolute():
-            return Path(value.strip()).resolve()
+        if key == "Path" and sep:
+            root = Path(posix_windows_drive_locator(value.strip()))
+            if root.is_absolute():
+                return root.resolve()
     raise QmdUnavailable(f"QMD 未给出集合 {name} 的绝对根目录")
 
 
@@ -120,7 +149,7 @@ def _original(locator, expected):
     """QMD emits the original absolute path, or a qmd:// locator for a moved file."""
     if locator.startswith("qmd://"):
         return {}, "index_only"
-    path = Path(locator)
+    path = Path(posix_windows_drive_locator(locator))
     if not path.is_absolute():
         raise QmdUnavailable(f"索引没有返回绝对原件位置：{locator}")
     path = path.resolve()
@@ -147,6 +176,8 @@ def _qmd_hit(row, scope, collection, expected):
     locator = row["file"]
     if locator.startswith("qmd://") and not locator.startswith("qmd://" + collection + "/"):
         raise QmdUnavailable(f"索引返回了其他集合的原件：{locator}")
+    if not locator.startswith("qmd://"):
+        locator = posix_windows_drive_locator(locator)
     metadata, availability = _original(locator, expected)
     status = metadata.get("status")
     if not status and availability == "local":
@@ -177,6 +208,8 @@ def search_context(args, home, installation, descriptor):
     coverage = []
     if "project" in scopes:
         collections.append(_project_collection(home, installation, args.project))
+    if "system" in scopes:
+        collections.append(_system_collection(descriptor))
     if "methods" in scopes:
         try:
             roots = load_library_roots(resolve_library_roots_path(installation=descriptor))

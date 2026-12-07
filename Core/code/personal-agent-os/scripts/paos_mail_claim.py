@@ -7,13 +7,16 @@ auto-completed. Current.Waiting is cleared only on an exact Task/message match.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
 from paos_attention_service import (
+    AttentionServiceProblem,
     handle_mail_input as attention_handle_mail_input,
     mark_input_read,
     read_project_mail_input as attention_read_project_mail_input,
+    read_source_status,
 )
 from paos_notice import (
     claim_notice, handle_notice, input_identity, normalize_notice_resolution,
@@ -36,8 +39,24 @@ def _load_todo(path: Path) -> tuple[dict[str, Any], str]:
     return parse_todo(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
 
 
-def _ensure_task(*, doc: dict[str, Any], todo_path: Path, fingerprint: str,
-                 task_id: str, title: str, source_ref: str) -> tuple[str, bool, bool]:
+def _has_prior_claim(home, task, source_ref):
+    for ref in task.get("source_refs", []):
+        if ref == source_ref or not re.fullmatch(r"mail:[A-Za-z0-9._-]+", ref):
+            continue
+        try:
+            previous = read_source_status(home_ref=home, source_kind="mail", source_ref=ref[5:])
+        except AttentionServiceProblem as problem:
+            if problem.code != "notice_missing":
+                raise
+            continue
+        if (previous.get("notice", {}).get("claim_task_ref") == task["id"]
+                or previous.get("deletion", {}).get("was_handled")):
+            return True
+    return False
+
+
+def _ensure_task(*, home: dict[str, Any], doc: dict[str, Any], todo_path: Path, fingerprint: str,
+                 task_id: str, title: str, source_ref: str) -> tuple[str, bool, bool, bool]:
     tasks = [dict(task) for task in doc.get("tasks") or []]
     selected: dict[str, Any] | None = None
     created = False
@@ -60,6 +79,7 @@ def _ensure_task(*, doc: dict[str, Any], todo_path: Path, fingerprint: str,
             }
             tasks.append(selected)
             created = True
+    first_mail = not _has_prior_claim(home, selected, source_ref)
     changed = source_ref not in (selected.get("source_refs") or [])
     from paos_todo import arm_checkpoints
     changed = arm_checkpoints(selected, 'claim') or changed
@@ -79,7 +99,7 @@ def _ensure_task(*, doc: dict[str, Any], todo_path: Path, fingerprint: str,
             tasks=tasks,
         )
         write_todo(todo_path, text, expected_fingerprint=fingerprint)
-    return str(selected["id"]), changed, created
+    return str(selected["id"]), changed, created, first_mail
 
 
 def claim_mail(*, root: Path, project: dict[str, Any], agent_id: str,
@@ -118,8 +138,8 @@ def claim_mail(*, root: Path, project: dict[str, Any], agent_id: str,
     todo_path = home_path / "TODO.md"
     doc, fingerprint = _load_todo(todo_path)
     subject = str((read["mail"].get("metadata") or {}).get("subject") or message_id)
-    linked_task, task_changed, created = _ensure_task(
-        doc=doc, todo_path=todo_path, fingerprint=fingerprint, task_id=task_id,
+    linked_task, task_changed, created, first_mail = _ensure_task(
+        home=home, doc=doc, todo_path=todo_path, fingerprint=fingerprint, task_id=task_id,
         title=title or f"claim: {subject}", source_ref=_source_ref(message_id))
     marked = mark_input_read(
         home_ref=home, notice_id=notice["notice_id"],
@@ -133,14 +153,15 @@ def claim_mail(*, root: Path, project: dict[str, Any], agent_id: str,
     from paos_todo import checkpoint_schedule
     doc, _ = _load_todo(todo_path)
     schedule = checkpoint_schedule(next(t for t in doc['tasks'] if t['id'] == linked_task), 'claim')
-    return {
+    from paos_guidance import with_guidance_hint
+    return with_guidance_hint({
         "schema": "paos-mail-claim/v1", "message_id": message_id,
         "home": home, "mail": read["mail"], "notice": claimed,
         "read": marked.get("notice", {}), "task_id": linked_task,
         "task_changed": task_changed, "task_auto_created": created,
         "claim_changed": claimed.get("claim_changed"), "quiet": True,
         "checkpoint_schedule": schedule,
-    }
+    }, "claim", changed=first_mail and claimed.get("claim_changed"))
 
 
 def _exact_waiting(value: str, task_id: str, message_id: str) -> bool:
@@ -265,8 +286,8 @@ def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
         }
     todo_path = home_path / "TODO.md"
     doc, fingerprint = _load_todo(todo_path)
-    linked_task, task_changed, created = _ensure_task(
-        doc=doc, todo_path=todo_path, fingerprint=fingerprint, task_id=task_id,
+    linked_task, task_changed, created, first_mail = _ensure_task(
+        home=home, doc=doc, todo_path=todo_path, fingerprint=fingerprint, task_id=task_id,
         title=title or f"claim: {message_id}",
         source_ref=_source_ref(message_id))
     marked = mark_input_read(home_ref=home, notice_id=notice["notice_id"])
@@ -277,14 +298,15 @@ def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
         action_ref=_source_ref(message_id), task_auto_created=created)
     from paos_todo import checkpoint_schedule
     doc, _ = _load_todo(todo_path)
-    return {
+    from paos_guidance import with_guidance_hint
+    return with_guidance_hint({
         "schema": "paos-mail-claim/v1", "message_id": message_id,
         "home": home, "notice": claimed, "read": marked.get("notice", {}),
         "task_id": linked_task, "task_changed": task_changed,
         "task_auto_created": created, "claim_changed": claimed.get("claim_changed"),
         "quiet": True,
         "checkpoint_schedule": checkpoint_schedule(next(t for t in doc['tasks'] if t['id'] == linked_task), 'claim'),
-    }
+    }, "claim", changed=first_mail and claimed.get("claim_changed"))
 
 
 def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,

@@ -213,9 +213,10 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
         "artifact": args.artifact,
     }
     from paos_input_cleanup import cleanup_completed_task
+    from paos_guidance import with_guidance_hint
     result["cleanup"] = cleanup_completed_task(home, args.task,
         getattr(args, "preserved_ref", None), source_roots=source_roots, installation=installation)
-    return result
+    return with_guidance_hint(result, "result")
 
 
 def execute_team_actions(args, installation, identity, cat_client, text_arg):

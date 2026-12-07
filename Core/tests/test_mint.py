@@ -52,6 +52,59 @@ class MintTests(unittest.TestCase):
         self.assertIn('ENTRY.md', self.wake.call_args.args[2])
         self.assertEqual(read_todo(self.path / 'TODO.md')['tasks'][0]['state'], 'doing')
 
+    def test_note_edit_does_not_reopen_timer_or_delivery_after_restart(self):
+        self.put([dict(id='RUN', title='Pending', state='doing'),
+                  dict(id='FINISH', title='Delivered', state='done',
+                       notify_after=[dict(to=self.ident, when='task_done', source_ref='Works/original.md')])])
+        self.point()
+        self.wake.return_value = {'accepted': None}
+        self.assertEqual([r['status'] for r in self.runner().step(self.now)], ['uncertain', 'uncertain'])
+        doc = read_todo(self.path / 'TODO.md')
+        doc['tasks'][0]['checkpoints'][0].update(note='改过的提醒', guide_ref='TODO-AND-MINT.md#休眠接续')
+        doc['tasks'][1]['notify_after'][0].update(note='回读成果', guide_ref='TODO-AND-MINT.md#上游交付')
+        self.put(doc['tasks'])
+        self.assertEqual(read_todo(self.path / 'TODO.md')['tasks'], doc['tasks'])
+        self.assertEqual(self.runner().step(self.now), [])
+        self.assertEqual(self.runner().step(self.now, request_id='RECHECK'), [])
+        self.wake.assert_called_once()
+
+    def test_utf8_budget_preserves_references_and_defers_unreserved_points(self):
+        guide = self.f.root / 'guide.md'
+        guide.write_text('## 验收\n备注不可注入\n```paoe-ssot\n实读已完成成果。' + '字' * 900
+                         + '。\n```\n', encoding='utf-8')
+        for i in range(6):
+            arrange(self.home, 'RUN', ident=f'P{i}', at=self.now.isoformat(), source='原件' * 68,
+                    guidance={'guide_ref': 'guide.md#验收', 'note': '核对成品'})
+        with patch('paos_mint.resolve_guide_ref', return_value=(guide, '验收')):
+            batches = [self.runner().step(self.now) for _ in range(6)]
+        self.assertLess(len(batches[0]), 6)
+        self.assertEqual(sum(map(len, batches)), 6)
+        for call in self.wake.call_args_list:
+            text = call.args[2]
+            self.assertLessEqual(len(text.encode('utf-8')), 1500)
+            self.assertIn('guide.md#验收', text)
+            self.assertIn('核对成品', text)
+            self.assertNotIn('备注不可注入', text)
+        self.assertTrue(any(row['receipt']['guidance_expanded'] for batch in batches for row in batch))
+
+    def test_public_mint_and_mail_receipts_keep_plain_current_quiet(self):
+        self.put([dict(id='RUN', title='Pending', state='doing', source_refs=['mail:prelinked-mail'])])
+        self.f.call('mint', 'arm', self.ident, '--task', 'RUN', '--id', 'ADOPT',
+                    '--at', self.now.isoformat(), '--source-ref', 'Works/original.md',
+                    '--note', '确认收件', '--guide-ref', 'Guide-Experiment/TODO-AND-MINT.md#休眠接续')
+        point = read_todo(self.path / 'TODO.md')['tasks'][0]['checkpoints'][0]
+        self.assertEqual(point['note'], '确认收件')
+        self.assertTrue(point['guide_ref'].endswith('#休眠接续'))
+        for message in ('prelinked-mail', 'first-mail', 'second-mail'):
+            self.f.send(message)
+        def claim(message):
+            return self.f.call('mail', 'claim', '3002', self.ident, message, '--task', 'RUN')[1]
+        self.assertIn('guidance_hint', claim('first-mail'))
+        self.assertNotIn('guidance_hint', claim('first-mail'))
+        self.assertNotIn('guidance_hint', claim('second-mail'))
+        current = self.f.call('attention', 'todo-update', '3002', self.ident, '--set', 'doing=回读')[1]
+        self.assertNotIn('guidance_hint', current)
+
     def test_presence_cli_uses_registered_contact_and_rejects_other_session(self):
         from paos_data_paths import contact_store_path
         store = contact_store_path(self.f.install)
@@ -747,6 +800,45 @@ class MintObserverTests(unittest.TestCase):
             watcher.step()
         self.assertEqual(wake.call_count, 1)
         self.assertIn('RUN', wake.call_args.args[2])
+
+    def test_same_observer_honors_pause_timer_and_sleeping(self):
+        from types import SimpleNamespace
+        from paos_content import pack
+        from paos_data_paths import contact_store_path
+        from paos_mint import execute
+        from paos_presence import report_bound
+
+        f, home, wake, watcher = self.start_observer()
+        store = contact_store_path(f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({'S031': {'runtime': 'codex', 'session_id': 'original-session'}}), encoding='utf-8')
+        ref = dict(home_kind='project_agent', home_id='S031', project_id='3002',
+                   home_path=str(home), project_root=str(f.project))
+        turn = report_bound(f.install, f.data, ref, 'original-session', 'active')
+        execute(SimpleNamespace(mint_command='pause', home='S031', reason='Hold automation'), f.install)
+        arrange(ref, 'RUN', ident='PAUSED', at='2020-01-01T00:00:00+00:00', source='original.md')
+
+        def paused():
+            with ledger(f.data) as db:
+                row = db.execute('SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                 ('S031', pack(['at', 'RUN', 'PAUSED']))).fetchone()
+            return row and row['status'] == 'suppressed'
+
+        f.wait_for(paused, watcher)
+        wake.assert_not_called()
+        execute(SimpleNamespace(mint_command='resume', home='S031'), f.install)
+        at = datetime.now(timezone.utc) + timedelta(seconds=1)
+        arrange(ref, 'RUN', ident='TIMER', at=at.isoformat(), source='original.md',
+                guidance={'note': 'Read the timed original'})
+        f.wait_for(lambda: wake.call_count == 1, watcher)
+        self.assertGreaterEqual(datetime.now(timezone.utc), at)
+        self.assertIn('Read the timed original', wake.call_args.args[2])
+
+        report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
+        f.wait_for(lambda: wake.call_count == 2, watcher)
+        self.assertIn('休眠接续', wake.call_args.args[2])
+        watcher.step()
+        self.assertEqual(wake.call_count, 2)
 
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
         from paos_content import list_changes
