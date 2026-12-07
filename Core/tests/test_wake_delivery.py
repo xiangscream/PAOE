@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/personal-agen
 import paos
 from paos_cat_activation import activate_cat_exchange
 from paos_content import db_path
-from paos_mint import MintRunner
+from paos_mint import MintRunner, cat_event
 from paos_presence import report
 from paos_todo import render_todo
 from paos_wake_delivery import deliver, read_deliveries
@@ -182,3 +182,56 @@ class WakeDeliveryTests(TestCase):
                                  "--request-id", prior["request_id"])[1]["recent_deliveries"][0]
             self.assertEqual(result["state"], "uncertain")
             lookup.assert_not_called()
+
+    def test_late_missing_native_receipt_cannot_replace_confirmed_acceptance(self):
+        self.bind()
+
+        def delayed_native(**args):
+            status = self.f.call("wake", "status", "3002", self.home, "--request-id", args["request_id"])[1]
+            self.assertEqual(status["recent_deliveries"][0]["state"], "submitted")
+            raise InjectionUncertain("late response timeout")
+
+        with patch.object(paos, "native_inject", side_effect=delayed_native) as native, \
+                patch("paos_wake_delivery.confirm_submission", return_value=True) as verify:
+            receipt, = self.send("driver-reply-is-delayed")["reminders"]
+        recorded, = read_deliveries(self.f.data, self.home)
+        self.assertEqual(receipt["request_id"], recorded["request_id"])
+        self.assertEqual((receipt["state"], recorded["state"]), ("submitted", "submitted"))
+        native.assert_called_once()
+        verify.assert_called_once()
+
+    def test_cat_and_manual_replay_can_find_the_same_mint_batch_before_and_after_settlement(self):
+        self.bind()
+        todo = self.f.vault / "Workstations" / self.home / "TODO.md"
+        todo.write_text(render_todo(home_kind="project_agent", home_id=self.home, project_id="3002",
+                                    objective="Fixture objective", next_action="Read the original CAT exchange",
+                                    tasks=[{"id": "RUN", "state": "doing", "title": "Original task",
+                                            "notify_after": [{"to": self.home, "when": "cat_checkpoint",
+                                                              "source_ref": "cat:room-one#ready"}]}]),
+                        encoding="utf-8")
+        cat_event(self.f.data, "room-one", "exact-message", "ready")
+
+        def cat_replay():
+            return activate_cat_exchange(root=self.f.vault, project_id="3002", cat_base="http://127.0.0.1:8870",
+                                         room_id="room-one", exchange_id="exact-message",
+                                         installation_path=self.f.install)
+
+        def native(**args):
+            pending = cat_replay()
+            self.assertTrue(pending["replayed"])
+            self.assertEqual((pending["state"], pending["request_id"]), ("uncertain", args["request_id"]))
+            return {"accepted": True}
+
+        with patch("paos_cat_activation.verify_cat_exchange",
+                   return_value={"state": "pending", "agent_id": self.home}), \
+                patch("paos_wake_delivery.inject", side_effect=native) as injected:
+            runs = MintRunner(self.f.install).step(datetime(2030, 1, 1, tzinfo=timezone.utc))
+            cat = cat_replay()
+            manual = self.f.call("wake", "trigger", "3002", self.home, "--source-id",
+                                 "cat:room-one:exact-message")[1]
+        original, = read_deliveries(self.f.data, self.home)
+        self.assertEqual(original["request_id"], runs[0]["receipt"]["request_id"])
+        for replay in (cat, manual):
+            self.assertEqual((replay["state"], replay["request_id"]), ("submitted", original["request_id"]))
+            self.assertTrue(replay["replayed"])
+        injected.assert_called_once()

@@ -53,6 +53,18 @@ def prior_delivery(db, home, reminder_key):
     return json.loads(row["receipt"]) if row else None
 
 
+def prior_reminder(db, home, reminder_key):
+    """A bundled Mint attempt can own several durable source identities."""
+    prior = prior_delivery(db, home, reminder_key)
+    if prior is not None or not reminder_key.startswith(("mail:", "cat:")) or not _has_table(db, "delivery_ledger"):
+        return prior
+    row = db.execute("""SELECT delivery.receipt FROM delivery_ledger AS delivery,
+                        json_each(delivery.receipt, '$.source_keys') AS source
+                        WHERE delivery.home=? AND source.value=? LIMIT 1""",
+                     (home, reminder_key)).fetchone()
+    return json.loads(row["receipt"]) if row else None
+
+
 def _submit(target, message, model, request_id, sender):
     if not target or not str(target.get("session_id") or "").strip():
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
@@ -85,34 +97,46 @@ def _binding(target):
     return {key: (target or {}).get(key) for key in ("runtime", "session_id", "base_url", "api_version")}
 
 
-def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), sender=None):
+def _settle(data, result):
+    """Commit only new evidence. An observed acceptance cannot become unknown."""
+    with changes_db(data) as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = prior_delivery(db, result["agent_id"], result["reminder_key"])
+        if current["state"] == "submitted" or (
+                current["state"] != "uncertain" and result["state"] != "submitted"):
+            return current
+        db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
+                   (pack(result), result["request_id"]))
+    return result
+
+
+def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), source_keys=(), sender=None):
     """Reserve before entering the driver. A replay returns the original receipt."""
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
                "binding": _binding(target),
-               "source_refs": list(source_refs), "retry": False}
+               "source_refs": list(source_refs), "source_keys": list(source_keys), "retry": False}
     reserved = {**context, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None}
     with changes_db(data) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS delivery_ledger (
             home TEXT NOT NULL, reminder_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
             receipt TEXT NOT NULL, PRIMARY KEY(home, reminder_key))""")
         db.execute("BEGIN IMMEDIATE")
-        previous = prior_delivery(db, home, reminder_key)
+        previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
             return {**previous, "replayed": True}
         if reminder_key.startswith(("mail:", "cat:")) and _has_table(db, "mint_runs"):
-            old = db.execute("SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
+            old = db.execute("SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
                              (home, "source:" + reminder_key)).fetchone()
             if old:
+                reason = "source_claimed_by_mint" if old["status"] == "uncertain" else "historical_reminder"
                 return {"agent_id": home, "reminder_key": reminder_key, "state": "not_submitted",
-                        "reason": "historical_reminder", "accepted": False, "replayed": True, "retry": False}
+                        "reason": reason, "accepted": False, "replayed": True, "retry": False}
         db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
     submitted = _submit(target, message, model, request_id, sender or inject)
     result = {**submitted, **context, "replayed": False}
-    with changes_db(data) as db:
-        db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?", (pack(result), request_id))
-    return result
+    return {**_settle(data, result), "replayed": False}
 
 
 def read_deliveries(data, home, *, request_id="", limit=20):
@@ -131,7 +155,7 @@ def read_deliveries(data, home, *, request_id="", limit=20):
 
 def read_reminder(data, home, reminder_key):
     with read_changes_db(data) as db:
-        return prior_delivery(db, home, reminder_key) if db is not None else None
+        return prior_reminder(db, home, reminder_key) if db is not None else None
 
 
 def _read_acknowledgements(installation, home_ref, source_refs):
@@ -167,14 +191,8 @@ def _verify_original_submission(data, row, target):
         return row
     if confirm_submission(target, row["request_id"]) is not True:
         return row
-    with changes_db(data) as db:
-        db.execute("BEGIN IMMEDIATE")
-        current = prior_delivery(db, row["agent_id"], row["reminder_key"])
-        if current["state"] == "uncertain":
-            current.update(state="submitted", accepted=True, reason="confirmed_by_request_lookup")
-            db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
-                       (pack(current), row["request_id"]))
-    return current
+    return _settle(data, {**row, "state": "submitted", "accepted": True,
+                          "reason": "confirmed_by_request_lookup"})
 
 
 def status_view(root, installation, home_id, target, *, request_id=""):

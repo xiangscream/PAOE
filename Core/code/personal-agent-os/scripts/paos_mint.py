@@ -22,7 +22,7 @@ from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_stage import task_snapshot, render
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
-from paos_wake_delivery import deliver, prior_delivery, target_for_home
+from paos_wake_delivery import deliver, prior_reminder, target_for_home
 from paos_contact import load_native_targets
 
 
@@ -75,7 +75,7 @@ def ledger(data):
 def reserve(data, home, key, source='', request_id=''):
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
-        if prior_delivery(db, home, source) is not None:
+        if prior_reminder(db, home, source) is not None:
             return False
         keys = [key] + (['source:' + source] if source else [])
         attempt = 'check:' + pack([key, request_id]) if request_id else ''
@@ -439,7 +439,9 @@ class MintRunner:
                     bound = target_for_home(bindings, target, self.installation)
                     reminder_key = 'mint:' + pack(sorted(p[0] for p in points))
                     refs = dict.fromkeys(p[2] or p[1] for p in points if p[2] or p[1])
-                    receipt = deliver(self.data, target, reminder_key, bound, prompt, source_refs=refs)
+                    source_keys = dict.fromkeys(p[2] for p in points if p[2])
+                    receipt = deliver(self.data, target, reminder_key, bound, prompt,
+                                      source_refs=refs, source_keys=source_keys)
                 else:
                     receipt = self.wake(self.installation, home, prompt)
             except (OSError, ValueError) as error:
