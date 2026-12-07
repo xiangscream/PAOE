@@ -122,16 +122,11 @@ paos --json wake status '<项目ID>' '<本人S号>'
 
 回读 `runtime=antigravity`、`native_session_id` 和 STOP，再按本页 [使用与验收](#使用与验收) 发一封测试信，核对原 App 会话实读回告。复工时回到同一个 App 会话。App 重新加载时端口可以变化，Contact 继续读取固定路径下的登记。登记缺失或拒连时查本人 Sidecar 的启用状态和 `sidecar_data/<ID>/logs/`。提醒已受理但没有回告时，沿原信和 `sidecar_data/<ID>/events/` 核对。
 
-#### 工作区 Hook 接入与核验
+#### 原会话开工与续工
 
-在 Antigravity App 中接入 PAOE 工作区 Hook（`PreInvocation` 自动注入必读原文与 `Stop` 回合收口），以已实测路径为准：
+从 Antigravity App 的项目选择器进入真实项目目录，回到已登记的原会话。开工与恢复时按本工位 ENTRY 执行 `paos orient <项目ID> <本人S号> --read`，再沿 TODO 阅读当前任务和原件。需要精简的当轮上下文时，用 `paos context read <本人Home ID> --reason turn`。
 
-1. **选择真实项目目录（`@` 引用不是选项目）**：在桌面 App 的项目选择器明确选中真实项目目录（本地模式选 Local），使会话实际归属该项目。在已有会话里用 `@` 引用其他目录不会切换会话归属，也不会触发该目录的 Hook。
-2. **定位脚本与模板，区分正式安装与限定配对**：从本人已采用的 Hook 安装描述定位 `source_root`（正式安装用 `paos install show` 与正式 `installation.json`；迁移前限定配对用限定包显式指定的安装描述与同包 `source_root`，不混用单个脚本），阅读 `<source_root>/docs/ANTIGRAVITY-HOOK.md` 并复用其中的 `PreInvocation` / `Stop` 模板，调用 `<source_root>/scripts/paos_antigravity_hook.py`。
-3. **合并写入工作区 `.agents/hooks.json`**：将模板按本机绝对路径和本人项目号/员工号（已用 CAT 的工位在两处配同一 `--cat-url`，未用 CAT 可省略）合并写入项目根目录 `.agents/hooks.json`；同项目多名成员各用独立 Hook 名称（如 `paoe-SXXX-context`），保留已有定义，各自沿同一安装描述核对自己的 Contact。部署只接 Hook，不改原会话、模型、STOP 或正式 Store。
-4. **按项目与原生记录核对加载**：核对项目根目录的 `.agents/hooks.json`、项目设置中的「文件夹」以及原会话的原生记录。菜单布局以所用 App 的实际版本为准。
-5. **原会话沿用与重绑目录后的验证边界**：已归属真实项目目录的现有员工接入 Hook 时保持原会话，不重建会话，实际加载以该原会话日志为准。仅在通过项目设置「文件夹」重绑项目目录 URI 后（如 24B 旧 URI 切换后在 24C 隔离验证中所见），既有旧会话可能仍保留创建时的工作区记录，需开新会话确认新登记生效。
-6. **分层核验**：把**配置就绪**（`.agents/hooks.json`、Contact 与脚本回读）、**原文实读与原生事件**（原会话转写与 Hook 日志中的注入/Stop）、**实际业务结果**（接手、产文与提交）分开记录，互不替代；隔离试件与原会话业务验证各自独立取证，当前项目进度沿项目采用记录维护。
+提醒继续走上文已登记的 Sidecar 和原 Contact。停轮前按 [TODO 与铸币](obsidian://open?vault=System&file=Guide%2FTODO-AND-MINT.md) 记录下一步并报告休眠，驻留程序按 TODO 负责续工。若旧安装朝本包内已退役的工作区钩子文件发出调用，由安装负责人沿原配置备份移除对应 PAOE 条目。
 
 #### 后台提醒后的收信与公开回复习惯
 
