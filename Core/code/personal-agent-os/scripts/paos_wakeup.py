@@ -3,7 +3,6 @@
 旧的 Wake 驱动编排、attempt 状态机、重试轮询全部退役；本文件只承接：
 - Contact native-target 配置（runtime/base_url/session_id/stop_file/…）的读写；
 - `trigger_wake` 走独立原生注入工具（`runtime_injection.inject`）；
-- `probe/recover/stop/test` 保留名字做显式退役响应，不再驱动业务状态。
 
 历史 attempt/uncertain/binding 原件在磁盘保留，可读但不参与当前运行判断。
 """
@@ -233,19 +232,6 @@ def wake_status(root: Path, agent_id: str,
     }
 
 
-def probe_wakeup(root: Path, agent_id: str) -> dict[str, Any]:
-    """探测退役：不发测试请求，也不自动启动 Harness。"""
-    root = Path(root)
-    agent_id = _validate_id(agent_id, label="agent_id")
-    return {
-        "schema": WAKE_ACTION_SCHEMA,
-        "action": "probe",
-        "at": utc_now_iso(),
-        "state": "retired",
-        "result": {"state": "unknown", "note": "探测退役：状态保持 unknown（不自动启动 Harness）。"},
-    }
-
-
 def trigger_wake(
     *,
     root: Path,
@@ -289,19 +275,6 @@ def new_attempt_id() -> str:
     import uuid
 
     return uuid.uuid4().hex
-
-
-def recover_wakeup(root: Path, agent_id: str) -> dict[str, Any]:
-    """恢复退役：不重放旧 uncertain/timeout attempt；如需提醒，请用一次显式 trigger。"""
-    root = Path(root)
-    agent_id = _validate_id(agent_id, label="agent_id")
-    return {
-        "schema": WAKE_ACTION_SCHEMA,
-        "action": "recover",
-        "at": utc_now_iso(),
-        "state": "retired",
-        "result": {"state": "unknown", "note": "恢复重试退役；如需提醒请走独立注入工具."},
-    }
 
 
 def stop_wakeup(root: Path, agent_id: str,
@@ -353,17 +326,4 @@ def unbind_wakeup(root: Path, agent_id: str, *, force: bool = False,
         "at": utc_now_iso(),
         "status": "cleared",
         "result": {"state": "cleared", "agent_id": agent_id, "store": str(store)},
-    }
-
-
-def test_wakeup(root: Path, agent_id: str) -> dict[str, Any]:
-    """试唤醒退役：不额外发模型测试请求。"""
-    root = Path(root)
-    agent_id = _validate_id(agent_id, label="agent_id")
-    return {
-        "schema": WAKE_ACTION_SCHEMA,
-        "action": "test",
-        "at": utc_now_iso(),
-        "state": "retired",
-        "result": {"state": "unknown", "note": "试唤醒退役；不额外发模型测试请求。"},
     }
