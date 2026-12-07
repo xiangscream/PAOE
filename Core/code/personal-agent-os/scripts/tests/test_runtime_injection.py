@@ -88,6 +88,19 @@ class NativeInjectionTests(unittest.TestCase):
                 injection.inject({**self.target, "session_id": "another-conversation"}, "提醒")
             self.assertEqual(native.call_count, 1)
 
+    def test_antigravity_correlates_supplied_id_through_real_loopback(self):
+        self.antigravity()
+        supplied_id = "c" * 32
+        with patch.object(antigravity_sidecar.subprocess, "run", return_value=Mock(returncode=0)) as native, \
+                patch.object(injection.uuid, "uuid4", side_effect=AssertionError("unexpected new ID")):
+            receipt = injection.inject(self.target, "fixture", request_id=supplied_id)
+        self.assertEqual(receipt["request_id"], supplied_id)
+        native.assert_called_once_with(
+            ["agentapi", "send-message", "original-native-id", "fixture"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=20, check=False,
+        )
+
     def test_antigravity_uncertain_result_is_not_retried_and_stop_prevents_submit(self):
         stop = self.antigravity()
         with patch.object(antigravity_sidecar.subprocess, "run", return_value=Mock(returncode=1)) as native:
@@ -157,6 +170,27 @@ class NativeInjectionTests(unittest.TestCase):
         client.call_tool.reset_mock()
         client.wake("original", "提醒", model="human-model")
         client.call_tool.assert_called_once_with("send_message_to_thread", {"threadId": "original", "prompt": "提醒", "model": "human-model"})
+
+    def test_codex_direct_app_tools_uses_existing_call_id_field(self):
+        from wakeup_native.codex_app_tools import DesktopPipeClient
+        client = DesktopPipeClient("fixture", "caller")
+        client._tool_namespaces = {"send_message_to_thread": "desktop"}
+        client.request = Mock(return_value={"success": True})
+        with patch.object(injection, "CodexDesktop") as desktop:
+            desktop.return_value.locate.return_value = (client, "idle")
+            receipt = injection.inject(self.target, "fixture", request_id="b" * 32)
+        self.assertEqual(receipt["request_id"], "b" * 32)
+        client.request.assert_called_once()
+        self.assertEqual(client.request.call_args.args[1]["callId"], "mcp-call-" + "b" * 32)
+        self.assertEqual(client.request.call_args.args[1]["arguments"],
+                         {"threadId": "original-native-id", "prompt": "fixture"})
+
+    def test_invalid_supplied_id_rejected_before_any_native_access(self):
+        with patch.object(injection, "CodexDesktop") as desktop:
+            for invalid in ("", "A" * 32, "x-secret", 7):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "request_id"):
+                    injection.inject(self.target, "fixture", request_id=invalid)
+        desktop.assert_not_called()
 
     def test_stop_prevents_any_native_access(self):
         stop = self.root / "STOP"

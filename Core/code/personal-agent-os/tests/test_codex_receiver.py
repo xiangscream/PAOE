@@ -319,6 +319,22 @@ class ReceiverTests(unittest.TestCase):
                                 headers={"Authorization": "Bearer wrong"}, method="GET"), timeout=3)
         self.assertEqual(unauthorized.exception.code, 401)
 
+    def test_supplied_request_id_reaches_native_call_and_http_receipt(self):
+        server = make_server(self.reminder, "local-grant")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        supplied_id = "c" * 32
+        request = Request(f"http://127.0.0.1:{server.server_port}/send",
+                          data=json.dumps(self.payload).encode(),
+                          headers={"Authorization": "Bearer local-grant",
+                                   "X-PAOS-Request-ID": supplied_id}, method="POST")
+        with build_opener(ProxyHandler({})).open(request, timeout=3) as response:
+            self.assertEqual(json.load(response)["request_id"], supplied_id)
+        self.client.wake.assert_called_once_with(self.payload["session_id"], self.payload["message"],
+                                                request_id=supplied_id)
+
     def test_real_http_authorization_and_exact_payload_gate(self):
         server = make_server(self.reminder, "local-grant")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
