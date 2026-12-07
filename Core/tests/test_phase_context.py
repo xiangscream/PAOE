@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"))
-from paos_context import guidance_text, read_context
+from paos_context import guidance_text, read_context, read_current_task
 from paos_guidance import DELIVERY_GUIDE, RESUME_GUIDE, guide_excerpt, resolve_guide_ref, with_guidance_hint
 from paos_todo import render_todo
 
@@ -275,6 +275,55 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual(got["task_id"], "")
         self.assertEqual(got["task_selection"]["state"], "unresolved")
         self.assertTrue(any(d["kind"] == "task_recovery" for d in got["documents"]))
+
+    def test_terminal_current_anchor_does_not_load_history_automatically(self):
+        from paos_todo import parse_todo
+
+        path = self.home / "TODO.md"
+        guide = self.root / "Guide"
+        guide.mkdir()
+        old = guide / "old.md"
+        old.write_text("# Previous guide\n\nOld guidance", encoding="utf8")
+        todo = parse_todo(path.read_text(encoding="utf8"))
+        todo["current"]["context_refs"] = ["task:T1"]
+        todo["tasks"][0]["source_refs"] = [str(old)]
+        for state in ("done", "cancelled"):
+            with self.subTest(state=state):
+                todo["tasks"][0]["state"] = state
+                path.write_text(render_todo(home_kind=todo["home_kind"], home_id=todo["home_id"],
+                    project_id=todo["project_id"], tasks=todo["tasks"], **todo["current"]), encoding="utf8")
+                before = path.read_bytes()
+                self.assertEqual(read_current_task(self.ref), {"ok": True, "task_id": ""})
+                got = read_context(self.ref, staff_number="S001", reason="turn", guide_root=guide)
+                self.assertTrue(got["ok"], got["missing"])
+                self.assertEqual(got["task_id"], "")
+                self.assertNotIn("task_selection", got)
+                self.assertEqual([d["kind"] for d in got["documents"]], ["current", "navigation"])
+                self.assertEqual(got["references"], [])
+                history = read_context(
+                    self.ref, staff_number="S001", reason="turn", task_id="T1", guide_root=guide,
+                )
+                self.assertTrue(history["ok"], history["missing"])
+                self.assertEqual(history["task_id"], "T1")
+                self.assertTrue(any("Old guidance" in d["body"] for d in history["documents"]))
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_terminal_anchor_does_not_obscure_one_waiting_task(self):
+        from paos_todo import parse_todo
+
+        path = self.home / "TODO.md"
+        todo = parse_todo(path.read_text(encoding="utf8"))
+        todo["current"]["context_refs"] = ["task:T1", "task:T2"]
+        todo["tasks"][0]["state"] = "done"
+        todo["tasks"][1].update(state="waiting", waiting="Await the original review")
+        path.write_text(render_todo(home_kind=todo["home_kind"], home_id=todo["home_id"],
+            project_id=todo["project_id"], tasks=todo["tasks"], **todo["current"]), encoding="utf8")
+
+        self.assertEqual(read_current_task(self.ref), {"ok": True, "task_id": "T2"})
+        got = read_context(self.ref, staff_number="S001", reason="turn")
+        self.assertTrue(got["ok"], got["missing"])
+        self.assertEqual(got["task_id"], "T2")
+        self.assertIn("Await the original review", next(d["body"] for d in got["documents"] if d["kind"] == "task"))
 
     def test_explicit_missing_task_still_fails(self):
         got = read_context(self.ref, staff_number="S001", task_id="T1（已归档）")

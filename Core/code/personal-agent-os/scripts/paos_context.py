@@ -95,8 +95,12 @@ def local_source(root, locator):
 
 
 def _current_task(todo):
-    anchors = [ref for ref in todo["current"]["context_refs"] if ref.startswith("task:")]
-    if len(anchors) == 1 and any(task["id"] == anchors[0][5:] for task in todo["tasks"]):
+    states = {"task:" + task["id"]: task["state"] for task in todo["tasks"]}
+    anchors = [
+        ref for ref in todo["current"]["context_refs"]
+        if ref.startswith("task:") and states.get(ref) not in ("done", "cancelled")
+    ]
+    if len(anchors) == 1 and anchors[0] in states:
         return anchors[0][5:], []
     return "", anchors
 
