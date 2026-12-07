@@ -121,6 +121,10 @@ class WindowsNativeOpenCodeV2Tests(unittest.TestCase):
                     stored = call('GET', f"/api/session/{session['id']}/message")['data']
                     self.assertTrue(any(item.get('type') == 'user' and item.get('id') == receipt['message_id']
                                         for item in stored))
+                    persisted, = [item for item in stored if item.get('id') == receipt['message_id']]
+                    self.assertIs(injection.confirm_submission(target, request_id), True, sorted(persisted))
+                    self.assertIsNone(injection.confirm_submission(target, '0' * 32))
+                    self.assertIsNone(injection.confirm_submission(missing, request_id))
                     transcript = None
                     for attempt in range(120):
                         transcript = call('GET', f"/api/session/{session['id']}/message")

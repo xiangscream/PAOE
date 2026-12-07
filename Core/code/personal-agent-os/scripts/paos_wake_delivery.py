@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from paos_content import changes_db, pack, read_changes_db
 from paos_installation import effective_data_root, load_installation_descriptor
-from runtime_injection import InjectionError, InjectionUncertain, inject
+from runtime_injection import InjectionError, InjectionUncertain, confirm_submission, inject
 
 
 def delivery_data(root, installation):
@@ -81,11 +81,16 @@ def _submit(target, message, model, request_id, sender):
     return {**receipt, "state": "submitted", "accepted": True}
 
 
+def _binding(target):
+    return {key: (target or {}).get(key) for key in ("runtime", "session_id", "base_url", "api_version")}
+
+
 def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), sender=None):
     """Reserve before entering the driver. A replay returns the original receipt."""
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
+               "binding": _binding(target),
                "source_refs": list(source_refs), "retry": False}
     reserved = {**context, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None}
     with changes_db(data) as db:
@@ -124,6 +129,11 @@ def read_deliveries(data, home, *, request_id="", limit=20):
         return [json.loads(row[0]) for row in rows]
 
 
+def read_reminder(data, home, reminder_key):
+    with read_changes_db(data) as db:
+        return prior_delivery(db, home, reminder_key) if db is not None else None
+
+
 def _read_acknowledgements(installation, home_ref, source_refs):
     from paos_attention_service import AttentionServiceProblem, read_source_status
 
@@ -152,6 +162,21 @@ def _read_acknowledgements(installation, home_ref, source_refs):
     return facts
 
 
+def _verify_original_submission(data, row, target):
+    if row["state"] != "uncertain" or not target or row.get("binding") != _binding(target):
+        return row
+    if confirm_submission(target, row["request_id"]) is not True:
+        return row
+    with changes_db(data) as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = prior_delivery(db, row["agent_id"], row["reminder_key"])
+        if current["state"] == "uncertain":
+            current.update(state="submitted", accepted=True, reason="confirmed_by_request_lookup")
+            db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
+                       (pack(current), row["request_id"]))
+    return current
+
+
 def status_view(root, installation, home_id, target, *, request_id=""):
     from paos_attention_service import AttentionServiceProblem, resolve_home_by_registry
     from paos_home import HomeProblem
@@ -161,6 +186,8 @@ def status_view(root, installation, home_id, target, *, request_id=""):
     session_id = (target or {}).get("session_id")
     presence = read_presence(data, home_id, session_id) if session_id else None
     receipts = read_deliveries(data, home_id, request_id=request_id)
+    if request_id and receipts:
+        receipts[0] = _verify_original_submission(data, receipts[0], target)
     home_ref = None
     if any(row["source_refs"] for row in receipts):
         try:
@@ -170,7 +197,7 @@ def status_view(root, installation, home_id, target, *, request_id=""):
     for row in receipts:
         facts = _read_acknowledgements(installation, home_ref, row["source_refs"]) if home_ref else []
         row["acknowledgements"] = facts
-        if (row["state"] == "submitted" and session_id == row["session_id"]
+        if (row["state"] == "submitted" and row.get("binding") == _binding(target)
                 and presence and presence["state"] == "sleeping"
                 and any(fact["state"] == "unread" for fact in facts)):
             row["maintenance"] = {"reason": "submitted_without_acknowledgement", "owner": "S034"}

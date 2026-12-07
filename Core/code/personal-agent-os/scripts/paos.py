@@ -90,7 +90,7 @@ from runtime_injection import (  # noqa: E402
     inject as native_inject,
 )
 from paos_wake_delivery import (  # noqa: E402
-    deliver, delivery_data, target_for_home as _native_target_for_home,
+    deliver, delivery_data, read_reminder, target_for_home as _native_target_for_home,
 )
 from paos_wakeup import WakeProblem, bind_wakeup  # noqa: E402
 from paos_contact import (  # noqa: E402
@@ -2369,6 +2369,29 @@ def load_driver_config(path: str | None) -> dict[str, Any]:
     return data
 
 
+def _verify_wake_source(registry, installation, home_id, kind, source_ref):
+    """A typed manual reminder can only point to an existing input for this Home."""
+    if not source_ref:
+        raise CliError("唤醒来源必须包含原件定位。", error_code="wake_source_missing")
+    try:
+        home = resolve_home_by_registry(home_id, installation_file=str(installation))
+        original = attention_read_source_status(home_ref=home, source_kind=kind, source_ref=source_ref,
+                                                installation_file=str(installation))
+        notice = original.get("notice", {})
+        if not notice or notice.get("archived") or notice.get("state") == "handled":
+            raise CliError("原输入已退出待处理范围。", error_code="wake_source_not_pending")
+        if kind == "mail" and home["home_kind"] == "project_agent":
+            _, aliases = _canonical_identity_and_aliases(home_id, installation)
+            attention_read_project_mail_input(root=Path(home["project_root"]), project=registry.read(home["project_id"]),
+                                              agent_id=home_id, message_id=source_ref, recipient_aliases=aliases)
+        if kind == "mail" and home["home_kind"] == "rooter":
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", source_ref) or not (
+                    Path(home["home_path"]) / "mailbox" / (source_ref + ".md")).is_file():
+                raise CliError("Rooter 工位的原信不可读。", error_code="wake_source_missing")
+    except (AttentionServiceProblem, HomeProblem) as error:
+        raise CliError(str(error), error_code=error.code, details=error.details) from error
+
+
 def execute_wake(
     args: argparse.Namespace,
     registry: ProjectRegistry,
@@ -2521,10 +2544,18 @@ def execute_wake(
 
             source = str(getattr(args, "source_id", "") or "")
             kind = getattr(args, "source_kind", "manual")
-            key = f"{kind}:{source or uuid4().hex}"
-            receipt = deliver(delivery_data(root, installation_path), args.agent_id, key, target,
-                              message, model=native_model, source_refs=(source,) if source else (),
-                              sender=native_inject)
+            data = delivery_data(root, installation_path)
+            source_kind, _, source_ref = source.partition(":")
+            durable = source_kind in {"mail", "cat"} and source.startswith(source_kind + ":")
+            key = source if durable else f"{kind}:{source or uuid4().hex}"
+            prior = read_reminder(data, args.agent_id, key) if durable else None
+            if prior is not None:
+                receipt = {**prior, "replayed": True}
+            else:
+                if durable:
+                    _verify_wake_source(registry, installation_path, args.agent_id, source_kind, source_ref)
+                receipt = deliver(data, args.agent_id, key, target, message, model=native_model,
+                                  source_refs=(source,) if source else (), sender=native_inject)
             return {"ok": True, "schema": "paos-wake-action/v1", "action": "trigger", **receipt}
     except CliError:
         raise
@@ -3751,7 +3782,7 @@ def build_parser() -> argparse.ArgumentParser:
     x = wakes.add_parser("status")
     x.add_argument("project_id")
     x.add_argument("agent_id")
-    x.add_argument("--request-id", help="Read the recorded outcome for this original request")
+    x.add_argument("--request-id", help="Read and, where supported, verify the original request")
     x.add_argument("--root")
 
     x = wakes.add_parser(
@@ -3762,7 +3793,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("agent_id")
     x.add_argument("--prompt", help="Literal, @FILE or '-' inject message")
     x.add_argument("--source-kind", default="manual", choices=["manual", "system"])
-    x.add_argument("--source-id")
+    x.add_argument("--source-id", help="Use mail:<id> or cat:<room>:<exchange> to reuse a durable reminder identity")
     x.add_argument(
         "--model",
         help='Human-specified model only; omit to inherit the target model. OpenCode: JSON '

@@ -516,18 +516,46 @@ def _opencode(target, message, model, *, request_id):
     return {"http_status": status, "native_state": native["type"]}
 
 
-def _opencode_v2(target, message, model, *, request_id):
-    # 2.0.32 admits plain text and inherits the session model; model changes are
-    # a separate persistent operation, not an option on this one-shot reminder.
-    if model is not None:
-        raise ValueError("OpenCode v2 reminders inherit the session model; configure its model separately")
+def _opencode_v2_connection(target):
     credentials = json.loads(Path(posix_windows_drive_locator(target["auth_file"])).read_text(encoding="utf-8-sig"))
-    password = credentials["password"]
+    password = credentials.get("password") if isinstance(credentials, dict) else None
     if not isinstance(password, str) or not password:
         raise ValueError("OpenCode auth_file requires a nonempty server password")
     authorization = "Basic " + base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
     origin = _origin(target["base_url"])
     session_path = "/api/session/" + quote(target["session_id"], safe="")
+    return origin, session_path, authorization
+
+
+def confirm_submission(target, request_id):
+    """Read one original session journal. Only positive evidence changes an uncertain result."""
+    if target.get("runtime") != "opencode" or target.get("api_version") != 2:
+        return None
+    if os.name != "nt" and (target.get("extension") or {}).get("execution_environment") == "windows":
+        return None
+    try:
+        origin, session_path, auth = _opencode_v2_connection(target)
+        response, status = _request(target, origin, "GET", session_path + "/message", authorization=auth)
+    except HTTPError as error:
+        error.close()
+        return None
+    except (OSError, ValueError, HTTPException):
+        return None
+    messages = response.get("data") if isinstance(response, dict) else None
+    # This endpoint is scoped to the exact session in the path. Its history
+    # rows omit sessionID even though the immediate POST receipt includes it.
+    if status == 200 and isinstance(messages, list) and any(
+            isinstance(item, dict) and item.get("id") == "msg_" + request_id
+            and item.get("type") == "user" for item in messages):
+        return True
+    return None
+
+
+def _opencode_v2(target, message, model, *, request_id):
+    # The existing OpenCode session owns its model.
+    if model is not None:
+        raise ValueError("OpenCode v2 reminders inherit the session model; configure its model separately")
+    origin, session_path, authorization = _opencode_v2_connection(target)
     session_lookup = True
     try:
         response, status = _request(target, origin, "GET", session_path, authorization=authorization)

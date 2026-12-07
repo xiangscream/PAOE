@@ -59,12 +59,16 @@ class WakeDeliveryTests(TestCase):
             (InjectionError("busy", code="native_busy"), "not_submitted", "busy"),
             (InjectionUncertain("reply interrupted"), "uncertain", "reply interrupted"),
             (InjectionError("session missing", code="opencode_session_not_found"), "binding_lost", "session_not_found"),
+            (None, "submitted", None),
         ]
         verification = {"state": "verified", "agent_id": self.home}
         for number, (error, state, reason) in enumerate(case):
             mid = f"sample-{number}"
-            with self.subTest(state=state), patch.object(paos, "native_inject", side_effect=error), \
-                    patch("paos_wake_delivery.inject", side_effect=error) as native_cat, \
+            with self.subTest(state=state), \
+                    patch.object(paos, "native_inject", side_effect=error,
+                                 return_value={"accepted": True}) as native_cli, \
+                    patch("paos_wake_delivery.inject", side_effect=error,
+                          return_value={"accepted": True}) as native_cat, \
                     patch("paos_cat_activation.verify_cat_exchange", return_value=verification):
                 mail, = self.send(mid)["reminders"]
                 self.send(mid)
@@ -77,14 +81,36 @@ class WakeDeliveryTests(TestCase):
                 self.assertTrue(replay["replayed"])
                 self.assertEqual(replay["request_id"], manual["request_id"])
                 native_cat.assert_called_once()
+                for source, previous in ((f"mail:{mid}", mail), (f"cat:room-fixture:{mid}", cat)):
+                    replay = self.f.call("wake", "trigger", "3002", self.home, "--source-id", source)[1]
+                    self.assertTrue(replay["replayed"])
+                    self.assertEqual(replay["request_id"], previous["request_id"])
+                    self.assertEqual(replay["state"], previous["state"])
+                self.assertEqual(native_cli.call_count, 2)
                 for receipt in (mail, cat, manual):
-                    self.assertEqual((receipt["state"], receipt["reason"]), (state, reason))
+                    self.assertEqual((receipt["state"], receipt.get("reason")), (state, reason))
                     status = self.f.call("wake", "status", "3002", self.home, "--request-id", receipt["request_id"])[1]
                     original, = status["recent_deliveries"]
                     self.assertEqual(original["request_id"], receipt["request_id"])
                     self.assertEqual(original["state"], state)
                 original = self.f.vault / "Workstations" / self.home / "mailbox" / (mid + ".md")
                 self.assertIn("Original business input", original.read_text(encoding="utf-8"))
+
+    def test_manual_input_reference_requires_an_existing_input_for_this_home(self):
+        self.bind()
+        saved_mid = "explicit-source"
+        self.f.call("agent", "send", "3002", "--to", self.home, "--subject", "Original",
+                    "--body", "Retained source", "--message-id", saved_mid)
+        with patch.object(paos, "native_inject", return_value={"accepted": True}) as sender:
+            missing = self.f.call("wake", "trigger", "3002", self.home,
+                                  "--source-id", "mail:does-not-exist", ok=False)[1]
+            self.assertFalse(missing["ok"])
+            sender.assert_not_called()
+            original = self.f.call("wake", "trigger", "3002", self.home,
+                                   "--source-id", f"mail:{saved_mid}")[1]
+            self.assertEqual(original["reminder_key"], f"mail:{saved_mid}")
+            self.assertEqual(original["state"], "submitted")
+            sender.assert_called_once()
 
     def test_wake_status_joins_only_the_original_notice_and_current_binding(self):
         self.bind()
@@ -132,3 +158,27 @@ class WakeDeliveryTests(TestCase):
         self.assertEqual(set(actual["source_refs"]), {"ONE.md", "TWO.md"})
         self.assertEqual({run["receipt"]["request_id"] for run in runs}, {actual["request_id"]})
         self.assertEqual(todo.read_bytes(), original)
+
+    def test_only_explicit_request_lookup_can_reconcile_an_uncertain_receipt(self):
+        self.bind()
+        with patch.object(paos, "native_inject", side_effect=InjectionUncertain("reply lost")):
+            receipt, = self.send("confirm-original")["reminders"]
+        with patch("paos_wake_delivery.confirm_submission", return_value=True) as lookup:
+            self.f.call("wake", "status", "3002", self.home)
+            lookup.assert_not_called()
+            explicit = ("wake", "status", "3002", self.home, "--request-id", receipt["request_id"])
+            result = self.f.call(*explicit)[1]["recent_deliveries"][0]
+            self.assertEqual(result["state"], "submitted")
+            self.assertEqual(result["reason"], "confirmed_by_request_lookup")
+            self.assertEqual(read_deliveries(self.f.data, self.home)[0]["state"], "submitted")
+            self.f.call(*explicit)
+            lookup.assert_called_once()
+            self.assertEqual(lookup.call_args.args[1], receipt["request_id"])
+        with patch.object(paos, "native_inject", side_effect=InjectionUncertain("reply lost")):
+            prior, = self.send("before-rebind")["reminders"]
+        self.bind("replacement-session")
+        with patch("paos_wake_delivery.confirm_submission", return_value=True) as lookup:
+            result = self.f.call("wake", "status", "3002", self.home,
+                                 "--request-id", prior["request_id"])[1]["recent_deliveries"][0]
+            self.assertEqual(result["state"], "uncertain")
+            lookup.assert_not_called()
