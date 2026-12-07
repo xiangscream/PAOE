@@ -76,7 +76,7 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual(got["references"], ["mail:one"])
         self.assertEqual([d["kind"] for d in got["documents"]], ["current", "task", "navigation"])
         navigation = got["documents"][-1]["body"]
-        for path in (self.home / "ENTRY.md", self.root / "INDEX.md", guide_root / "README.md"):
+        for path in (self.home / "ENTRY.md", self.root / "INDEX.md", guide_root.resolve() / "README.md"):
             self.assertIn(f"<{path.as_posix()}>", navigation)
         self.assertIn('paos library search "问题"', navigation)
         bodies = "\n".join(d["body"] for d in got["documents"])
