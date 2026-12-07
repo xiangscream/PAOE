@@ -50,13 +50,17 @@ def report(data, home, bound_session, session, state, *, generation=None):
     return {'home': home, 'session': session, 'generation': seq, 'state': state}
 
 
+def read_record(db, home, bound_session):
+    if db is None:
+        return None
+    exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_presence'").fetchone()
+    row = db.execute('SELECT * FROM session_presence WHERE home=?', (home,)).fetchone() if exists else None
+    return dict(row) if row and row['session'] == bound_session else None
+
+
 def read(data, home, bound_session):
     with read_changes_db(data) as db:
-        if db is None:
-            return None
-        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_presence'").fetchone()
-        row = db.execute('SELECT * FROM session_presence WHERE home=?', (home,)).fetchone() if exists else None
-    return dict(row) if row and row['session'] == bound_session else None
+        return read_record(db, home, bound_session)
 
 
 def set_earliest(data, home, task, at):

@@ -169,6 +169,7 @@ class MintTests(unittest.TestCase):
         self.wake.assert_called_once()
 
     def test_later_sleep_turn_skips_previous_nodes_without_draining_the_todo(self):
+        from paos_content import db_path
         from paos_data_paths import contact_store_path
         from paos_presence import report_bound
         store = contact_store_path(self.f.install)
@@ -184,18 +185,32 @@ class MintTests(unittest.TestCase):
         first = dict(id='FIRST', title='Already reminded', state='doing')
         self.put([first])
         sleep_next_turn()
+        self.wake.return_value = {'accepted': True, 'request_id': 'request-first'}
         self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+        shown = self.f.call('mint', 'presence-status', self.ident)[1]
+        self.assertEqual(shown['node']['task_id'], 'FIRST')
+        self.assertEqual(shown['attempt']['request_id'], 'request-first')
         self.put([first, dict(id='BLOCKED', title='Await approval', state='doing', waiting='Human'),
                   dict(id='SECOND', title='Independent ready work', state='doing'),
                   dict(id='THIRD', title='Later independent work', state='todo')])
         self.assertEqual(self.runner().step(self.now), [])
         sleep_next_turn()
+        before = db_path(self.f.data).read_bytes()
+        shown = self.f.call('mint', 'presence-status', self.ident)[1]
+        self.assertIsNone(shown['node'])
+        self.assertIsNone(shown['attempt'])
+        self.assertEqual(db_path(self.f.data).read_bytes(), before)
+
         def busy(*args):
             self.assertEqual(self.runner().step(self.now), [])
-            return {'accepted': False, 'state': 'native_busy'}
+            return {'accepted': False, 'state': 'native_busy', 'request_id': 'request-second'}
         self.wake.side_effect = busy
         self.assertEqual(self.runner().step(self.now)[0]['status'], 'rejected')
         self.assertIn('Task SECOND', self.wake.call_args.args[2])
+        shown = self.f.call('mint', 'presence-status', self.ident)[1]
+        self.assertEqual(shown['node']['task_id'], 'SECOND')
+        self.assertEqual(shown['attempt']['request_id'], 'request-second')
+        self.assertEqual(shown['attempt']['status'], 'rejected')
         self.assertEqual(self.runner().step(self.now, request_id='MANUAL-CHECK'), [])
         sleep_next_turn()
         self.wake.side_effect = None

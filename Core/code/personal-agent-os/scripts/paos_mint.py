@@ -10,7 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from paos_content import changes_db, pack, record_version
+from paos_content import changes_db, pack, read_changes_db, record_version
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_attention_service import resolve_home_by_registry, AttentionServiceProblem
 from paos_home import HomeProblem
@@ -72,6 +72,36 @@ def ledger(data):
         yield db
 
 
+def sleep_turn_key(session, generation):
+    return 'sleep-turn:' + pack([session, generation])
+
+
+def sleep_status(data, home, session):
+    from paos_presence import read_record
+
+    node = attempt = None
+    with read_changes_db(data) as db:
+        if db is not None:
+            db.execute('BEGIN')
+        presence = read_record(db, home, session)
+        if (presence and presence['state'] == 'sleeping'
+                and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_runs'").fetchone()):
+            turn = sleep_turn_key(session, presence['generation'])
+            claim = db.execute('SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                               (home, turn)).fetchone()
+            if claim:
+                reserved = json.loads(claim['receipt'])
+                key = reserved['node']
+                node = {'key': key, 'task_id': json.loads(key)[2], 'source': reserved.get('source', ''),
+                        'generation': presence['generation']}
+                row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                 (home, key)).fetchone()
+                if row:
+                    attempt = dict(row)
+                    attempt['request_id'] = json.loads(row['receipt']).get('request_id')
+    return {'presence': presence, 'node': node, 'attempt': attempt}
+
+
 def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
@@ -110,7 +140,7 @@ def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
                        (home, attempt, 'uncertain', pack({'check_request_id': request_id})))
         if sleep_turn:
             db.execute('INSERT INTO mint_runs VALUES(?,?,?,?)',
-                       (home, sleep_turn, 'claimed', pack({'node': key})))
+                       (home, sleep_turn, 'claimed', pack({'node': key, 'source': source})))
     return True
 
 
@@ -399,7 +429,7 @@ class MintRunner:
             turn = ''
             for node in runnable_nodes(self.data, target, session, fresh, now):
                 if not turn:
-                    turn = 'sleep-turn:' + pack([session, node['generation']])
+                    turn = sleep_turn_key(session, node['generation'])
                     with ledger(self.data) as db:
                         if db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
                                       (target, turn)).fetchone():
@@ -559,19 +589,12 @@ def execute(args, installation):
         clear_earliest(data, home['home_id'], args.task)
         return {'ok': True, 'home': home['home_id'], 'task': args.task, 'earliest': None}
     if args.mint_command == 'presence-status':
-        from paos_presence import bound_target, read as read_presence, runnable_node
+        from paos_presence import bound_target
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         target = bound_target(installation, home)
         data = effective_data_root(load_installation_descriptor(installation))
-        presence = read_presence(data, home['home_id'], target['session_id'])
-        node = runnable_node(data, home['home_id'], target['session_id'], home_todo(home), datetime.now(timezone.utc))
-        last = None
-        if node:
-            with ledger(data) as db:
-                row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
-                                 (home['home_id'], node['key'])).fetchone()
-                last = dict(row) if row else None
-        return {'ok': True, 'home': home['home_id'], 'presence': presence, 'node': node, 'attempt': last}
+        return {'ok': True, 'home': home['home_id'],
+                **sleep_status(data, home['home_id'], target['session_id'])}
     if args.mint_command in {'reload-register', 'reload-read'}:
         from paos_presence import acknowledge_reload, bound_target, register_reload
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
