@@ -8,7 +8,7 @@ from paos_cat_activation import CatActivationProblem
 from paos_content import consume, consumer_progress, list_changes, read_change
 from paos_content_watch_cli import add_watch_parser, execute_watch
 from paos_context import read_context, read_current_task
-from paos_context_search import add_search_parser, collection_plan, search_context
+from paos_context_search import add_direct_search_parser, add_search_parser, collection_plan, search_context
 from paos_installation import effective_data_root, load_installation_descriptor, resolve_library_roots_path
 from paos_library import load_library_roots
 from paos_workstation import posix_windows_drive_locator
@@ -28,6 +28,7 @@ def _default_cat_url() -> str:
 
 
 def add_phase_parsers(sub):
+    add_direct_search_parser(sub)
     ctx = sub.add_parser(
         "context", help="Read phase inputs or end native participation"
     ).add_subparsers(dest="context_command", required=True)
@@ -139,6 +140,11 @@ def _stage_failure(context, args):
 def execute_phase(args, installation, identity, cat_client):
     descriptor = load_installation_descriptor(installation)
     data = effective_data_root(descriptor)
+    if args.command == "search":
+        home = (resolve_home_by_registry(args.home, installation_file=str(installation))
+                if args.home else {"project_id": ""})
+        args.scope = args.scope or (["project"] if args.project or home["project_id"] else ["system"])
+        return search_context(args, home, installation, descriptor)
     if args.command == "context" and args.context_command == "originals":
         return execute_originals(args, installation)
     if args.command == "content" and args.content_command == "watch":

@@ -3247,7 +3247,7 @@ def execute(
     if args.command == "orient":
         return execute_orient(args, registry, resolved_installation_path)
 
-    if args.command in {"context", "stage", "content"}:
+    if args.command in {"context", "stage", "content", "search"}:
         return execute_phase(args, resolved_installation_path, _resolve_agent_identity, RestClient)
     if args.command in {"team-plan", "task"}:
         return execute_team_actions(args, resolved_installation_path, _resolve_agent_identity, RestClient,text_arg)

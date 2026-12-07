@@ -801,6 +801,45 @@ class MintObserverTests(unittest.TestCase):
         self.assertEqual(wake.call_count, 1)
         self.assertIn('RUN', wake.call_args.args[2])
 
+    def test_same_observer_honors_pause_timer_and_sleeping(self):
+        from types import SimpleNamespace
+        from paos_content import pack
+        from paos_data_paths import contact_store_path
+        from paos_mint import execute
+        from paos_presence import report_bound
+
+        f, home, wake, watcher = self.start_observer()
+        store = contact_store_path(f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({'S031': {'runtime': 'codex', 'session_id': 'original-session'}}), encoding='utf-8')
+        ref = dict(home_kind='project_agent', home_id='S031', project_id='3002',
+                   home_path=str(home), project_root=str(f.project))
+        turn = report_bound(f.install, f.data, ref, 'original-session', 'active')
+        execute(SimpleNamespace(mint_command='pause', home='S031', reason='Hold automation'), f.install)
+        arrange(ref, 'RUN', ident='PAUSED', at='2020-01-01T00:00:00+00:00', source='original.md')
+
+        def paused():
+            with ledger(f.data) as db:
+                row = db.execute('SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                 ('S031', pack(['at', 'RUN', 'PAUSED']))).fetchone()
+            return row and row['status'] == 'suppressed'
+
+        f.wait_for(paused, watcher)
+        wake.assert_not_called()
+        execute(SimpleNamespace(mint_command='resume', home='S031'), f.install)
+        at = datetime.now(timezone.utc) + timedelta(seconds=1)
+        arrange(ref, 'RUN', ident='TIMER', at=at.isoformat(), source='original.md',
+                guidance={'note': 'Read the timed original'})
+        f.wait_for(lambda: wake.call_count == 1, watcher)
+        self.assertGreaterEqual(datetime.now(timezone.utc), at)
+        self.assertIn('Read the timed original', wake.call_args.args[2])
+
+        report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
+        f.wait_for(lambda: wake.call_count == 2, watcher)
+        self.assertIn('休眠接续', wake.call_args.args[2])
+        watcher.step()
+        self.assertEqual(wake.call_count, 2)
+
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
         from paos_content import list_changes
         f, project_home, wake, watcher = self.start_observer()
