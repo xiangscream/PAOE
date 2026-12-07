@@ -11,13 +11,14 @@ import re
 from pathlib import Path
 from urllib.parse import unquote
 
+from paos_guide_paths import guide_path
 from paos_todo import TodoProblem, parse_todo
 from paos_workstation import posix_windows_drive_locator
 
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-_NON_GUIDANCE_PAGES = {"readme.md", "system-overview.md", "migration-map.md"}
+_NON_GUIDANCE_PAGES = {"readme.md", "system-overview.md", "migration-map.md", "extensions.md"}
 
 
 def guidance_text(text, section="", *, ssot_only=False):
@@ -242,12 +243,15 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                         read("work_lead", project / "WORK-LEAD.md")
     if turn:
         references.extend(dict.fromkeys(ref for ref in related if not ref.startswith("task:")))
-        if guide_root is not None:
-            for name, heading in (
-                ("ops-entry.md", "恢复、收件与记录"),
-                ("guide-project-work-world.md", "日常顺手维护"),
-            ):
-                read("work_guidance", Path(guide_root) / name, section=heading)
+        entry = home_path / "ENTRY.md"
+        navigation = [f"[本人 ENTRY](<{entry.as_posix()}>)"]
+        if not rooter:
+            navigation.append(f"[项目 INDEX](<{(project / 'INDEX.md').as_posix()}>)")
+        if guide_roots:
+            navigation.append(f"[System Guide](<{(guide_roots[0] / 'README.md').as_posix()}>)")
+        navigation.append('按需查方法：`paos library search "问题"`')
+        documents.append({"kind": "navigation", "path": str(entry),
+                          "body": " · ".join(navigation), "version": "1"})
     else:
         background = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
         if background:
@@ -270,8 +274,10 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         raw, _, anchor = locator.partition("#")
         candidate = None
         file_ref = raw.removeprefix("file:")
-        if guide_roots and (not re.match(r"^[\w-]+:", file_ref) or re.match(r"^[a-z]:[/\\]", file_ref, re.I)):
+        if not re.match(r"^[\w-]+:", file_ref) or re.match(r"^[a-z]:[/\\]", file_ref, re.I):
             candidate = local_source(project, file_ref)
+            if candidate is not None and guide_roots and candidate.parent == guide_roots[0]:
+                candidate = guide_path(guide_roots[0], candidate.name)
         if candidate is not None and guide_is_reference(candidate, guide_roots):
             if locator not in references:
                 references.append(locator)
@@ -284,10 +290,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     missing.append({"kind": "work_guidance", "path": locator, "reason": "workflow_original_required"})
                     continue
             else:
-                raw = raw.removeprefix("file:")
-                path = None
-                if not re.match(r"^[\w-]+:", raw) or re.match(r"^[a-z]:[/\\]", raw, re.I):
-                    path = local_source(project, raw)
+                path = candidate
                 scoped = path is not None and path.suffix.lower() == ".md" and any(
                     path.is_relative_to(root) for root in documents_roots)
             if scoped:
@@ -306,7 +309,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         ):
             path = None
         else:
-            path = local_source(project, locator)
+            path = candidate
         if path is None:
             references.append(locator)
             (missing if locator in sources else omitted).append(

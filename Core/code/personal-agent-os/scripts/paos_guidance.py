@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from paos_context import guidance_text, guide_is_reference, local_source
+from paos_guide_paths import guide_path
 
 
 PROMPT_BUDGET = 1500
@@ -48,6 +49,8 @@ def resolve_guide_ref(locator, guide_root=None):
         raw = "../" + raw
     try:
         path = local_source(root, raw)
+        if path is not None and path.parent == root:
+            path = guide_path(root, path.name)
     except (OSError, ValueError):
         return None
     if (path is None or path.suffix.lower() != ".md" or not any(path.is_relative_to(r) for r in roots)

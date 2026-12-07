@@ -1,13 +1,14 @@
 """A cold start reads source text, identifies missing inputs, and leaves the Home alone."""
 
 from pathlib import Path
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"))
 from paos_context import guidance_text, read_context
-from paos_guidance import resolve_guide_ref
+from paos_guidance import DELIVERY_GUIDE, RESUME_GUIDE, guide_excerpt, resolve_guide_ref, with_guidance_hint
 from paos_todo import render_todo
 
 
@@ -61,7 +62,7 @@ class ContextReadTests(unittest.TestCase):
             {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()},
         )
 
-    def test_turn_reads_only_current_task_and_the_two_authoritative_guide_sections(self):
+    def test_turn_reads_current_task_and_navigation_without_default_guide_bodies(self):
         guide_root = self.root / "Guide"
         guide_root.mkdir()
         for file, heading, body in (
@@ -73,12 +74,49 @@ class ContextReadTests(unittest.TestCase):
         got = read_context(self.ref, staff_number="S001", task_id="T1", reason="turn", guide_root=guide_root)
         self.assertTrue(got["ok"], got["missing"])
         self.assertEqual(got["references"], ["mail:one"])
-        self.assertEqual([d["kind"] for d in got["documents"]], ["current", "task", "work_guidance", "work_guidance"])
+        self.assertEqual([d["kind"] for d in got["documents"]], ["current", "task", "navigation"])
+        navigation = got["documents"][-1]["body"]
+        for path in (self.home / "ENTRY.md", self.root / "INDEX.md", guide_root / "README.md"):
+            self.assertIn(f"<{path.as_posix()}>", navigation)
+        self.assertIn('paos library search "问题"', navigation)
         bodies = "\n".join(d["body"] for d in got["documents"])
-        for text in ("CLI command", "Library rule", "Read first message"):
-            self.assertIn(text, bodies)
-        for text in ("SKIP ME", "The actual request", "Other responsibility", "# Pinned"):
+        self.assertIn("Read first message", bodies)
+        for text in ("CLI command", "Library rule", "SKIP ME", "The actual request", "Other responsibility", "# Pinned"):
             self.assertNotIn(text, bodies)
+
+    def test_default_hints_and_explicit_sections_follow_the_installed_guide_sources(self):
+        guide = self.root.resolve() / "Guide"
+        guide.mkdir()
+        reference = guide / "Reference"
+        for old, new, section, node in (
+            ("ops-entry.md", "ops-entry.md", "恢复、收件与记录", "claim"),
+            ("input-cleanup.md", "input-cleanup.md", "阶段交付与回信收尾", "stage"),
+            ("guide-project-work-world.md", "project-work-world-full.md", "日常顺手维护", "result"),
+            ("mint-checkpoints.md", "mint-checkpoints-full.md", RESUME_GUIDE.split("#")[1], ""),
+            ("mint-checkpoints.md", "mint-checkpoints-full.md", DELIVERY_GUIDE.split("#")[1], ""),
+        ):
+            with self.subTest(old=old, heading=section):
+                for folder, name, rule in ((guide, old, "旧布局规则。"), (reference, new, "现行原件规则。")):
+                    folder.mkdir(exist_ok=True)
+                    original = folder / name
+                    original.write_text(f"## {section}\n\n{rule}\n\n## Other\nSKIP ME", encoding="utf8")
+                    if folder == reference:
+                        (guide / old).write_text(f"[转到原件](Reference/{new})", encoding="utf8")
+                    resolved = resolve_guide_ref(f"{old}#{section}", guide)
+                    self.assertEqual(resolved, (original, section))
+                    self.assertIn(rule, guide_excerpt(resolved))
+                    if node:
+                        with patch("paos_guidance.GUIDE_ROOT", guide):
+                            hint = with_guidance_hint({"ok": True}, node)["guidance_hint"]
+                        self.assertEqual(hint["guide_ref"], f"{original.as_posix()}#{section}")
+                        self.assertEqual(hint["excerpt"], rule)
+                got = read_context(self.ref, staff_number="S001", reason="turn", guide_root=guide,
+                                   sources=[f"{guide / old}#{section}", f"file:{reference / new}#{section}"])
+                self.assertTrue(got["ok"], got["missing"])
+                selected = [d for d in got["documents"] if d["kind"] == "work_guidance"]
+                self.assertEqual([(d["path"], d["body"]) for d in selected],
+                                 [(str(reference / new), f"## {section}\n\n现行原件规则。")])
+                (reference / new).unlink()
 
     def test_turn_loads_only_the_selected_workflow_chapter(self):
         workflow = self.root / "workflow"
@@ -110,14 +148,15 @@ class ContextReadTests(unittest.TestCase):
         experiment.mkdir()
         (experiment / "Examples").mkdir()
         sources = []
-        for name in ("SYSTEM-OVERVIEW.md", "README.md", "MIGRATION-MAP.md", "Examples/Sample.md"):
+        for name in ("SYSTEM-OVERVIEW.md", "README.md", "MIGRATION-MAP.md", "EXTENSIONS.md", "Examples/Sample.md"):
             path = experiment / name
             path.write_text("Descriptive only", encoding="utf-8")
             sources.append(str(path))
-        got = read_context(self.ref, staff_number="S001", sources=sources, guide_root=guide)
-        self.assertTrue(got["ok"])
-        self.assertTrue(set(sources).issubset(got["references"]))
-        self.assertFalse(any(d["body"] == "Descriptive only" for d in got["documents"]))
+        for reason in ("resume", "turn"):
+            got = read_context(self.ref, staff_number="S001", reason=reason, sources=sources, guide_root=guide)
+            self.assertTrue(got["ok"])
+            self.assertTrue(set(sources).issubset(got["references"]))
+            self.assertFalse(any(d["body"] == "Descriptive only" for d in got["documents"]))
 
     def test_mint_guide_sections_stay_inside_the_system_guide_roots(self):
         guide = self.root / "Guide"

@@ -54,6 +54,17 @@ class TeamOverviewTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return main(self.args + [mode])
 
+    def test_contact_links_follow_the_installed_cli_guide(self):
+        self.assertIn('(Guide/ops-entry.md#联系同事与-rooter)', render_overview(self.install, self.output))
+        guide = self.root / 'Guide'
+        reference = guide / 'Reference'
+        reference.mkdir(parents=True)
+        (reference / 'ops-entry.md').write_text('# CLI', encoding='utf-8')
+        (guide / 'ops-entry.md').write_text('[原件](Reference/ops-entry.md)', encoding='utf-8')
+        text = render_overview(self.install, self.output)
+        for anchor in ('联系同事与-rooter', '外部-agent-临时协作', '操作与参考'):
+            self.assertIn(f'(Guide/Reference/ops-entry.md#{anchor})', text)
+
     def test_source_changes_invalidate_then_regenerate_and_noop_preserves_bytes(self):
         self.assertEqual(self.call('--write'), 0)
         self.assertEqual(self.call('--check'), 0)

@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 from paos_agent_numbers import NumbersProblem, load_numbers, resolve_numbers_path
 from paos_contact import _team_heading_home, _team_role_summaries, team_member_statuses
+from paos_guide_paths import guide_path
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_registry import ProjectRegistry
 from paos_workstation import posix_windows_drive_locator
@@ -268,6 +269,7 @@ def render_overview(installation_file: Path, output: Path) -> str:
              '选项目找负责人。点员工号进入工位，点「待办」查看本人当前工作。完整分工由各项目的 TEAM 维护。',
              '<!-- paoe:human-intro:end -->', '', ' · '.join(navigation), '',
              '<!-- paoe:agent-reference -->', '', *sections]
+    ops = guide_path(output.parent.resolve() / 'Guide', 'ops-entry.md').relative_to(output.parent.resolve()).as_posix()
     lines += ['## 外部唤醒', '',
               '已有信件或文件要对方接着处理时，用接收方的项目号和员工号提醒一次。'
               '在本机 CLI 中将尖括号里的内容换成实际值。' + rooter_help, '',
@@ -276,9 +278,9 @@ def render_overview(installation_file: Path, output: Path) -> str:
               '```', '',
               '交新任务时用 `agent send --remind` 留信并提醒，发送上下文取本次工作的项目。'
               '名册中标为「人工联系」的成员，在其原会话提示读信。标为「暂停」的成员沿原安排接续。', '',
-              '[成员留信](Guide/ops-entry.md#联系同事与-rooter) · '
-              '[外部协作者留信](Guide/ops-entry.md#外部-agent-临时协作) · '
-              '[本机 CLI 入口](Guide/ops-entry.md#操作与参考)', '']
+              f'[成员留信]({ops}#联系同事与-rooter) · '
+              f'[外部协作者留信]({ops}#外部-agent-临时协作) · '
+              f'[本机 CLI 入口]({ops}#操作与参考)', '']
 
     source = Path(posix_windows_drive_locator(installation['source_root']))
     command = _powershell(sys.executable, '-X', 'utf8', '-B',

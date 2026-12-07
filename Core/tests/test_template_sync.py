@@ -103,6 +103,27 @@ class TemplateSyncTests(unittest.TestCase):
                 workstation_path=self.f.vault/'Workstations/3002-s001',
                 source_root=str(self.system/'Core/renamed/source'),installation_file=str(self.f.install))
 
+    def test_entry_links_follow_the_installed_guide_sources(self):
+        guide = self.system / "Guide"
+        guide.mkdir(exist_ok=True)
+        self.template.write_text(
+            self.template.read_text("utf8") + "\n{{ops_link}}\n{{guide_link}}\n", "utf8")
+        args = dict(project={"id": "3002"}, session={"id": "3002-s001"},
+                    workstation_path=self.f.vault / "Workstations/3002-s001",
+                    entry_template=str(self.template), guide_root=str(guide))
+        (guide / "ops-entry.md").write_text("Old CLI", "utf8")
+        (guide / "guide-work-method.md").write_text("Old method", "utf8")
+        old = render_fixed_entry(**args)
+        self.assertIn("/Guide/ops-entry.md", old)
+        self.assertIn("/Guide/guide-work-method.md", old)
+        reference = guide / "Reference"
+        reference.mkdir()
+        (reference / "ops-entry.md").write_text("Current CLI", "utf8")
+        (reference / "work-method.md").write_text("Current method", "utf8")
+        promoted = render_fixed_entry(**args)
+        self.assertIn("/Guide/Reference/ops-entry.md", promoted)
+        self.assertIn("/Guide/Reference/work-method.md", promoted)
+
     def test_relative_project_navigation_needs_no_slots_and_remains_required(self):
         body=self.template.read_text('utf-8')
         for slot, target in [('project_agents_link','../../AGENTS.md'),

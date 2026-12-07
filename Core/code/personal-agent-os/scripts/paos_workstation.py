@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from paos_guide_paths import guide_path
 from paos_todo import TodoProblem, parse_todo, render_todo
 
 
@@ -332,8 +333,8 @@ def render_fixed_entry(
         destination = locator.replace("\\", "/") + fragment
         return f"[{label}](<{destination}>)" + ("" if readable else problem)
 
-    guide = guide_ref or under(guide_frozen, "guide-work-method.md")
-    ops = ops_ref or under(guide_frozen, "ops-entry.md")
+    guide = guide_ref or (str(guide_path(Path(guide_frozen), "guide-work-method.md")) if guide_frozen else "")
+    ops = ops_ref or (str(guide_path(Path(guide_frozen), "ops-entry.md")) if guide_frozen else "")
     guide_index = under(guide_frozen, "README.md")
     workflow_index = workflow_index_ref or under(workflow_root, "CATALOG.md")
     skill_index = skill_index_ref or under(skill_root, "CATALOG.md")

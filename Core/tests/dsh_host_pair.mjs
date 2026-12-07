@@ -47,15 +47,16 @@ for (const step of [1, 2, 3, 4]) {
   const current = surface.findLast(m => m.source?.kind === 'paoe-turn')
   assert.match(current.content[0].text, /后续工作以本段为准/)
   assert.match(current.content[0].text, step === 1 ? /TASK-ORIGINAL-END/ : /TASK-SWITCHED-END/)
+  assert.match(current.content[0].text, /\[本人 ENTRY\].*\/ENTRY\.md/)
+  assert.match(current.content[0].text, /\[项目 INDEX\].*\/INDEX\.md/)
+  assert.match(current.content[0].text, /paos library search/)
   if (step > 1) assert.match(current.content[0].text, /Check the changed action/)
   assert.doesNotMatch(current.content[0].text, /SYNTHETIC-BACKGROUND-END/)
   const guidance = surface.filter(m => m.source?.kind === 'paoe-guidance')
-  assert.equal(guidance.length, step === 1 ? 2 : 3)
-  assert.match(guidance[0].content[0].text, /恢复、收件与记录/)
-  assert.match(guidance[1].content[0].text, /日常顺手维护/)
+  assert.equal(guidance.length, step === 1 ? 0 : 1)
   if (step > 1) {
-    assert.match(guidance[2].content[0].text, /FILING-SOURCE-END/)
-    assert.doesNotMatch(guidance[2].content[0].text, /OMIT-FROM-TURN/)
+    assert.match(guidance[0].content[0].text, /FILING-SOURCE-END/)
+    assert.doesNotMatch(guidance[0].content[0].text, /OMIT-FROM-TURN/)
   }
   const request = sdk.markAgentLoopRequest(Object.freeze({ sessionId: agent.session.id, messages: Object.freeze([...surface]), signal,
     provider: 'fixture', model: 'fixture' }))
