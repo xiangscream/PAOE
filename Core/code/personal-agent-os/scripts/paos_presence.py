@@ -116,22 +116,26 @@ def register_node(data, home, task, ident, artifact, source=''):
                    (home, task['id'], ident, str(artifact), stage, source))
 
 
-def runnable_node(data, home, session, todo, now):
-    """Choose the first runnable responsibility and its actual delivered stage."""
+def runnable_nodes(data, home, session, todo, now):
+    """Yield the runnable responsibilities in the current reported sleep turn."""
     presence = read(data, home, session)
     if not presence or presence['state'] != 'sleeping':
-        return None
+        return
     with changes_db(data) as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_business_nodes'").fetchone()
         for task in executable_tasks(todo):
             if not time_eligible(data, home, task['id'], now):
                 continue
             stage = latest_stage(db, home, task)
-            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_business_nodes'").fetchone()
             node = db.execute('SELECT ident,source FROM mint_business_nodes WHERE home=? AND task=? AND stage=? ORDER BY rowid DESC LIMIT 1',
                               (home, task['id'], stage)).fetchone() if exists else None
-            return {'task_id': task['id'], 'key': pack(['sleep', session, task['id'], stage, node['ident'] if node else '']),
-                    'source': node['source'] if node else ''}
-    return None
+            yield {'task_id': task['id'],
+                   'key': pack(['sleep', session, task['id'], stage, node['ident'] if node else '']),
+                   'source': node['source'] if node else '', 'generation': presence['generation']}
+
+
+def runnable_node(data, home, session, todo, now):
+    return next(runnable_nodes(data, home, session, todo, now), None)
 
 
 def register_reload(data, home, session, ident, sources):

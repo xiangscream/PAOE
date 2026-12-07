@@ -168,6 +168,44 @@ class MintTests(unittest.TestCase):
         self.assertEqual(self.runner().step(self.now, request_id='EXPLICIT'), [])
         self.wake.assert_called_once()
 
+    def test_later_sleep_turn_skips_previous_nodes_without_draining_the_todo(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}),
+                         encoding='utf-8')
+
+        def sleep_next_turn():
+            active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+            report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                         generation=active['generation'])
+
+        first = dict(id='FIRST', title='Already reminded', state='doing')
+        self.put([first])
+        sleep_next_turn()
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+        self.put([first, dict(id='BLOCKED', title='Await approval', state='doing', waiting='Human'),
+                  dict(id='SECOND', title='Independent ready work', state='doing'),
+                  dict(id='THIRD', title='Later independent work', state='todo')])
+        self.assertEqual(self.runner().step(self.now), [])
+        sleep_next_turn()
+        def busy(*args):
+            self.assertEqual(self.runner().step(self.now), [])
+            return {'accepted': False, 'state': 'native_busy'}
+        self.wake.side_effect = busy
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'rejected')
+        self.assertIn('Task SECOND', self.wake.call_args.args[2])
+        self.assertEqual(self.runner().step(self.now, request_id='MANUAL-CHECK'), [])
+        sleep_next_turn()
+        self.wake.side_effect = None
+        self.wake.return_value = {'accepted': True}
+        self.assertEqual(self.runner().step(self.now, request_id='NEW-TURN')[0]['status'], 'submitted')
+        self.assertIn('Task THIRD', self.wake.call_args.args[2])
+        self.assertEqual(self.runner().step(self.now), [])
+        self.assertEqual(self.wake.call_count, 3)
+        self.assertEqual(read_todo(self.path / 'TODO.md')['tasks'][1]['waiting'], 'Human')
+
     def test_sleep_node_and_explicit_reminder_share_exact_source_in_either_order(self):
         from paos_data_paths import contact_store_path
         from paos_presence import register_node, report_bound
@@ -208,6 +246,10 @@ class MintTests(unittest.TestCase):
         self.f.vault.joinpath('out.md').write_text('Actual stage result', encoding='utf-8')
         deliver(self.f.data, self.home, task_id='RUN', operation='NEW-STAGE', artifacts=['out.md'],
                 intents=['out.md'], result='Actual result', next_action='Continue', waiting='', current=False)
+        self.assertEqual(self.runner().step(self.now), [])
+        active = report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
+        report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
+                     generation=active['generation'])
         self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
         self.assertEqual(self.wake.call_count, 2)
 
@@ -249,7 +291,7 @@ class MintTests(unittest.TestCase):
         active = paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
         paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'sleeping',
                                    generation=active['generation'])
-        original = paos_presence.runnable_node
+        original = paos_presence.runnable_nodes
         count = 0
         def change_before_send(*args):
             nonlocal count
@@ -257,7 +299,7 @@ class MintTests(unittest.TestCase):
             if count == 2:
                 paos_presence.report_bound(self.f.install, self.f.data, self.home, 'session-one', 'active')
             return original(*args)
-        with patch.object(paos_presence, 'runnable_node', side_effect=change_before_send):
+        with patch.object(paos_presence, 'runnable_nodes', side_effect=change_before_send):
             result = self.runner().step(self.now)
         self.assertEqual(result[0]['status'], 'suppressed')
         self.wake.assert_not_called()

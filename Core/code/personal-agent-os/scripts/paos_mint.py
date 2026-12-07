@@ -72,9 +72,12 @@ def ledger(data):
         yield db
 
 
-def reserve(data, home, key, source='', request_id=''):
+def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
+        if sleep_turn and db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                     (home, sleep_turn)).fetchone():
+            return False
         if prior_reminder(db, home, source) is not None:
             return False
         keys = [key] + (['source:' + source] if source else [])
@@ -105,10 +108,13 @@ def reserve(data, home, key, source='', request_id=''):
         if attempt:
             db.execute('INSERT INTO mint_runs VALUES(?,?,?,?)',
                        (home, attempt, 'uncertain', pack({'check_request_id': request_id})))
+        if sleep_turn:
+            db.execute('INSERT INTO mint_runs VALUES(?,?,?,?)',
+                       (home, sleep_turn, 'claimed', pack({'node': key})))
     return True
 
 
-def finish(data, home, key, receipt):
+def finish(data, home, key, receipt, *, release=()):
     accepted = receipt.get('accepted')
     state = ('suppressed' if receipt.get('suppressed') else
              'submitted' if accepted is True else 'rejected' if accepted is False else 'uncertain')
@@ -127,6 +133,8 @@ def finish(data, home, key, receipt):
         if receipt['attempt_key']:
             db.execute('UPDATE mint_runs SET status=?,receipt=? WHERE target_home=? AND checkpoint_id=?',
                        (state, pack(business_receipt), home, receipt['attempt_key']))
+        db.executemany('DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status=?',
+                       ((home, key, status) for key, status in release))
     return {'home': home, 'checkpoint_id': key, 'status': state, 'receipt': receipt}
 
 
@@ -370,7 +378,8 @@ class MintRunner:
             self.observed.add(observed)
             groups.setdefault(target, []).append((key, source, shared, rendered))
         # Sleeping opens eligibility; it does not itself constitute progress.
-        from paos_presence import bound_target, runnable_node
+        from paos_presence import bound_target, runnable_nodes
+        sleep_nodes = {}
         for target, doc in self.docs.items():
             if only_home is not None and target != only_home:
                 continue
@@ -386,40 +395,48 @@ class MintRunner:
             except (OSError, ValueError, TodoProblem) as error:
                 self.emit({'home': target, 'status': 'unavailable', 'error': str(error)})
                 continue
-            node = runnable_node(self.data, target, binding['session_id'], fresh, now)
-            if node is None:
-                continue
-            label = f"本人Task {node['task_id']}，休眠接续"
-            next_action = (fresh['current']['next_action']
-                           if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
-            rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
-                                label, node['source'], next_action, {})
-            if rendered is None or not reserve(self.data, target, node['key'], node['source'], request_id=request_id):
-                continue
-            targets[target] = home
-            groups.setdefault(target, []).append((node['key'], node['task_id'], node['source'], rendered))
+            session = binding['session_id']
+            turn = ''
+            for node in runnable_nodes(self.data, target, session, fresh, now):
+                if not turn:
+                    turn = 'sleep-turn:' + pack([session, node['generation']])
+                    with ledger(self.data) as db:
+                        if db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                      (target, turn)).fetchone():
+                            break
+                label = f"本人Task {node['task_id']}，休眠接续"
+                next_action = (fresh['current']['next_action']
+                               if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
+                rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
+                                    label, node['source'], next_action, {})
+                if rendered is None or not reserve(self.data, target, node['key'], node['source'],
+                                                   request_id=request_id, sleep_turn=turn):
+                    continue
+                targets[target] = home
+                sleep_nodes[target] = (node, turn)
+                groups.setdefault(target, []).append((node['key'], node['task_id'], node['source'], rendered))
+                break
         for target, points in groups.items():
             home = targets[target]
-            sleep_points = [p for p in points if json.loads(p[0])[0] == 'sleep']
-            if sleep_points:
+            if target in sleep_nodes:
+                node, turn = sleep_nodes[target]
                 try:
                     binding = bound_target(self.installation, home)
                     fresh = home_todo(home)
-                    latest = runnable_node(self.data, target, binding['session_id'], fresh, now)
+                    eligible = node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
                 except (OSError, ValueError, TodoProblem, HomeProblem, AttentionServiceProblem, RegistryProblem):
-                    latest = None
+                    eligible = False
                 if (target in self.paused or (self.data / 'mint-paused' / target).is_file()
-                        or latest is None or latest['key'] != sleep_points[0][0]):
-                    for key, _, shared, _ in sleep_points:
-                        row = finish(self.data, target, key, {'accepted': False, 'suppressed': True,
-                                                             'reason': 'responsibility_changed_before_submit'})
-                        if shared:
-                            with ledger(self.data) as db:
-                                db.execute('DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status=?',
-                                           (target, 'source:' + shared, 'uncertain'))
-                        self.emit(row)
-                        rows.append(row)
-                    points = [p for p in points if p not in sleep_points]
+                        or not eligible):
+                    release = [(turn, 'claimed')]
+                    if node['source']:
+                        release.append(('source:' + node['source'], 'uncertain'))
+                    row = finish(self.data, target, node['key'], {'accepted': False, 'suppressed': True,
+                                                                 'reason': 'responsibility_changed_before_submit'},
+                                 release=release)
+                    self.emit(row)
+                    rows.append(row)
+                    points = [p for p in points if p[0] != node['key']]
                     if not points:
                         continue
             prompt = prompt_prefix(home) + '\n'.join(rendered[0] for _, _, _, rendered in points)
