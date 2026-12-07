@@ -533,16 +533,10 @@ def _dsh_receiver_view(target: dict[str, Any]) -> dict[str, Any]:
 
 
 def runtime_contact(root: Path, agent_id: str,
-                    installation_path: str | Path | None = None) -> dict[str, Any]:
-    """Runtime contact facts for one Agent from its Contact native-target 项。
+                    installation_path: str | Path | None = None, *, request_id: str = "") -> dict[str, Any]:
+    """Read the Contact, recorded transport, presence and original Notice facts."""
+    from paos_wake_delivery import status_view, target_for_home
 
-    Workless 语义：读面只反映已配置的本机原生 target（runtime/base_url/
-    session_id/…）与显式 STOP 文件；不再报 attempt 状态，也不自动探测
-    ——online/oracle 不由 PAOS 冒称， 失败与不可达如实返回。Codex接收入口
-    只读运行文件/PID准备事实，不连接入口、不发送提醒。DSH接收器只读
-    discovery/PID/heartbeat，不读secret内容、不连接入口。缺失与损坏
-    的 target 配置保持可见区别。
-    """
     root = Path(root)
     contact: dict[str, Any] = {
         "schema": CONTACT_SCHEMA,
@@ -562,10 +556,11 @@ def runtime_contact(root: Path, agent_id: str,
         "inflight_attempts": [],
         "uncertain_attempts": [],
     }
-    targets = load_native_targets(root, installation_path=installation_path)
-    if targets is None:
-        return contact
-    target = targets.get(agent_id) if isinstance(targets.get(agent_id), dict) else None
+    targets = load_native_targets(root, installation_path=installation_path) or {}
+    target = target_for_home(targets, agent_id, installation_path)
+    if installation_path is not None:
+        contact.update(status_view(root, installation_path, agent_id, target,
+                                   request_id=request_id))
     if not isinstance(target, dict) or not str(target.get("session_id") or "").strip():
         return contact
     contact["configured"] = True
@@ -579,7 +574,6 @@ def runtime_contact(root: Path, agent_id: str,
     if contact["runtime"] == "opencode":
         contact["api_version"] = target.get("api_version", 1)
     contact["inflight_attempts"] = []
-    contact["uncertain_attempts"] = []
     contact["stop_file"] = str(target.get("stop_file") or "") or None
     contact["stop_present"] = bool(contact["stop_file"] and Path(posix_windows_drive_locator(contact["stop_file"])).exists())
     if contact["runtime"] == "codex":

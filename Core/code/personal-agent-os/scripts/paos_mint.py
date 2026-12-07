@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from paos_content import changes_db, pack, record_version
 from paos_installation import effective_data_root, load_installation_descriptor
@@ -23,6 +22,8 @@ from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_stage import task_snapshot, render
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
+from paos_wake_delivery import deliver, prior_delivery, target_for_home
+from paos_contact import load_native_targets
 
 
 def event_fields(item):
@@ -74,6 +75,8 @@ def ledger(data):
 def reserve(data, home, key, source='', request_id=''):
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
+        if prior_delivery(db, home, source) is not None:
+            return False
         keys = [key] + (['source:' + source] if source else [])
         attempt = 'check:' + pack([key, request_id]) if request_id else ''
         if attempt and db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
@@ -82,6 +85,10 @@ def reserve(data, home, key, source='', request_id=''):
         previous = [db.execute('SELECT * FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
                                (home, k)).fetchone() for k in keys]
         if any(previous):
+            outcomes = [json.loads(row['receipt']) for row in previous if row and row['status'] == 'rejected']
+            if any(outcome.get('reason') == 'busy' or outcome.get('state') in {'native_busy', 'binding_lost'}
+                   or outcome.get('error_code') == 'native_busy' for outcome in outcomes):
+                return False
             auto_recheck = (not request_id and previous[0] and not any(previous[1:])
                             and previous[0]['status'] == 'suppressed'
                             and json.loads(previous[0]['receipt']).get('reason') == 'responsibility_changed_before_submit')
@@ -111,23 +118,16 @@ def finish(data, home, key, receipt):
         reservation = json.loads(prior[0])
         receipt = {**receipt, 'check_request_id': reservation.get('check_request_id', ''),
                    'attempt_key': reservation.get('attempt_key', '')}
+        business_receipt = receipt
+        if receipt.get('reminder_key'):
+            business_receipt = {key: receipt[key] for key in (
+                'request_id', 'state', 'reason', 'error_code', 'check_request_id', 'attempt_key') if key in receipt}
         db.execute('UPDATE mint_runs SET status=?,receipt=? WHERE target_home=? AND checkpoint_id=?',
-                   (state, pack(receipt), home, key))
+                   (state, pack(business_receipt), home, key))
         if receipt['attempt_key']:
             db.execute('UPDATE mint_runs SET status=?,receipt=? WHERE target_home=? AND checkpoint_id=?',
-                       (state, pack(receipt), home, receipt['attempt_key']))
+                       (state, pack(business_receipt), home, receipt['attempt_key']))
     return {'home': home, 'checkpoint_id': key, 'status': state, 'receipt': receipt}
-
-
-def reminder_once(installation, home, source, submit):
-    """Share one request identity with explicit Mail reminders, in both orders."""
-    data = effective_data_root(load_installation_descriptor(installation))
-    key = 'source:' + source
-    if not reserve(data, home, key, request_id='explicit-reminder:' + source):
-        return {'agent_id': home, 'state': 'already_reminded', 'accepted': False, 'retry': False}
-    receipt = submit()
-    finish(data, home, key, receipt)
-    return receipt
 
 
 def observe_transition(data, home, key, signature):
@@ -203,14 +203,6 @@ def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False
     return {'ok': True, 'task_id': task_id, 'checkpoint_id': ident}
 
 
-def native_wake(installation, home, prompt):
-    from paos import execute_wake
-    args = SimpleNamespace(wake_command='trigger', agent_id=home['home_id'],
-        project_id=home['project_id'], prompt=prompt, model=None, root=None,
-        installation_file=str(installation))
-    return execute_wake(args, ProjectRegistry(installation), installation_path=installation)
-
-
 def home_todo(home):
     doc = read_todo(Path(home['home_path']) / 'TODO.md')
     if (doc['home_kind'], doc['home_id'], doc['project_id']) != (
@@ -220,7 +212,7 @@ def home_todo(home):
 
 
 class MintRunner:
-    def __init__(self, installation, *, wake=native_wake, paused=(), emit=lambda event: None):
+    def __init__(self, installation, *, wake=None, paused=(), emit=lambda event: None):
         self.installation = Path(installation)
         self.data = effective_data_root(load_installation_descriptor(installation))
         self.wake = wake
@@ -440,11 +432,18 @@ class MintRunner:
                         prompt += '\n' + snippet
                         included.add(reference)
                 excerpts[key] = reference in included
-            from paos import CliError
             try:
-                receipt = self.wake(self.installation, home, prompt)
-            except (OSError, ValueError, CliError) as error:
-                receipt = {'accepted': None, 'state': 'delivery_uncertain', 'error': str(error), 'retry': False}
+                if self.wake is None:
+                    root = Path(home['project_root'] or home['home_path'])
+                    bindings = load_native_targets(root, installation_path=self.installation) or {}
+                    bound = target_for_home(bindings, target, self.installation)
+                    reminder_key = 'mint:' + pack(sorted(p[0] for p in points))
+                    refs = dict.fromkeys(p[2] or p[1] for p in points if p[2] or p[1])
+                    receipt = deliver(self.data, target, reminder_key, bound, prompt, source_refs=refs)
+                else:
+                    receipt = self.wake(self.installation, home, prompt)
+            except (OSError, ValueError) as error:
+                receipt = {'accepted': None, 'state': 'uncertain', 'error': str(error), 'retry': False}
             # Missing/not-configured is a rejection, not an invented success.
             if receipt.get('state') in {'not_configured', 'manual_required'}:
                 receipt = {**receipt, 'accepted': False}

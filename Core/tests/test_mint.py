@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
 import test_history_archive as fixtures
-from paos_mint import MintRunner, arrange, cat_event, ledger, reminder_once
+from paos_mint import MintRunner, arrange, cat_event, ledger
+from paos_wake_delivery import deliver as deliver_reminder
 from paos_stage import render, deliver
 from paos_todo import read_todo, write_todo, TodoProblem
 
@@ -41,6 +42,10 @@ class MintTests(unittest.TestCase):
 
     def runner(self, **kwargs):
         return MintRunner(self.f.install, wake=self.wake, **kwargs)
+
+    def explicit_reminder(self, source, sender):
+        target = {"runtime": "codex", "session_id": "session-one"}
+        return deliver_reminder(self.f.data, self.ident, source, target, "Fixture reminder", sender=sender)
 
     def test_due_recovered_after_sleep_and_restart_only_once(self):
         self.point()
@@ -181,11 +186,11 @@ class MintTests(unittest.TestCase):
             explicit = Mock(return_value={'accepted': True})
             before = self.wake.call_count
             if explicit_first:
-                self.assertTrue(reminder_once(self.f.install, self.ident, source, explicit)['accepted'])
+                self.assertTrue(self.explicit_reminder(source, explicit)['accepted'])
                 self.assertEqual(self.runner().step(self.now), [])
             else:
                 self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
-                self.assertFalse(reminder_once(self.f.install, self.ident, source, explicit)['accepted'])
+                self.assertFalse(self.explicit_reminder(source, explicit)['accepted'])
             self.assertEqual(self.wake.call_count - before, 0 if explicit_first else 1)
             self.assertEqual(explicit.call_count, 1 if explicit_first else 0)
 
@@ -373,12 +378,12 @@ class MintTests(unittest.TestCase):
     def test_original_reminder_and_checkpoint_share_source_in_both_orders(self):
         self.notification('task_done', 'mail:ORIGINAL')
         send = Mock(return_value={'accepted': True})
-        reminder_once(self.f.install, self.ident, 'mail:ORIGINAL', send)
+        self.explicit_reminder('mail:ORIGINAL', send)
         self.assertEqual(self.runner().step(self.now), [])
         self.wake.assert_not_called()
         self.notification('task_done', 'mail:SECOND')
         self.runner().step(self.now)
-        reminder_once(self.f.install, self.ident, 'mail:SECOND', send)
+        self.explicit_reminder('mail:SECOND', send)
         self.assertEqual(send.call_count, 1)
         self.wake.assert_called_once()
 
@@ -533,7 +538,7 @@ class MintTests(unittest.TestCase):
         self.assertEqual(self.runner().step(self.now + timedelta(days=1)), [])
         self.wake.assert_called_once()
 
-    def test_new_formal_stage_can_recheck_busy_timer_without_blind_retry(self):
+    def test_new_formal_stage_does_not_resubmit_a_busy_timer(self):
         self.point()
         self.wake.return_value = {'accepted': False, 'state': 'native_busy'}
         self.runner().step(self.now)
@@ -545,8 +550,8 @@ class MintTests(unittest.TestCase):
         deliver(self.f.data, self.home, task_id='RUN', operation='NEW-STAGE', artifacts=['out.md'],
                 intents=['out.md'], result='Actual result', next_action='Continue', waiting='', current=False)
         self.wake.return_value = {'accepted': True}
-        self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
-        self.assertEqual(self.wake.call_count, 2)
+        self.assertEqual(self.runner().step(self.now), [])
+        self.wake.assert_called_once()
 
     def test_real_responsibility_cycle_is_new_but_unchanged_save_is_not(self):
         self.point()
@@ -694,6 +699,8 @@ MintRunner(Path(sys.argv[2]), wake=wake).step(datetime(2030,1,1,tzinfo=timezone.
         self.f.send('PAUSED-DELIVERY')
         self.f.call('mint', 'pause', self.ident, '--reason', 'Pause automation only')
         self.assertEqual(self.runner().step(self.now)[0]['status'], 'suppressed')
+        self.f.call('wake', 'bind', '3002', self.ident, '--driver', 'opencode',
+                    '--native-session-id', 'fixture-original-session')
         calls = self.f.root / 'explicit-native-calls.txt'
         program = '''
 import sys,json
@@ -705,7 +712,7 @@ def submit(*args, **kwargs):
     with Path(sys.argv[3]).open('a', encoding='utf-8') as stream:
         stream.write('submitted\\n')
     return {'accepted':True}
-paos._inject_from_contact_store=submit
+paos.native_inject=submit
 installation=Path(sys.argv[2])
 project=ProjectRegistry(installation).read('3002')
 print(json.dumps(paos._remind_via_native(root=Path(project['root_path']), project=project,
@@ -717,7 +724,9 @@ print(json.dumps(paos._remind_via_native(root=Path(project['root_path']), projec
             result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', program, str(scripts),
                 str(self.f.install), str(calls)], capture_output=True, text=True, encoding='utf-8', timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)['accepted'], n == 1)
+            receipt = json.loads(result.stdout)
+            self.assertTrue(receipt['accepted'])
+            self.assertEqual(receipt['replayed'], n != 1)
         self.assertEqual(len(calls.read_text(encoding='utf-8').splitlines()), 1)
         self.f.call('mint', 'resume', self.ident)
         self.assertEqual(self.runner().step(self.now, request_id='AFTER-RESUME'), [])
@@ -726,29 +735,29 @@ print(json.dumps(paos._remind_via_native(root=Path(project['root_path']), projec
     def test_contact_explicit_first_keeps_source_acceptance_when_mint_is_paused(self):
         self.notification('task_done', 'mail:EXPLICIT-FIRST')
         submit = Mock(return_value={'accepted': True})
-        reminder_once(self.f.install, self.ident, 'mail:EXPLICIT-FIRST', submit)
+        self.explicit_reminder('mail:EXPLICIT-FIRST', submit)
         result = self.runner(paused=[self.ident]).step(self.now)
         self.assertEqual(result[0]['status'], 'suppressed')
         self.assertEqual(self.runner().step(self.now, request_id='RESUME'), [])
         submit.assert_called_once()
         self.wake.assert_not_called()
 
-    def test_contact_explicit_request_can_follow_known_mint_rejection_once(self):
+    def test_contact_keeps_a_known_busy_reminder_with_its_original_mint_attempt(self):
         self.notification('task_done', 'mail:KNOWN-REJECTED')
         self.wake.return_value = {'accepted': False, 'state': 'native_busy'}
         self.runner().step(self.now)
         submit = Mock(return_value={'accepted': True})
-        result = reminder_once(self.f.install, self.ident, 'mail:KNOWN-REJECTED', submit)
-        self.assertTrue(result['accepted'])
-        reminder_once(self.f.install, self.ident, 'mail:KNOWN-REJECTED', submit)
-        submit.assert_called_once()
+        result = self.explicit_reminder('mail:KNOWN-REJECTED', submit)
+        self.assertFalse(result['accepted'])
+        self.assertTrue(result['replayed'])
+        submit.assert_not_called()
 
     def test_contact_unknown_mint_submission_still_blocks_explicit_duplicate(self):
         self.notification('task_done', 'mail:UNKNOWN-SOURCE')
         self.wake.return_value = {'accepted': None}
         self.runner().step(self.now)
         submit = Mock(return_value={'accepted': True})
-        result = reminder_once(self.f.install, self.ident, 'mail:UNKNOWN-SOURCE', submit)
+        result = self.explicit_reminder('mail:UNKNOWN-SOURCE', submit)
         self.assertFalse(result['accepted'])
         submit.assert_not_called()
 

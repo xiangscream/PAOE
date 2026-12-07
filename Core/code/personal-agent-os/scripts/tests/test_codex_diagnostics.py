@@ -253,10 +253,10 @@ class CodexDiagnosticsTests(unittest.TestCase):
         error = injection.InjectionUncertain("Codex receiver response not confirmed; do not resend", diagnostic=diagnostic)
         with patch.object(paos, "load_native_targets", return_value={"fixture-home": self.target}), \
                 patch.object(paos, "native_inject", side_effect=error) as send:
-            result = paos._inject_from_contact_store(Path("fixture-home-root"), agent_id="fixture-home",
+            result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
                 message_id="fixture-source", sender_id="fixture-sender", subject="fixture")
         self.assertIsNone(result["accepted"])
-        self.assertEqual(result["state"], "delivery_uncertain")
+        self.assertEqual(result["state"], "uncertain")
         self.assertFalse(result["retry"])
         self.assertEqual(result["diagnostic"], diagnostic)
         send.assert_called_once()
@@ -271,10 +271,11 @@ class CodexDiagnosticsTests(unittest.TestCase):
                                          diagnostic=diagnostic)
         with patch.object(paos, "load_native_targets", return_value={"fixture-home": self.target}), \
                 patch.object(paos, "native_inject", side_effect=error) as send:
-            result = paos._inject_from_contact_store(Path("fixture-home-root"), agent_id="fixture-home",
-                message_id="fixture-source", sender_id="fixture-sender", subject="fixture")
+            result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
+                message_id="fixture-rejected-source", sender_id="fixture-sender", subject="fixture")
         self.assertIs(result["accepted"], False)
-        self.assertEqual(result["state"], "native_unavailable")
+        self.assertEqual(result["state"], "not_submitted")
+        self.assertEqual(result["reason"], "offline")
         self.assertFalse(result["retry"])
         self.assertEqual(result["diagnostic"], diagnostic)
         send.assert_called_once()
