@@ -1,0 +1,51 @@
+# TODO 与铸币
+
+各小节的 `paoe-ssot` 内容可作为明确指定的指南引用。命令与默认回执以[操作入口](Reference/ops-entry.md)及[铸币详表](mint-checkpoints.md)为准。
+
+## 一、PAOE 硬提醒机制总则（非 Harness 私有适配）
+
+```paoe-ssot
+PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim、stage deliver、mail result/task accept 附 guidance_hint；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
+普通个人定时检查点（`mint plan`/`arm`）均要求对应 Task 可执行：若整个原 Task 保持 `waiting` 仅做 `arm`，到点会记 `suppressed / no_executable_task`。纯等待（等审批、材料或外部结果）须保留 `Waiting`，有明确交付事件时用 `notify_after` 订阅；到点确实能主动查进度时，把“复核”作为可执行责任/下一步安排，同时保留原审批与业务依赖，不把等待任务改写成已可施工。
+TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markdown 小节引用）与 note（一句业务动作说明），且两者与原事件身份严格隔离：计算 mint_runs 事件键与变化签名时必须剥离 guide_ref/note，保证旧已投递事件账本连续、改文案不触发重复投递。单条异步唤醒总长控在 1,500 UTF-8 字节内，优先保留原因、任务、下一步与来源，余下预算填入 guide_ref 的 paoe-ssot 切片；缺节或超长时自动降级为可追读引用并在回执标明。
+```
+
+## 日常工作节点
+
+### 开工对齐
+
+```paoe-ssot
+从本人 TODO 的当前 Task 打开任务意图稿、Human 原输入与当前业务原件；查项目 INDEX 和《共同背景》核对既有口径。直接收到 Human 任务、纠偏或 1 指令时先复述交付结果与关键取舍再落本人 TODO；同事来信能负责即 mail claim 静默并入 Task。真实新 0 开头任务先完整读 WORK-LEAD.md，未获计划与角色放行前不起草正式交付物。
+```
+
+### 休眠接续
+
+[开工自报、停轮休眠与状态读回命令](Reference/ops-entry.md#铸币检查点接续)
+
+```paoe-ssot
+先用 mint presence 登记本轮 active，实读本人最新 TODO 与该项原件。无阻塞可执行项直接推进 Next action；若属按可执行责任预约的到期复核，实读待核来源确认条件真已满足才解除对应原等待，未满足则保留原审批/业务依赖并更新下次复核安排，不借到点跳过审批或把等待任务写成已可施工。停轮前落盘成果、下一步、等待与在途（未知外部写入先核现场不盲重发），再带 generation 报 sleeping。
+```
+
+### 上游交付
+
+```paoe-ssot
+打开上游交付原件与制品，实读核验是否满足本人 Waiting 的具体条件（提醒到达不自动解除等待）。条件齐备即清空 Waiting、写明新 Next action 并继续；若仅收到部分素材或有偏差，在原 Task 写清缺口并反馈负责人，同时先推进无依赖部分。实读接续后顺手清理已办无依赖通知。
+```
+
+### 阶段交付与输入收尾
+
+```paoe-ssot
+用 stage deliver 提交本段成果、意图与下一步或等待（中间阶段不提前标 done、不关专用 CAT）。写后独立回读，确保从业务主题页一步打开成品；独有 Human 原话完整归位（外部权威传 --preserved-ref，不用摘要替原话）。核实已实读办结无依赖的普通 Mail、Notice 与临时件后沿正式入口清理，顺手做飞轮回看。
+```
+
+### 整项完结与经历回流
+
+```paoe-ssot
+独立或 Mail 任务走 mail result / task accept 收口（0 类 Work 须负责人单稿述职并经 Human accept-goal 通过后才结项关房）。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
+```
+
+### 明确返修时回到原要求
+
+```paoe-ssot
+先停下导致返工的做法，打开 Human 原话、原批注与当时实物，直说听错了哪一步动作、找回并保留哪些已认可取舍（局部修订基于现稿，不擅自推倒重来）。在原授权内先修好最能说明问题的一处，从实际入口亲自查看后再交回；范围扩大先对齐差异。
+```
