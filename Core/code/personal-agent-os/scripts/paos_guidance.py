@@ -8,6 +8,7 @@ from paos_context import guidance_text, guide_is_reference, local_source
 
 
 PROMPT_BUDGET = 1500
+HINT_EXCERPT_BUDGET = 480
 GUIDE_ROOT = Path(__file__).resolve().parents[4] / "Guide"
 RESUME_GUIDE = "mint-checkpoints.md#会话状态与休眠接续"
 DELIVERY_GUIDE = "mint-checkpoints.md#交付和CAT条件"
@@ -21,19 +22,26 @@ _HINTS = {
 }
 
 
-def with_guidance_hint(result, node, *, changed=True):
+def with_guidance_hint(result, node, *, changed=True, guide_ref=None):
     if changed and not result.get("replayed"):
         title, action, locator = _HINTS[node]
-        result["guidance_hint"] = {"title": title, "next_action": action,
-                                   "guide_ref": (GUIDE_ROOT / locator).as_posix()}
+        reference = resolve_guide_ref(guide_ref or locator)
+        hint = {"title": title, "next_action": action, "guidance_expanded": False}
+        if reference:
+            path, section = reference
+            hint["guide_ref"] = f"{path.as_posix()}#{section}"
+            excerpt = whole_sentences(guide_excerpt(reference), HINT_EXCERPT_BUDGET)
+            if excerpt:
+                hint.update(excerpt=excerpt, guidance_expanded=True)
+        result["guidance_hint"] = hint
     return result
 
 
-def resolve_guide_ref(locator, guide_root=GUIDE_ROOT):
+def resolve_guide_ref(locator, guide_root=None):
     raw, separator, section = locator.partition("#")
     if not raw or not separator or not section:
         return None
-    root = Path(guide_root).resolve()
+    root = Path(guide_root or GUIDE_ROOT).resolve()
     roots = (root, root.with_name("Guide-Experiment").resolve())
     # Guide-Experiment is available for explicit pilot references alongside Guide.
     if raw.replace("\\", "/").lower().startswith("guide-experiment/"):
@@ -54,7 +62,7 @@ def guide_excerpt(reference):
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         return ""
-    return guidance_text(text, section, ssot_only=True)
+    return guidance_text(text, section)
 
 
 def byte_count(text):

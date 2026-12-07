@@ -15,8 +15,9 @@ import re
 import stat
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from paos_context import guidance_text
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_workstation import posix_windows_drive_locator
@@ -90,7 +91,17 @@ def managed_section(source: CommonBlock, *, newline: str = "\n") -> str:
 def source_block(template: Path) -> CommonBlock:
     if template.is_symlink() or not template.is_file():
         raise CommonError(f"母本文件不可读或是符号链接：{template}")
-    return parse_block(template.read_bytes().decode("utf-8"), require_stamp=False)
+    text = _normalized(template.read_bytes().decode("utf-8"))
+    if START not in text and END not in text and template.name.casefold() == "agents.md":
+        # Explicit experimental source. Managed destinations still require both markers.
+        body = guidance_text(text, ssot_only=True)
+        if body:
+            return CommonBlock(START + "\n", body + "\n", END + "\n", None)
+    source = parse_block(text, require_stamp=False)
+    filtered = guidance_text(source.body)
+    if not filtered.strip():
+        raise CommonError("母本公共区没有可分发的规则正文")
+    return source if filtered == source.body else replace(source, body=filtered + "\n")
 
 
 @dataclass(frozen=True)

@@ -198,6 +198,7 @@ class StageCliTests(unittest.TestCase):
         self.assertEqual(got["schema"], "paoe-stage-delivery/v1")
         self.assertNotIn("context", got)
         self.assertTrue(got["guidance_hint"]["guide_ref"].endswith("#阶段交付与回信收尾"))
+        self.assertIn("归位成果", got["guidance_hint"]["excerpt"])
         self.assertLess(len(json.dumps(got)), 2048)
         context = self.cli("context", "read", "S010", "--task", "EX", "--reason", "stage")
         self.assertTrue(context["ok"])
@@ -229,6 +230,23 @@ class StageCliTests(unittest.TestCase):
         different[-1] = "Overwrites newer work"
         self.cli(*different, expected=1)
         self.assertEqual(len(self.cli("content", "changes")["changes"]), 2)
+
+    def test_stage_receipt_can_use_a_marked_pilot_section(self):
+        experiments = self.root / "Guide-Experiment"
+        experiments.mkdir()
+        (experiments / "Rules.md").write_text(
+            "## 交付\nPRD 批注\n```paoe-ssot\n从主题回读成果。\n```\n## 其他\n其他业务\n",
+            encoding="utf-8",
+        )
+        parser = argparse.ArgumentParser()
+        add_phase_parsers(parser.add_subparsers(dest="command"))
+        args = parser.parse_args([*self.args, "--guide-ref", "Guide-Experiment/Rules.md#交付"])
+        with patch("paos_guidance.GUIDE_ROOT", self.root / "Guide"):
+            got = execute_phase(args, self.install, lambda *a, **k: {"staff_number": "S010"}, None)
+            replay = execute_phase(args, self.install, lambda *a, **k: {"staff_number": "S010"}, None)
+        self.assertEqual(got["guidance_hint"]["excerpt"], "从主题回读成果。")
+        self.assertTrue(got["guidance_hint"]["guide_ref"].endswith("Guide-Experiment/Rules.md#交付"))
+        self.assertNotIn("guidance_hint", replay)
 
     def test_missing_source_has_no_task_or_content_effect(self):
         before = self.todo.read_bytes()

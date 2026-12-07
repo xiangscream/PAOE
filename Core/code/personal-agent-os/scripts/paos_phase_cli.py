@@ -79,6 +79,7 @@ def add_phase_parsers(sub):
     send.add_argument("--artifact", action="append", required=True)
     send.add_argument("--intent", action="append", required=True)
     send.add_argument("--result", required=True)
+    send.add_argument("--guide-ref", help="Trusted guide section for this stage receipt")
     send.add_argument("--current", action="store_true", help="Make this Task the Home's current focus")
     send.add_argument(
         "--cat-url",
@@ -260,7 +261,7 @@ def execute_phase(args, installation, identity, cat_client):
         waiting=args.waiting,
         current=args.current,
         source_roots=_project_roots(installation, data),
-    ), "stage")
+    ), "stage", guide_ref=getattr(args, "guide_ref", None))
 
 
 def _project_roots(installation, data):

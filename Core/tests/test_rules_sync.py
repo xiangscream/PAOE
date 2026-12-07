@@ -15,7 +15,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from paos_agents_common import END, START, managed_section, source_block
+from paos_agents_common import CommonError, END, START, inspect_document, managed_section, source_block
 from paos_content import list_changes
 from paos_content_watch_cli import add_watch_parser, execute_watch
 from paos_content_watch_win32 import api
@@ -115,6 +115,27 @@ class RulesSyncTests(unittest.TestCase):
         self.assertTrue(content.startswith(f"# Local {root.name}\r\n{START}\r\n".encode()))
         self.assertTrue(content.endswith(f"{END}\r\n项目人工补充  \r\n".encode()))
         self.assertIn(expected.encode("utf-8"), content)
+
+    def test_marked_pilot_preview_filters_body_and_preserves_project_bytes(self):
+        experiment = self.templates.parent / "Guide-Experiment"
+        experiment.mkdir()
+        marker = "## 收尾\nPRD 批注\n```paoe-ssot\n回读业务原件。\n```\n痛点记录\n"
+        target = self.projects["3002"] / "AGENTS.md"
+        before = target.read_bytes()
+        pilot = experiment / "AGENTS.md"
+        for original in (marker, f"{START}\n{marker}{END}\n"):
+            pilot.write_text(original, encoding="utf-8")
+            block = source_block(pilot)
+            preview = inspect_document("3002", target, block)
+            self.assertEqual(preview.status, "stale")
+            self.assertEqual(block.body, "## 收尾\n\n回读业务原件。\n")
+            self.assertTrue(preview.after.endswith(f"{END}\r\n项目人工补充  \r\n".encode("utf-8")))
+            self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(source_block(self.templates / "AGENTS.md").body, "始版\n")
+        other = experiment / "README.md"
+        other.write_text("仅导航", encoding="utf-8")
+        with self.assertRaises(CommonError):
+            source_block(other)
 
     @unittest.skipUnless(os.name == "nt", "Windows native notifications")
     def test_normal_save_atomic_replace_new_registry_and_restart(self):
