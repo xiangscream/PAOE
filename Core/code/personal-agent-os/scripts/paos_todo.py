@@ -50,8 +50,9 @@ _TASK_HEADER = re.compile(r"^- \[([ /?x-])\] \*\*([A-Za-z0-9][A-Za-z0-9._-]*)\*\
 _CURRENT_LINE = re.compile(r"^- \*\*([^*]+):\*\*(?: (.*))?$")
 _TASK_LINE = re.compile(r"^  - \*\*([^*]+):\*\*(?: (.*))?$")
 _NOTIFY_TO = re.compile(r"^    - \*\*To:\*\* (.+)$")
-_NOTIFY_WHEN = re.compile(r"^      - \*\*When:\*\* (.+)$")
-_NOTIFY_SOURCE = re.compile(r"^      - \*\*Source:\*\* (.*)$")
+_NOTIFY_FIELDS = {"When": "when", "Source": "source_ref", "Guide ref": "guide_ref", "Note": "note"}
+_NOTIFY_FIELD = re.compile(r"^      - \*\*([^*]+):\*\* (.*)$")
+GUIDANCE_FIELDS = ("guide_ref", "note")
 _TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
@@ -85,6 +86,11 @@ def _refs(value: Any, name: str) -> list[str]:
     return [_scalar(item, name, required=True, max_chars=1000) for item in value]
 
 
+def _guidance_fields(item, name):
+    return {key: _scalar(item[key], f"{name}.{key}", required=True)
+            for key in GUIDANCE_FIELDS if key in item}
+
+
 def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(task, dict):
         _bad("任务必须是对象。")
@@ -103,12 +109,13 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
         _bad("notify_after 必须是对象列表。")
     normalized_notify = []
     for item in notify:
-        if not isinstance(item, dict) or set(item) - {"to", "when", "source_ref"}:
-            _bad("notify_after 仅允许 to/when/source_ref 对象。")
+        if not isinstance(item, dict) or set(item) - {"to", "when", "source_ref", *GUIDANCE_FIELDS}:
+            _bad("notify_after 仅允许 to/when/source_ref/guide_ref/note 对象。")
         normalized_notify.append({
             "to": _scalar(item.get("to"), "notify_after.to", required=True),
             "when": _scalar(item.get("when"), "notify_after.when", required=True),
             "source_ref": _scalar(item.get("source_ref", ""), "notify_after.source_ref"),
+            **_guidance_fields(item, "notify_after"),
         })
     checkpoints = task.get('checkpoints') or []
     if not isinstance(checkpoints, list):
@@ -116,7 +123,8 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     points = []
     from datetime import datetime
     for point in checkpoints:
-        if not isinstance(point, dict) or set(point) != {'id', 'on', 'at', 'source_ref', 'armed', 'cancelled'}:
+        required = {'id', 'on', 'at', 'source_ref', 'armed', 'cancelled'}
+        if not isinstance(point, dict) or set(point) - set(GUIDANCE_FIELDS) != required:
             _bad('检查点须含id/on/at/source_ref/armed/cancelled。')
         ident_point = _scalar(point['id'], 'checkpoint.id', required=True)
         entry = _scalar(point['on'], 'checkpoint.on', required=True)
@@ -130,7 +138,8 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
             _bad('检查点at需要带时区的ISO日期时间。')
         if type(point['armed']) is not bool or type(point['cancelled']) is not bool:
             _bad('检查点armed/cancelled需要布尔值。')
-        points.append({**point, 'source_ref': _scalar(point['source_ref'], 'checkpoint.source_ref', required=True)})
+        points.append({**point, 'source_ref': _scalar(point['source_ref'], 'checkpoint.source_ref', required=True),
+                       **_guidance_fields(point, 'checkpoint')})
     if len({p['id'] for p in points}) != len(points):
         _bad('同Task的检查点ID不能重复。')
     return {
@@ -208,8 +217,9 @@ def render_todo(*, home_kind: str, home_id: str, project_id: str = "",
                     lines.append("  - **Notify after:**")
                     for notice in value:
                         lines += [f"    - **To:** {notice['to']}", f"      - **When:** {notice['when']}"]
-                        if notice["source_ref"]:
-                            lines.append(f"      - **Source:** {notice['source_ref']}")
+                        for field, key in _NOTIFY_FIELDS.items():
+                            if key != "when" and notice.get(key):
+                                lines.append(f"      - **{field}:** {notice[key]}")
             elif key == 'checkpoints':
                 if value:
                     lines.append('  - **Checkpoints:**')
@@ -325,15 +335,10 @@ def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
             task["notify_after"].append(current_notice)
             continue
         if current_list == "notify_after" and current_notice is not None:
-            if (m := _NOTIFY_WHEN.fullmatch(line)):
-                if "when" in current_notice:
-                    _bad("重复通知条件。", line=first_line+offset)
-                current_notice["when"] = m.group(1).strip()
-                continue
-            if (m := _NOTIFY_SOURCE.fullmatch(line)):
-                if "source_ref" in current_notice:
-                    _bad("重复通知来源。", line=first_line+offset)
-                current_notice["source_ref"] = m.group(1).strip()
+            if (m := _NOTIFY_FIELD.fullmatch(line)) and (key := _NOTIFY_FIELDS.get(m.group(1))):
+                if key in current_notice:
+                    _bad(f"重复通知字段：{m.group(1)}。", line=first_line+offset)
+                current_notice[key] = m.group(2).strip()
                 continue
         if current_list == 'checkpoints' and line.startswith('    - '):
             try:

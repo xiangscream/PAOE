@@ -197,6 +197,7 @@ class StageCliTests(unittest.TestCase):
         self.assertTrue(got["ok"])
         self.assertEqual(got["schema"], "paoe-stage-delivery/v1")
         self.assertNotIn("context", got)
+        self.assertTrue(got["guidance_hint"]["guide_ref"].endswith("#阶段交付与回信收尾"))
         self.assertLess(len(json.dumps(got)), 2048)
         context = self.cli("context", "read", "S010", "--task", "EX", "--reason", "stage")
         self.assertTrue(context["ok"])
@@ -220,7 +221,9 @@ class StageCliTests(unittest.TestCase):
         )
         (self.project / "out.md").write_text("Later version", encoding="utf8")
         before = self.todo.read_bytes()
-        self.assertTrue(self.cli(*self.args)["replayed"])
+        replay = self.cli(*self.args)
+        self.assertTrue(replay["replayed"])
+        self.assertNotIn("guidance_hint", replay)
         self.assertEqual(self.todo.read_bytes(), before)
         different = self.args.copy()
         different[-1] = "Overwrites newer work"

@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"))
-from paos_context import read_context
+from paos_context import guidance_text, read_context
+from paos_guidance import resolve_guide_ref
 from paos_todo import render_todo
 
 
@@ -90,6 +91,41 @@ class ContextReadTests(unittest.TestCase):
         sections = [doc for doc in got["documents"] if doc["kind"] == "work_guidance"]
         self.assertEqual([(doc["section"], doc["body"]) for doc in sections],
                          [("One", "## One\n\nFirst section"), ("Two", "## Two\n\nSecond section")])
+
+    def test_rule_blocks_respect_sections_and_ordinary_fences(self):
+        legacy = "## Old\n\nPlain text.\n~~~text\n```paoe-ssot\nFake rule\n```\n~~~\n"
+        self.assertEqual(guidance_text(legacy), legacy)
+        marked = (legacy + "\n## One\nPRD note\n```paoe-ssot\nOne [link](guide.md).\n```\n"
+                  "### Child\n```paoe-ssot\nChild rule.\n```\n"
+                  "## Two\n```paoe-ssot\nSecond rule.\n```\n")
+        self.assertEqual(guidance_text(marked, "One"), "## One\n\nOne [link](guide.md).\n\n### Child\n\nChild rule.")
+        self.assertEqual(guidance_text(marked, "Old"), "")
+        self.assertIn("Second rule.", guidance_text(marked))
+        self.assertNotIn("Fake rule", guidance_text(marked))
+        self.assertNotIn("PRD note", guidance_text(marked))
+
+    def test_reference_only_guide_pages_are_never_injected(self):
+        guide = self.root / "Guide"
+        experiment = self.root / "Guide-Experiment"
+        experiment.mkdir()
+        (experiment / "Examples").mkdir()
+        sources = []
+        for name in ("SYSTEM-OVERVIEW.md", "README.md", "MIGRATION-MAP.md", "Examples/Sample.md"):
+            path = experiment / name
+            path.write_text("Descriptive only", encoding="utf-8")
+            sources.append(str(path))
+        got = read_context(self.ref, staff_number="S001", sources=sources, guide_root=guide)
+        self.assertTrue(got["ok"])
+        self.assertTrue(set(sources).issubset(got["references"]))
+        self.assertFalse(any(d["body"] == "Descriptive only" for d in got["documents"]))
+
+    def test_mint_guide_sections_stay_inside_the_system_guide_roots(self):
+        guide = self.root / "Guide"
+        for locator in ("../private.md#Secret", "https://example.com/original.md#Title",
+                        "Examples/Sample.md#Example", "README.md#Introduction", "no-heading.md"):
+            self.assertIsNone(resolve_guide_ref(locator, guide))
+        self.assertEqual(resolve_guide_ref("Guide-Experiment/TEST.md#%E6%94%B6%E5%B0%BE", guide),
+                         (self.root.resolve() / "Guide-Experiment/TEST.md", "收尾"))
 
     def test_stable_restore_keeps_original_inputs_without_old_current_or_task_text(self):
         got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact", stable=True)

@@ -2720,11 +2720,12 @@ def _canonical_identity_and_aliases(
 
 def _cleanup_mail_result(result, args, installation):
     from paos_input_cleanup import cleanup_completed_task
+    from paos_guidance import with_guidance_hint
     result["cleanup"] = (cleanup_completed_task(result["home"], result["task_id"],
                          getattr(args, "preserved_ref", None), installation=installation)
                          if result.get("task_state") == "done"
                          else {"complete": False, "state": "task_unfinished", "task_id": result["task_id"]})
-    return result
+    return with_guidance_hint(result, "result")
 
 
 def execute_mail(

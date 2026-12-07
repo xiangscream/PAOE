@@ -189,7 +189,7 @@ def execute_phase(args, installation, identity, cat_client):
         stable = getattr(args, "stable", False)
         if stable and reason not in {"startup", "resume", "compact"}:
             raise ValueError("--stable 仅用于 startup、resume 或 compact 恢复读取")
-        guide_root = Path(__file__).resolve().parents[4] / "Guide" if reason == "turn" else None
+        guide_root = Path(__file__).resolve().parents[4] / "Guide"
         workflow_root = ""
         if reason == "turn":
             library = load_library_roots(resolve_library_roots_path(installation=descriptor), validate_roots=False)
@@ -247,7 +247,8 @@ def execute_phase(args, installation, identity, cat_client):
     checked = phase()
     if not checked["ok"]:
         return _stage_failure(checked, args)
-    return deliver(
+    from paos_guidance import with_guidance_hint
+    return with_guidance_hint(deliver(
         data,
         home,
         task_id=args.task,
@@ -259,7 +260,7 @@ def execute_phase(args, installation, identity, cat_client):
         waiting=args.waiting,
         current=args.current,
         source_roots=_project_roots(installation, data),
-    )
+    ), "stage")
 
 
 def _project_roots(installation, data):
