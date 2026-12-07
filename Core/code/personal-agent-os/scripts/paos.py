@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import socket
 import json
 import locale
 import os
@@ -88,8 +87,10 @@ from paos_cat_activation import (  # noqa: E402
 )
 from runtime_injection import (  # noqa: E402
     InjectionError,
-    InjectionUncertain,
     inject as native_inject,
+)
+from paos_wake_delivery import (  # noqa: E402
+    deliver, delivery_data, read_reminder, target_for_home as _native_target_for_home,
 )
 from paos_wakeup import WakeProblem, bind_wakeup  # noqa: E402
 from paos_contact import (  # noqa: E402
@@ -749,14 +750,7 @@ def execute_status(args, registry, installation_path):
     return result
 
 
-def _remind_via_native(**kwargs):
-    from paos_mint import reminder_once
-    installation = kwargs.get('installation_path') or resolve_installation_path(None)
-    return reminder_once(installation, kwargs['agent_id'], 'mail:' + kwargs['message_id'],
-                         lambda: _remind_via_native_untracked(**kwargs))
-
-
-def _remind_via_native_untracked(
+def _remind_via_native(
     *,
     root: Path,
     project: dict[str, Any],
@@ -831,31 +825,6 @@ def _remind_via_native_untracked(
     )
 
 
-def _native_target_for_home(
-    targets: dict[str, Any], agent_id: str,
-    installation_file: str | None = None,
-) -> dict[str, Any] | None:
-    """Exact current key first, then the one historical Home alias key."""
-    exact = targets.get(agent_id)
-    if isinstance(exact, dict):
-        return exact
-    try:
-        current = str(resolve_home_by_registry(
-            agent_id, installation_file=installation_file)["home_id"])
-    except (AttentionServiceProblem, HomeProblem, CliError):
-        return None
-    for key, target in targets.items():
-        if not isinstance(target, dict) or key == agent_id:
-            continue
-        try:
-            if str(resolve_home_by_registry(
-                    key, installation_file=installation_file)["home_id"]) == current:
-                return target
-        except (AttentionServiceProblem, HomeProblem, CliError):
-            continue
-    return None
-
-
 def _inject_from_contact_store(
     contact_home_root: Path,
     *,
@@ -865,89 +834,12 @@ def _inject_from_contact_store(
     subject: str,
     installation_path: Path | None = None,
 ) -> dict[str, Any]:
-    """One-shot native reminder through the selected installation's Contact store.
-
-    Shared by Project Agents and the installation-registered Rooter Home so the
-    same official target drives record, status and reminder. Missing target,
-    STOP, uncertain/network/rejected outcomes stay honest; nothing is resent.
-    """
-    target_map = load_native_targets(contact_home_root, installation_path=installation_path) or {}
-    target = _native_target_for_home(target_map, agent_id, str(installation_path) if installation_path else None)
-    if not isinstance(target, dict):
-        return {
-            "agent_id": agent_id,
-            "state": "manual_required",
-            "reason": f"本安装尚未登记 {agent_id} 的原生联系入口，请从本人工位配置 wake bind",
-        }
-    stop_file = str((target or {}).get("stop_file") or "")
-    if stop_file and Path(posix_windows_drive_locator(stop_file)).exists():
-        return {
-            "agent_id": agent_id,
-            "state": "native_stopped",
-            "error_code": "native_stopped",
-            "accepted": False,
-            "retry": False,
-            "repair_owner": agent_id,
-            "next_action": "尊重原STOP；只有原授权主体可解除，不自动重投。",
-            "reason": "STOP file present; owner explicitly paused",
-        }
+    targets = load_native_targets(contact_home_root, installation_path=installation_path) or {}
+    target = _native_target_for_home(targets, agent_id, installation_path)
+    source = "mail:" + message_id
     message = f"{sender_id} 发来新消息：{subject}\n请读原信，接着处理。\n（原信：{message_id}）"
-    try:
-        receipt = native_inject(target=target, message=message)
-    except InjectionUncertain as problem:
-        return {
-            "agent_id": agent_id,
-            "state": "delivery_uncertain",
-            "accepted": None,
-            "retry": False,
-            "reason": str(problem),
-            "error_type": type(problem).__name__,
-            **problem.details(),
-            "repair_owner": agent_id,
-        }
-    except (OSError, URLError, socket.timeout) as problem:
-        # 保留已落 mail；网络未确认与系统真实错误不冒称 native_rejected。
-        return {
-            "agent_id": agent_id,
-            "state": "network_unconfirmed",
-            "accepted": None,
-            "retry": False,
-            "reason": str(problem),
-            "error_type": type(problem).__name__,
-        }
-    except (InjectionError, ValueError) as problem:
-        return {
-            "agent_id": agent_id,
-            "state": "native_rejected",
-            "accepted": False,
-            "reason": str(problem),
-            "error_type": type(problem).__name__,
-            **(problem.details() if isinstance(problem, InjectionError) else {}),
-            "repair_owner": (agent_id if problem.repair_owner == "target_owner" else problem.repair_owner) if isinstance(problem, InjectionError) else "sender",
-        }
-    if not isinstance(receipt, dict) or receipt.get("accepted") is not True:
-        # A call returned without its success contract; delivery is not known.
-        return {
-            "agent_id": agent_id,
-            "state": "delivery_uncertain",
-            "accepted": None,
-            "retry": False,
-            "reason": "native_inject returned no confirmed acceptance; do not resend",
-            "error_type": "receipt_shape_unexpected",
-        }
-    normalized = {
-        "agent_id": agent_id,
-        "state": "native_accepted",
-        "accepted": True,
-        "runtime": receipt.get("runtime"),
-        "session_id": receipt.get("session_id"),
-        "http_status": receipt.get("http_status"),
-        "native_state": receipt.get("native_state"),
-    }
-    for key in ("request_id", "reason", "error_type", "native_status_before_submit"):
-        if receipt.get(key):
-            normalized[key] = receipt.get(key)
-    return normalized
+    return deliver(delivery_data(contact_home_root, installation_path), agent_id, source, target,
+                   message, source_refs=(source,), sender=native_inject)
 
 
 def _mail_item_pending(item: dict[str, Any]) -> bool:
@@ -1893,8 +1785,9 @@ def execute_agent(
                     )
                     for agent_id in sorted(normal_delivered)
                 )
-            confirmed_wake = any(r.get("accepted") is True for r in reminders)
-            unknown_wake = any(r.get("state") in {"delivery_uncertain", "network_unconfirmed"} for r in reminders)
+            new_reminders = [r for r in reminders if not r.get("replayed")]
+            confirmed_wake = any(r.get("accepted") is True for r in new_reminders)
+            unknown_wake = any(r.get("accepted") is None for r in new_reminders)
             send_result = {
                 **send_result,
                 "reminders": reminders,
@@ -1940,10 +1833,8 @@ def execute_agent(
                 "reminders": reminders,
                 "runtime_wake_performed": send_result["runtime_wake_performed"],
                 "next_action": (
-                    "native accepted → 等本人真实消费 Orientation/Current；"
-                    "delivery_uncertain / network_unconfirmed → Mail 已落盘，原生未确认，不得重发或换路；"
-                    "manual_required / native_rejected → 显式一次提醒未真实到达，"
-                    "按 Contact 正常入口手动以同一 message_id 真实对接。"
+                    "submitted：等本人签收；uncertain：按 request_id 核对；"
+                    "not_submitted：读原因，原 Mail 保留；binding_lost：核实原绑定后再决定新交接。"
                 ),
             }
             argjson = bool(getattr(args, "json_output", False))
@@ -1998,6 +1889,7 @@ def execute_agent(
                     sender_agent_id=str(args.from_agent or ""),
                     message_id=str(args.message_id or ""),
                     reply_to=str(args.reply_to or ""),
+                    installation_path=installation_path,
                 ),
             }
 
@@ -2081,6 +1973,7 @@ def execute_agent(
                         room_id=room_id,
                         exchange_id=exchange_id,
                         expected_agent_id=expected,
+                        installation_path=installation_path,
                     ),
                 }
     except (
@@ -2476,6 +2369,29 @@ def load_driver_config(path: str | None) -> dict[str, Any]:
     return data
 
 
+def _verify_wake_source(registry, installation, home_id, kind, source_ref):
+    """A typed manual reminder can only point to an existing input for this Home."""
+    if not source_ref:
+        raise CliError("唤醒来源必须包含原件定位。", error_code="wake_source_missing")
+    try:
+        home = resolve_home_by_registry(home_id, installation_file=str(installation))
+        original = attention_read_source_status(home_ref=home, source_kind=kind, source_ref=source_ref,
+                                                installation_file=str(installation))
+        notice = original.get("notice", {})
+        if not notice or notice.get("archived") or notice.get("state") == "handled":
+            raise CliError("原输入已退出待处理范围。", error_code="wake_source_not_pending")
+        if kind == "mail" and home["home_kind"] == "project_agent":
+            _, aliases = _canonical_identity_and_aliases(home_id, installation)
+            attention_read_project_mail_input(root=Path(home["project_root"]), project=registry.read(home["project_id"]),
+                                              agent_id=home_id, message_id=source_ref, recipient_aliases=aliases)
+        if kind == "mail" and home["home_kind"] == "rooter":
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", source_ref) or not (
+                    Path(home["home_path"]) / "mailbox" / (source_ref + ".md")).is_file():
+                raise CliError("Rooter 工位的原信不可读。", error_code="wake_source_missing")
+    except (AttentionServiceProblem, HomeProblem) as error:
+        raise CliError(str(error), error_code=error.code, details=error.details) from error
+
+
 def execute_wake(
     args: argparse.Namespace,
     registry: ProjectRegistry,
@@ -2572,7 +2488,8 @@ def execute_wake(
             }
         if args.wake_command == "status":
             return {
-                **runtime_contact(root, args.agent_id, installation_path=installation_path),
+                **runtime_contact(root, args.agent_id, installation_path=installation_path,
+                                  request_id=getattr(args, "request_id", "") or ""),
                 "ok": True,
                 "schema": "paos-wake-status/v1",
                 "agent_id": args.agent_id,
@@ -2623,52 +2540,23 @@ def execute_wake(
             target = _native_target_for_home(
                 load_native_targets(root, installation_path=installation_path) or {}, args.agent_id,
                 str(installation_path))
-            if not isinstance(target, dict):
-                return {
-                    "ok": True,
-                    "schema": "paos-wake-action/v1",
-                    "action": "trigger",
-                    "state": "not_configured",
-                    "agent_id": args.agent_id,
-                    "note": "未配置原生 target；原提醒不入注入通道。请用 paos wake bind 存储 Contact 还 native-targets.json 配置。",
-                }
-            try:
-                receipt = native_inject(target=target, message=message, model=native_model)
-            except InjectionUncertain as exc:
-                return {
-                    "ok": True,
-                    "schema": "paos-wake-action/v1",
-                    "action": "trigger",
-                    "state": "delivery_uncertain",
-                    "agent_id": args.agent_id,
-                    "accepted": None,
-                    "retry": False,
-                    "error": str(exc),
-                    "error_type": type(exc).__name__,
-                    **exc.details(),
-                    "repair_owner": args.agent_id,
-                }
-            except (InjectionError, ValueError) as exc:
-                return {
-                    "ok": True,
-                    "schema": "paos-wake-action/v1",
-                    "action": "trigger",
-                    "state": "native_rejected",
-                    "agent_id": args.agent_id,
-                    "accepted": False,
-                    "error": str(exc),
-                    "error_type": type(exc).__name__,
-                    **(exc.details() if isinstance(exc, InjectionError) else {}),
-                    "repair_owner": (args.agent_id if exc.repair_owner == "target_owner" else exc.repair_owner) if isinstance(exc, InjectionError) else "sender",
-                }
-            return {
-                "ok": True,
-                "schema": "paos-wake-action/v1",
-                "action": "trigger",
-                "state": "accepted",
-                "agent_id": args.agent_id,
-                **receipt,
-            }
+            from uuid import uuid4
+
+            source = str(getattr(args, "source_id", "") or "")
+            kind = getattr(args, "source_kind", "manual")
+            data = delivery_data(root, installation_path)
+            source_kind, _, source_ref = source.partition(":")
+            durable = source_kind in {"mail", "cat"} and source.startswith(source_kind + ":")
+            key = source if durable else f"{kind}:{source or uuid4().hex}"
+            prior = read_reminder(data, args.agent_id, key) if durable else None
+            if prior is not None:
+                receipt = {**prior, "replayed": True}
+            else:
+                if durable:
+                    _verify_wake_source(registry, installation_path, args.agent_id, source_kind, source_ref)
+                receipt = deliver(data, args.agent_id, key, target, message, model=native_model,
+                                  source_refs=(source,) if source else (), sender=native_inject)
+            return {"ok": True, "schema": "paos-wake-action/v1", "action": "trigger", **receipt}
     except CliError:
         raise
     except (InjectionError, WakeProblem, ValueError, OSError) as problem:
@@ -3809,7 +3697,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument(
         "--remind",
         action="store_true",
-        help="显式一次原生提醒：Mail 持久投递后，按 Contact 与 runtime_injection 对每个正常投递 Home 一次性注入；不能注入如实 manual_required / native_rejected；不做后台轮询与重试器。",
+        help="显式一次原生提醒：Mail 持久投递后，按 Contact 与 runtime_injection 对每个正常投递 Home 一次性注入；回报传输结果；不做后台轮询或自动补投。",
     )
     x.add_argument("--root")
 
@@ -3894,17 +3782,18 @@ def build_parser() -> argparse.ArgumentParser:
     x = wakes.add_parser("status")
     x.add_argument("project_id")
     x.add_argument("agent_id")
+    x.add_argument("--request-id", help="Read and, where supported, verify the original request")
     x.add_argument("--root")
 
     x = wakes.add_parser(
         "trigger",
-        help="Send one reminder through the standalone native injection tool (no attempt machine)",
+        help="Submit one native reminder and record its transport outcome",
     )
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("--prompt", help="Literal, @FILE or '-' inject message")
     x.add_argument("--source-kind", default="manual", choices=["manual", "system"])
-    x.add_argument("--source-id")
+    x.add_argument("--source-id", help="Use mail:<id> or cat:<room>:<exchange> to reuse a durable reminder identity")
     x.add_argument(
         "--model",
         help='Human-specified model only; omit to inherit the target model. OpenCode: JSON '

@@ -55,6 +55,33 @@ class OpenCodeV2Tests(unittest.TestCase):
             self.assertNotIn('private-fixture', json.dumps(result))
             self.assertNotIn('completed', result)
 
+    def test_supplied_id_is_the_native_message_id_and_checks_the_receipt(self):
+        supplied_id = 'c' * 32
+        self.item['data']['id'] = 'msg_' + supplied_id
+        with self.request() as request:
+            result = injection.inject(self.target, 'fixture', request_id=supplied_id)
+        self.assertEqual(request.call_args.args[4]['id'], 'msg_' + supplied_id)
+        self.assertEqual(request.call_args.kwargs['request_id'], supplied_id)
+        self.assertEqual(result['request_id'], supplied_id)
+        with self.request(last=TimeoutError('fixture')) as request:
+            with self.assertRaises(injection.InjectionUncertain) as raised:
+                injection.inject(self.target, 'fixture', request_id=supplied_id)
+        self.assertEqual(raised.exception.diagnostic['request_id'], supplied_id)
+        self.assertEqual([c.args[2] for c in request.call_args_list], ['GET', 'GET', 'POST'])
+
+    def test_only_exact_session_lookup_404_is_binding_lost(self):
+        for exact_lookup in (True, False):
+            responses = [HTTPError('fixture', 404, 'fixture', {}, None)]
+            if not exact_lookup:
+                responses.insert(0, (self.session, 200))
+            with self.subTest(exact_lookup=exact_lookup), \
+                    patch.object(injection, '_request', side_effect=responses) as request:
+                with self.assertRaises(injection.InjectionError) as raised:
+                    injection.inject(self.target, 'fixture', request_id='b' * 32)
+            self.assertEqual(raised.exception.state, 'binding_lost' if exact_lookup else 'native_rejected')
+            self.assertEqual(raised.exception.diagnostic['request_id'], 'b' * 32)
+            self.assertTrue(all(c.args[2] == 'GET' for c in request.call_args_list))
+
     def test_wrong_session_or_missing_location_never_posts(self):
         for session in ({'id': 'another', 'location': {'directory': 'C:/work'}},
                         {'id': 'ses_original'}, {'id': 'ses_original', 'location': {'directory': ''}}):

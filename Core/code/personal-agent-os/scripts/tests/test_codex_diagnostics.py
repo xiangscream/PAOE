@@ -51,18 +51,27 @@ class CodexDiagnosticsTests(unittest.TestCase):
         for private in ("private-fixture-prompt", "private-fixture-token", "private-pipe-path", "private-exception-text"):
             self.assertNotIn(private, text)
 
-    def test_real_http_correlates_stages_without_forwarding_id_to_native(self):
+    def test_real_http_correlates_stages_and_forwards_id_to_native_metadata(self):
         self.server()
         with patch.object(injection.uuid, "uuid4", return_value=Mock(hex=self.request_id)):
             result = self.send()
         self.assertTrue(result["accepted"])
         self.assertEqual(result["request_id"], self.request_id)
-        self.client.wake.assert_called_once_with("fixture-self", "private-fixture-prompt")
+        self.client.wake.assert_called_once_with("fixture-self", "private-fixture-prompt", request_id=result["request_id"])
         rows = self.rows()
         self.assertEqual([r["event"] for r in rows], ["request_received", "status_read_started", "status_read_returned",
                          "native_submit_started", "native_result_returned", "http_reply_returned"])
         self.assertTrue(all(r["request_id"] == self.request_id and r["elapsed_ms"] >= 0 for r in rows))
         self.assert_private_absent(rows)
+
+    def test_supplied_request_id_must_match_receiver_receipt(self):
+        reply = {"accepted": True, "session_id": "fixture-self", "request_id": "d" * 32}
+        with patch.object(injection, "_request", return_value=(reply, 200)) as request:
+            with self.assertRaises(injection.InjectionUncertain) as raised:
+                injection._codex_extension_send(self.target, "fixture", None, request_id=self.request_id)
+        request.assert_called_once()
+        self.assertEqual(request.call_args.kwargs["request_id"], self.request_id)
+        self.assertEqual(raised.exception.diagnostic["request_id"], self.request_id)
 
     def test_runtime_file_send_uses_target_status_without_caller_process_query(self):
         self.server()
@@ -81,7 +90,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
                    side_effect=AssertionError("caller process query must not run")):
             result = injection._codex_extension_send(target, "private-fixture-prompt", None)
         self.assertTrue(result["accepted"])
-        self.client.wake.assert_called_once_with("fixture-self", "private-fixture-prompt")
+        self.client.wake.assert_called_once_with("fixture-self", "private-fixture-prompt", request_id=result["request_id"])
 
     def test_runtime_file_send_rejects_target_status_identity_mismatch_before_send(self):
         self.server()
@@ -244,10 +253,10 @@ class CodexDiagnosticsTests(unittest.TestCase):
         error = injection.InjectionUncertain("Codex receiver response not confirmed; do not resend", diagnostic=diagnostic)
         with patch.object(paos, "load_native_targets", return_value={"fixture-home": self.target}), \
                 patch.object(paos, "native_inject", side_effect=error) as send:
-            result = paos._inject_from_contact_store(Path("fixture-home-root"), agent_id="fixture-home",
+            result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
                 message_id="fixture-source", sender_id="fixture-sender", subject="fixture")
         self.assertIsNone(result["accepted"])
-        self.assertEqual(result["state"], "delivery_uncertain")
+        self.assertEqual(result["state"], "uncertain")
         self.assertFalse(result["retry"])
         self.assertEqual(result["diagnostic"], diagnostic)
         send.assert_called_once()
@@ -262,10 +271,11 @@ class CodexDiagnosticsTests(unittest.TestCase):
                                          diagnostic=diagnostic)
         with patch.object(paos, "load_native_targets", return_value={"fixture-home": self.target}), \
                 patch.object(paos, "native_inject", side_effect=error) as send:
-            result = paos._inject_from_contact_store(Path("fixture-home-root"), agent_id="fixture-home",
-                message_id="fixture-source", sender_id="fixture-sender", subject="fixture")
+            result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
+                message_id="fixture-rejected-source", sender_id="fixture-sender", subject="fixture")
         self.assertIs(result["accepted"], False)
-        self.assertEqual(result["state"], "native_unavailable")
+        self.assertEqual(result["state"], "not_submitted")
+        self.assertEqual(result["reason"], "offline")
         self.assertFalse(result["retry"])
         self.assertEqual(result["diagnostic"], diagnostic)
         send.assert_called_once()

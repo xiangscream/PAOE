@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -71,7 +72,10 @@ class WindowsNativeOpenCodeV2Tests(unittest.TestCase):
                 env[variable] = str(root / name)
             auth = 'Basic ' + base64.b64encode(('opencode:' + password).encode()).decode()
             opener = build_opener(ProxyHandler({}))
-            origin = 'http://127.0.0.1:4135'
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                port = listener.getsockname()[1]
+            origin = f'http://127.0.0.1:{port}'
 
             def call(method, path, payload=None):
                 data = None if payload is None else json.dumps(payload).encode()
@@ -82,7 +86,7 @@ class WindowsNativeOpenCodeV2Tests(unittest.TestCase):
 
             with (root / 'stdout.log').open('wb') as stdout, (root / 'stderr.log').open('wb') as stderr:
                 process = subprocess.Popen([os.environ['PAOS_TEST_OPENCODE_V2_EXE'], 'serve',
-                                            '--hostname', '127.0.0.1', '--port', '4135'],
+                                            '--hostname', '127.0.0.1', '--port', str(port)],
                                            cwd=root, env=env, stdout=stdout, stderr=stderr,
                                            creationflags=subprocess.CREATE_NO_WINDOW)
                 try:
@@ -100,9 +104,27 @@ class WindowsNativeOpenCodeV2Tests(unittest.TestCase):
                                    'model': {'providerID': 'paos-fixture', 'id': 'fixture'}, 'title': 'PAOS disposable wake fixture'})['data']
                     target = {'runtime': 'opencode', 'api_version': 2, 'base_url': origin,
                               'session_id': session['id'], 'auth_file': str(auth_file)}
-                    receipt = injection.inject(target, 'Consume this local transport test: ' + marker)
+                    missing = {**target, 'session_id': 'ses_' + 'a' * 24}
+                    with self.assertRaises(injection.InjectionError) as absent:
+                        injection.inject(missing, 'fixture')
+                    self.assertIsInstance(absent.exception.__cause__, HTTPError)
+                    self.assertEqual(absent.exception.state, 'binding_lost')
+                    self.assertEqual(absent.exception.diagnostic['http_status'], 404)
+
+                    request_id = secrets.token_hex(16)
+                    receipt = injection.inject(target, 'Consume this local transport test: ' + marker,
+                                               request_id=request_id)
                     self.assertTrue(receipt['accepted'])
                     self.assertEqual(receipt['session_id'], session['id'])
+                    self.assertEqual(receipt['request_id'], request_id)
+                    self.assertEqual(receipt['message_id'], 'msg_' + request_id)
+                    stored = call('GET', f"/api/session/{session['id']}/message")['data']
+                    self.assertTrue(any(item.get('type') == 'user' and item.get('id') == receipt['message_id']
+                                        for item in stored))
+                    persisted, = [item for item in stored if item.get('id') == receipt['message_id']]
+                    self.assertIs(injection.confirm_submission(target, request_id), True, sorted(persisted))
+                    self.assertIsNone(injection.confirm_submission(target, '0' * 32))
+                    self.assertIsNone(injection.confirm_submission(missing, request_id))
                     transcript = None
                     for attempt in range(120):
                         transcript = call('GET', f"/api/session/{session['id']}/message")

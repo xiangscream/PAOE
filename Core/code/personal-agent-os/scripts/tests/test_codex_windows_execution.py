@@ -69,6 +69,22 @@ class WindowsExecutionTests(unittest.TestCase):
         self.assertEqual(json.loads(data)["target"]["timeout_seconds"], 7)
         self.assertEqual(run.call_args.kwargs["timeout"], 12)
 
+    def test_supplied_id_crosses_windows_stdin_and_must_match_receipt(self):
+        supplied_id = 'b' * 32
+        for returned_id in (supplied_id, 'c' * 32):
+            child = subprocess.CompletedProcess(
+                [], 0, json.dumps({**self.receipt, 'request_id': returned_id}).encode(), b'')
+            with self.subTest(returned_id=returned_id), self.wsl(), self.installation(), self.child_run(child) as run:
+                if returned_id == supplied_id:
+                    result = injection.inject(self.target, 'fixture', request_id=supplied_id)
+                    self.assertEqual(result['request_id'], supplied_id)
+                else:
+                    with self.assertRaises(injection.InjectionUncertain) as raised:
+                        injection.inject(self.target, 'fixture', request_id=supplied_id)
+                    self.assertEqual(raised.exception.diagnostic['request_id'], supplied_id)
+            run.assert_called_once()
+            self.assertEqual(json.loads(run.call_args.kwargs['input'])['request_id'], supplied_id)
+
     def test_timeout_unreadable_or_wrong_receipt_never_tries_local_or_retries(self):
         cases = [subprocess.TimeoutExpired("fixed-executable", 35),
                  OSError("interop unavailable"),

@@ -462,6 +462,7 @@ def activate_cat_exchange(
     exchange_id: str,
     expected_agent_id: str = "",
     wake_prompt: str = DEFAULT_CAT_WAKE_PROMPT,
+    installation_path: str | Path | None = None,
 ) -> dict[str, Any]:
     client = CatClient(cat_base)
     verified = verify_cat_exchange(
@@ -497,6 +498,7 @@ def activate_cat_exchange(
             source_id=source_id,
             wake_prompt=wake_prompt,
             source_verified=True,
+            installation_path=installation_path,
         )
     except AgentActivationProblem as problem:
         raise CatActivationProblem(
@@ -515,7 +517,9 @@ def activate_cat_exchange(
         "exchange_id": exchange_id,
         "source_verified": True,
         "wake_requested": bool(activation.get("wake_requested")),
-        "state": activation.get("state"),
+        "state": activation["state"],
+        "reason": activation.get("reason"),
+        "request_id": activation.get("request_id"),
         "replayed": bool(activation.get("replayed")),
         "detail": activation.get("detail", ""),
         "activation": activation,
@@ -673,6 +677,7 @@ def send_cat_agent_message(
     message_id: str = "",
     reply_to: str = "",
     paos_refs: Iterable[Any] | None = None,
+    installation_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Legacy-compatible CAT send: persist first, then perform direct activation."""
     root = Path(root)
@@ -694,6 +699,7 @@ def send_cat_agent_message(
         room_id=room_id,
         exchange_id=str(persisted["exchange_id"]),
         expected_agent_id=target_agent_id,
+        installation_path=installation_path,
     )
     return {
         "schema": CAT_AGENT_MESSAGE_SCHEMA,

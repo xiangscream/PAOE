@@ -88,6 +88,25 @@ class DshInjectionTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["authorization"], "Bearer " + self.secret)
         self.assertNotIn(self.secret, json.dumps(result))
 
+    def test_supplied_id_is_used_in_header_payload_and_receipt(self):
+        supplied_id = 'c' * 32
+        with patch.object(injection, '_request', return_value=self.accepted(requestId=supplied_id)) as request:
+            result = injection.inject(self.target, 'fixture', request_id=supplied_id)
+        request.assert_called_once()
+        self.assertEqual(request.call_args.kwargs['request_id'], supplied_id)
+        self.assertEqual(request.call_args.args[4]['requestId'], supplied_id)
+        self.assertEqual(result['request_id'], supplied_id)
+
+    def test_missing_session_requires_receiver_machine_code(self):
+        error = self.http_error(404, code='session/not-found')
+        with patch.object(injection, '_request', side_effect=error) as request:
+            with self.assertRaises(injection.InjectionError) as raised:
+                injection.inject(self.target, 'fixture', request_id='b' * 32)
+        request.assert_called_once()
+        self.assertEqual(raised.exception.state, 'binding_lost')
+        self.assertEqual(raised.exception.code, 'dsh_session_not_found')
+        self.assertFalse(raised.exception.details()['retry'])
+
     def test_steer_mode_is_forwarded_and_echoed(self):
         self.target["mode"] = "steer"
         with patch.object(injection, "_request", return_value=self.accepted(mode="steer")) as request:

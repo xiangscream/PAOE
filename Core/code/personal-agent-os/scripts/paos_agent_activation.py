@@ -1,13 +1,4 @@
-"""Agent-first activation orchestration for PAOS V1.1 B2c.
-
-Callers target stable PAOS Agent identities. Runtime / harness details stay
-behind the existing Wake binding and Wake driver contract.
-
-B2c does not create another truth source. Durable source facts remain in
-Workstation Mail / CAT, and Runtime delivery facts remain in Wake attempts.
-This module only verifies source delivery, derives stable per-Agent Wake
-attempt identities, and invokes the Wake controller.
-"""
+"""Verify durable Mail or CAT input before invoking the shared reminder entry."""
 
 from __future__ import annotations
 
@@ -18,7 +9,7 @@ from typing import Any, Iterable
 from paos_mail import MailProblem, dispatch_status, send_mail
 from paos_contact import load_native_targets
 from paos_wakeup import DEFAULT_WAKE_PROMPT
-from runtime_injection import InjectionError, inject as native_inject
+from paos_wake_delivery import deliver, delivery_data, target_for_home
 
 
 AGENT_ACTIVATION_SCHEMA = "paos-agent-activation/v1"
@@ -120,70 +111,27 @@ def activate_agent(
             },
         )
 
-    targets = load_native_targets(root, installation_path=installation_path)
-    target = (targets or {}).get(agent_id) if isinstance(targets, dict) else None
-    if not isinstance(target, dict) or not str(target.get("session_id") or "").strip():
-        return {
-            "schema": AGENT_ACTIVATION_SCHEMA,
-            "project_id": project_id,
-            "agent_id": agent_id,
-            "source_kind": source_kind,
-            "source_id": source_id,
-            "source_verified": bool(source_verified),
-            "target_configured": False,
-            "wake_requested": False,
-            "state": "native_target_not_configured",
-            "replayed": False,
-            "detail": "Agent 未配置 Contact native target；durable source 已保留，将由本人读取或用独立注入工具显式提醒。",
-        }
-    if str(target.get("project_id") or "") not in {"", project_id}:
-        # Project 归属不匹配必须在读面可见：不冒称本地 target 属该项目。
-        return {
-            "schema": AGENT_ACTIVATION_SCHEMA,
-            "project_id": project_id,
-            "agent_id": agent_id,
-            "source_kind": source_kind,
-            "source_id": source_id,
-            "source_verified": bool(source_verified),
-            "target_configured": True,
-            "wake_requested": False,
-            "state": "native_target_project_mismatch",
-            "replayed": False,
-            "detail": "Contact native target 属其他 Project；拒绝跨 Project 注入。",
-        }
-
-    try:
-        result = native_inject(target=target, message=str(wake_prompt or DEFAULT_WAKE_PROMPT))
-    except (InjectionError, ValueError) as problem:
-        return {
-            "schema": AGENT_ACTIVATION_SCHEMA,
-            "project_id": project_id,
-            "agent_id": agent_id,
-            "source_kind": source_kind,
-            "source_id": source_id,
-            "source_verified": bool(source_verified),
-            "target_configured": True,
-            "wake_requested": False,
-            "state": "native_rejected",
-            "replayed": False,
-            "error": str(problem),
-            "error_type": type(problem).__name__,
-            "detail": "原生注入被拒绝或不可达；durable source 仍在工位。",
-        }
-
+    targets = load_native_targets(root, installation_path=installation_path) or {}
+    target = target_for_home(targets, agent_id, installation_path)
+    if target and str(target.get("project_id") or "") not in {"", project_id}:
+        raise AgentActivationProblem(
+            "native_target_project_mismatch",
+            "Contact native target 属其他 Project；拒绝跨 Project 注入。",
+        )
+    key = f"{source_kind}:{source_id}"
+    result = deliver(delivery_data(root, installation_path), agent_id, key, target,
+                     str(wake_prompt or DEFAULT_WAKE_PROMPT), source_refs=(key,))
     return {
+        **result,
         "schema": AGENT_ACTIVATION_SCHEMA,
         "project_id": project_id,
-        "agent_id": agent_id,
         "source_kind": source_kind,
         "source_id": source_id,
         "source_verified": bool(source_verified),
-        "target_configured": True,
-        "wake_requested": True,
-        "state": "native_accepted",
-        "replayed": False,
-        "receipt": result,
+        "target_configured": bool(target),
+        "wake_requested": result["accepted"] is True and not result["replayed"],
     }
+
 
 def _selected_frozen_recipients(
     *,
@@ -383,6 +331,7 @@ def activate_mail_dispatch(
             source_id=message_id,
             wake_prompt=wake_prompt,
             source_verified=True,
+            installation_path=installation_path,
         )
         item["mail_delivery_state"] = delivery_state
         activations.append(item)

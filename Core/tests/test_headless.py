@@ -456,7 +456,8 @@ class HeadlessTests(unittest.TestCase):
             result = self.call(*args)[1]
             self.call(*args)
         self.assertEqual(request.call_count, 1)
-        self.assertEqual(result["reminders"][0]["state"], "native_accepted")
+        self.assertEqual(result["reminders"][0]["state"], "submitted")
+        self.assertEqual(result["reminders"][0]["request_id"], request.call_args.args[4]["clientRequestId"])
         self.assertEqual(result["reminders"][0]["session_id"], conversation)
 
     def test_rooter_receives_durable_input_without_project_identity(self):

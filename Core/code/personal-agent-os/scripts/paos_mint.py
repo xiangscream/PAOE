@@ -9,9 +9,8 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
-from paos_content import changes_db, pack, record_version
+from paos_content import changes_db, pack, read_changes_db, record_version
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_attention_service import resolve_home_by_registry, AttentionServiceProblem
 from paos_home import HomeProblem
@@ -23,6 +22,8 @@ from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_stage import task_snapshot, render
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
+from paos_wake_delivery import deliver, prior_reminder, target_for_home
+from paos_contact import load_native_targets
 
 
 def event_fields(item):
@@ -71,9 +72,44 @@ def ledger(data):
         yield db
 
 
-def reserve(data, home, key, source='', request_id=''):
+def sleep_turn_key(session, generation):
+    return 'sleep-turn:' + pack([session, generation])
+
+
+def sleep_status(data, home, session):
+    from paos_presence import read_record
+
+    node = attempt = None
+    with read_changes_db(data) as db:
+        if db is not None:
+            db.execute('BEGIN')
+        presence = read_record(db, home, session)
+        if (presence and presence['state'] == 'sleeping'
+                and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_runs'").fetchone()):
+            turn = sleep_turn_key(session, presence['generation'])
+            claim = db.execute('SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                               (home, turn)).fetchone()
+            if claim:
+                reserved = json.loads(claim['receipt'])
+                key = reserved['node']
+                node = {'key': key, 'task_id': json.loads(key)[2], 'source': reserved.get('source', ''),
+                        'generation': presence['generation']}
+                row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                 (home, key)).fetchone()
+                if row:
+                    attempt = dict(row)
+                    attempt['request_id'] = json.loads(row['receipt']).get('request_id')
+    return {'presence': presence, 'node': node, 'attempt': attempt}
+
+
+def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
+        if sleep_turn and db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                     (home, sleep_turn)).fetchone():
+            return False
+        if prior_reminder(db, home, source) is not None:
+            return False
         keys = [key] + (['source:' + source] if source else [])
         attempt = 'check:' + pack([key, request_id]) if request_id else ''
         if attempt and db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
@@ -82,6 +118,10 @@ def reserve(data, home, key, source='', request_id=''):
         previous = [db.execute('SELECT * FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
                                (home, k)).fetchone() for k in keys]
         if any(previous):
+            outcomes = [json.loads(row['receipt']) for row in previous if row and row['status'] == 'rejected']
+            if any(outcome.get('reason') == 'busy' or outcome.get('state') in {'native_busy', 'binding_lost'}
+                   or outcome.get('error_code') == 'native_busy' for outcome in outcomes):
+                return False
             auto_recheck = (not request_id and previous[0] and not any(previous[1:])
                             and previous[0]['status'] == 'suppressed'
                             and json.loads(previous[0]['receipt']).get('reason') == 'responsibility_changed_before_submit')
@@ -98,10 +138,13 @@ def reserve(data, home, key, source='', request_id=''):
         if attempt:
             db.execute('INSERT INTO mint_runs VALUES(?,?,?,?)',
                        (home, attempt, 'uncertain', pack({'check_request_id': request_id})))
+        if sleep_turn:
+            db.execute('INSERT INTO mint_runs VALUES(?,?,?,?)',
+                       (home, sleep_turn, 'claimed', pack({'node': key, 'source': source})))
     return True
 
 
-def finish(data, home, key, receipt):
+def finish(data, home, key, receipt, *, release=()):
     accepted = receipt.get('accepted')
     state = ('suppressed' if receipt.get('suppressed') else
              'submitted' if accepted is True else 'rejected' if accepted is False else 'uncertain')
@@ -111,23 +154,18 @@ def finish(data, home, key, receipt):
         reservation = json.loads(prior[0])
         receipt = {**receipt, 'check_request_id': reservation.get('check_request_id', ''),
                    'attempt_key': reservation.get('attempt_key', '')}
+        business_receipt = receipt
+        if receipt.get('reminder_key'):
+            business_receipt = {key: receipt[key] for key in (
+                'request_id', 'state', 'reason', 'error_code', 'check_request_id', 'attempt_key') if key in receipt}
         db.execute('UPDATE mint_runs SET status=?,receipt=? WHERE target_home=? AND checkpoint_id=?',
-                   (state, pack(receipt), home, key))
+                   (state, pack(business_receipt), home, key))
         if receipt['attempt_key']:
             db.execute('UPDATE mint_runs SET status=?,receipt=? WHERE target_home=? AND checkpoint_id=?',
-                       (state, pack(receipt), home, receipt['attempt_key']))
+                       (state, pack(business_receipt), home, receipt['attempt_key']))
+        db.executemany('DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status=?',
+                       ((home, key, status) for key, status in release))
     return {'home': home, 'checkpoint_id': key, 'status': state, 'receipt': receipt}
-
-
-def reminder_once(installation, home, source, submit):
-    """Share one request identity with explicit Mail reminders, in both orders."""
-    data = effective_data_root(load_installation_descriptor(installation))
-    key = 'source:' + source
-    if not reserve(data, home, key, request_id='explicit-reminder:' + source):
-        return {'agent_id': home, 'state': 'already_reminded', 'accepted': False, 'retry': False}
-    receipt = submit()
-    finish(data, home, key, receipt)
-    return receipt
 
 
 def observe_transition(data, home, key, signature):
@@ -203,14 +241,6 @@ def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False
     return {'ok': True, 'task_id': task_id, 'checkpoint_id': ident}
 
 
-def native_wake(installation, home, prompt):
-    from paos import execute_wake
-    args = SimpleNamespace(wake_command='trigger', agent_id=home['home_id'],
-        project_id=home['project_id'], prompt=prompt, model=None, root=None,
-        installation_file=str(installation))
-    return execute_wake(args, ProjectRegistry(installation), installation_path=installation)
-
-
 def home_todo(home):
     doc = read_todo(Path(home['home_path']) / 'TODO.md')
     if (doc['home_kind'], doc['home_id'], doc['project_id']) != (
@@ -220,7 +250,7 @@ def home_todo(home):
 
 
 class MintRunner:
-    def __init__(self, installation, *, wake=native_wake, paused=(), emit=lambda event: None):
+    def __init__(self, installation, *, wake=None, paused=(), emit=lambda event: None):
         self.installation = Path(installation)
         self.data = effective_data_root(load_installation_descriptor(installation))
         self.wake = wake
@@ -378,7 +408,8 @@ class MintRunner:
             self.observed.add(observed)
             groups.setdefault(target, []).append((key, source, shared, rendered))
         # Sleeping opens eligibility; it does not itself constitute progress.
-        from paos_presence import bound_target, runnable_node
+        from paos_presence import bound_target, runnable_nodes
+        sleep_nodes = {}
         for target, doc in self.docs.items():
             if only_home is not None and target != only_home:
                 continue
@@ -394,40 +425,48 @@ class MintRunner:
             except (OSError, ValueError, TodoProblem) as error:
                 self.emit({'home': target, 'status': 'unavailable', 'error': str(error)})
                 continue
-            node = runnable_node(self.data, target, binding['session_id'], fresh, now)
-            if node is None:
-                continue
-            label = f"本人Task {node['task_id']}，休眠接续"
-            next_action = (fresh['current']['next_action']
-                           if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
-            rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
-                                label, node['source'], next_action, {})
-            if rendered is None or not reserve(self.data, target, node['key'], node['source'], request_id=request_id):
-                continue
-            targets[target] = home
-            groups.setdefault(target, []).append((node['key'], node['task_id'], node['source'], rendered))
+            session = binding['session_id']
+            turn = ''
+            for node in runnable_nodes(self.data, target, session, fresh, now):
+                if not turn:
+                    turn = sleep_turn_key(session, node['generation'])
+                    with ledger(self.data) as db:
+                        if db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                                      (target, turn)).fetchone():
+                            break
+                label = f"本人Task {node['task_id']}，休眠接续"
+                next_action = (fresh['current']['next_action']
+                               if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
+                rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
+                                    label, node['source'], next_action, {})
+                if rendered is None or not reserve(self.data, target, node['key'], node['source'],
+                                                   request_id=request_id, sleep_turn=turn):
+                    continue
+                targets[target] = home
+                sleep_nodes[target] = (node, turn)
+                groups.setdefault(target, []).append((node['key'], node['task_id'], node['source'], rendered))
+                break
         for target, points in groups.items():
             home = targets[target]
-            sleep_points = [p for p in points if json.loads(p[0])[0] == 'sleep']
-            if sleep_points:
+            if target in sleep_nodes:
+                node, turn = sleep_nodes[target]
                 try:
                     binding = bound_target(self.installation, home)
                     fresh = home_todo(home)
-                    latest = runnable_node(self.data, target, binding['session_id'], fresh, now)
+                    eligible = node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
                 except (OSError, ValueError, TodoProblem, HomeProblem, AttentionServiceProblem, RegistryProblem):
-                    latest = None
+                    eligible = False
                 if (target in self.paused or (self.data / 'mint-paused' / target).is_file()
-                        or latest is None or latest['key'] != sleep_points[0][0]):
-                    for key, _, shared, _ in sleep_points:
-                        row = finish(self.data, target, key, {'accepted': False, 'suppressed': True,
-                                                             'reason': 'responsibility_changed_before_submit'})
-                        if shared:
-                            with ledger(self.data) as db:
-                                db.execute('DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status=?',
-                                           (target, 'source:' + shared, 'uncertain'))
-                        self.emit(row)
-                        rows.append(row)
-                    points = [p for p in points if p not in sleep_points]
+                        or not eligible):
+                    release = [(turn, 'claimed')]
+                    if node['source']:
+                        release.append(('source:' + node['source'], 'uncertain'))
+                    row = finish(self.data, target, node['key'], {'accepted': False, 'suppressed': True,
+                                                                 'reason': 'responsibility_changed_before_submit'},
+                                 release=release)
+                    self.emit(row)
+                    rows.append(row)
+                    points = [p for p in points if p[0] != node['key']]
                     if not points:
                         continue
             prompt = prompt_prefix(home) + '\n'.join(rendered[0] for _, _, _, rendered in points)
@@ -440,11 +479,20 @@ class MintRunner:
                         prompt += '\n' + snippet
                         included.add(reference)
                 excerpts[key] = reference in included
-            from paos import CliError
             try:
-                receipt = self.wake(self.installation, home, prompt)
-            except (OSError, ValueError, CliError) as error:
-                receipt = {'accepted': None, 'state': 'delivery_uncertain', 'error': str(error), 'retry': False}
+                if self.wake is None:
+                    root = Path(home['project_root'] or home['home_path'])
+                    bindings = load_native_targets(root, installation_path=self.installation) or {}
+                    bound = target_for_home(bindings, target, self.installation)
+                    reminder_key = 'mint:' + pack(sorted(p[0] for p in points))
+                    refs = dict.fromkeys(p[2] or p[1] for p in points if p[2] or p[1])
+                    source_keys = dict.fromkeys(p[2] for p in points if p[2])
+                    receipt = deliver(self.data, target, reminder_key, bound, prompt,
+                                      source_refs=refs, source_keys=source_keys)
+                else:
+                    receipt = self.wake(self.installation, home, prompt)
+            except (OSError, ValueError) as error:
+                receipt = {'accepted': None, 'state': 'uncertain', 'error': str(error), 'retry': False}
             # Missing/not-configured is a rejection, not an invented success.
             if receipt.get('state') in {'not_configured', 'manual_required'}:
                 receipt = {**receipt, 'accepted': False}
@@ -541,19 +589,12 @@ def execute(args, installation):
         clear_earliest(data, home['home_id'], args.task)
         return {'ok': True, 'home': home['home_id'], 'task': args.task, 'earliest': None}
     if args.mint_command == 'presence-status':
-        from paos_presence import bound_target, read as read_presence, runnable_node
+        from paos_presence import bound_target
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         target = bound_target(installation, home)
         data = effective_data_root(load_installation_descriptor(installation))
-        presence = read_presence(data, home['home_id'], target['session_id'])
-        node = runnable_node(data, home['home_id'], target['session_id'], home_todo(home), datetime.now(timezone.utc))
-        last = None
-        if node:
-            with ledger(data) as db:
-                row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
-                                 (home['home_id'], node['key'])).fetchone()
-                last = dict(row) if row else None
-        return {'ok': True, 'home': home['home_id'], 'presence': presence, 'node': node, 'attempt': last}
+        return {'ok': True, 'home': home['home_id'],
+                **sleep_status(data, home['home_id'], target['session_id'])}
     if args.mint_command in {'reload-register', 'reload-read'}:
         from paos_presence import acknowledge_reload, bound_target, register_reload
         home = resolve_home_by_registry(args.home, installation_file=str(installation))

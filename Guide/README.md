@@ -4,15 +4,17 @@
 
 ---
 
+[PAOE 工作地图](AGENTS.md) · [TODO 与铸币](TODO-AND-MINT.md)
+
 ## 专题指南索引
 
 ### 1. 业务与资源按需定位
 
 | 场景 | 指南入口 | 核心内容 |
 | --- | --- | --- |
-| 库的阅读网络、价值取舍、批量整理与 Git | [库组织与项目文件](guide-project-work-world.md) | 渐进阅读、主题关系、TODO收尾、历史退出与文本版本 |
+| 库的阅读网络、价值取舍、批量整理与 Git | [库组织与项目文件](Reference/project-work-world-full.md) | 渐进阅读、主题关系、TODO收尾、历史退出与文本版本 |
 | 按任务查找专业方法、技能与本机工具 | [工作入口与资源检索](guide-work-method.md) | `paos library search` 与 Tool Catalog 核验原则 |
-| 快速查找 CLI 前缀、Contact 与运维入口 | [操作入口速查](ops-entry.md) | 常用运维命令、公开联系包生成与状态检查 |
+| 快速查找 CLI 前缀、Contact 与运维入口 | [操作入口速查](Reference/ops-entry.md) | 常用运维命令、公开联系包生成与状态检查 |
 
 ### 2. 协同、通信与接班
 

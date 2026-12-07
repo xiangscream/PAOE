@@ -86,7 +86,7 @@ class SelfReminder:
                    desktop_connection_id=desktop_connection_identity(pipe), transport_file=transport_file,
                    transport_scope=desktop_scope(environment) if transport_file else None)
 
-    def send(self, payload, *, observe=None):
+    def send(self, payload, *, observe=None, request_id=None):
         """Validate exact self-thread + STOP *before* native submission.
 
         The passive receiver cannot select a different thread or become a
@@ -127,7 +127,8 @@ class SelfReminder:
         if observe:
             observe("native_submit_started")
         try:
-            self.client.wake(self.session_id, payload["message"])
+            options = {"request_id": request_id} if request_id is not None else {}
+            self.client.wake(self.session_id, payload["message"], **options)
         except (OSError, EOFError, RuntimeError, json.JSONDecodeError, UnicodeError) as exc:
             # Sending may already have reached Desktop. Never retry it here.
             raise ReceiverError("delivery_not_confirmed", f"Own Desktop send receipt is unavailable ({type(exc).__name__}); do not resend", 502,
@@ -163,7 +164,7 @@ def make_server(reminder, token, lifecycle=None):
             self.observe("request_received")
             try:
                 payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
-                result = reminder.send(payload, observe=self.observe)
+                result = reminder.send(payload, observe=self.observe, request_id=supplied_id)
             except ValueError as exc:
                 self.observe("request_rejected", error_code="invalid_request", **exception_fields(exc))
                 self.reply(400, {"error": "invalid_request", "retry": False})

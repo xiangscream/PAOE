@@ -86,13 +86,13 @@ class DesktopPipeClient:
             raise CodexTargetPipeRuntime(f"Codex app tool was not advertised: {tool_name}")
         return namespace
 
-    def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def call_tool(self, tool: str, arguments: dict[str, Any], *, request_id: str | None = None) -> dict[str, Any]:
         result = self.request(
             "tools/call",
             {
                 "arguments": arguments,
                 "callerSource": "codex",
-                "callId": f"mcp-call-{uuid.uuid4().hex}",
+                "callId": f"mcp-call-{request_id or uuid.uuid4().hex}",
                 "namespace": self._tool_namespace(tool),
                 "threadId": self.caller_thread_id,
                 "tool": tool,
@@ -112,11 +112,12 @@ class DesktopPipeClient:
         status = thread.get("status") or {}
         return status.get("type") if thread.get("id") == thread_id else None
 
-    def wake(self, thread_id: str, prompt: str, *, model: str | None = None) -> None:
+    def wake(self, thread_id: str, prompt: str, *, model: str | None = None, request_id: str | None = None) -> None:
         arguments = {"threadId": thread_id, "prompt": prompt}
         if model is not None:
             arguments["model"] = model
-        self.call_tool("send_message_to_thread", arguments)
+        options = {"request_id": request_id} if request_id is not None else {}
+        self.call_tool("send_message_to_thread", arguments, **options)
 
 
 class CodexDesktop:

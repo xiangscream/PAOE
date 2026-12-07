@@ -131,7 +131,7 @@ def _origin(value):
     return value.rstrip("/")
 
 
-def _codex_extension_send(target, message, model):
+def _codex_extension_send(target, message, model, *, request_id=None):
     """Sender side for the exact-code receiver entry.
 
     The authenticated target entry proves its own OS instance identity; the
@@ -195,7 +195,8 @@ def _codex_extension_send(target, message, model):
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
         raise InjectionError("Codex target-side extension must be a 127.0.0.1 loopback origin")
     _check_stop(target)
-    request_id = uuid.uuid4().hex
+    supplied_id = request_id
+    request_id = request_id or uuid.uuid4().hex
     if runtime_file:
         status_diagnostic = {"request_id": request_id, "phase": "status_read"}
         try:
@@ -297,11 +298,13 @@ def _codex_extension_send(target, message, model):
             raise InjectionError("Codex receiver connection refused; no reminder delivered",
                                  code="receiver_connection_refused", state="receiver_offline", diagnostic=diagnostic) from exc
         raise InjectionUncertain("Codex receiver response not confirmed; do not resend", diagnostic=diagnostic) from exc
-    except (json.JSONDecodeError, UnicodeError) as exc:
+    except (HTTPException, json.JSONDecodeError, UnicodeError) as exc:
         raise InjectionUncertain("Codex receiver response unreadable; do not resend",
                                  diagnostic={**diagnostic, **exception_fields(exc)}) from exc
     if status != 200 or not isinstance(result, dict) or result.get("session_id") != target["session_id"]:
         raise InjectionUncertain("Codex receiver send receipt identity not confirmed; do not resend", diagnostic=diagnostic)
+    if supplied_id is not None and result.get("request_id") != supplied_id:
+        raise InjectionUncertain("Codex receiver request receipt does not match; do not resend", diagnostic=diagnostic)
     if runtime_file:
         receipt_identity = result.get("process_identity")
         if not valid_identity(receipt_identity) or receipt_identity != expected_identity:
@@ -321,7 +324,7 @@ def _codex_extension_send(target, message, model):
     }
 
 
-def _codex(target, message, model):
+def _codex(target, message, model, *, request_id):
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise ValueError("Codex model must be a nonempty native model name")
     ext = target.get("extension")
@@ -329,7 +332,7 @@ def _codex(target, message, model):
     if str(ext.get("receiver_runtime_file") or "").strip():
         # 显式 receiver_runtime_file 是唯一选路：与调用方是否自带 Codex 环境
         # 无关，先于 locate 选定；失败即结构化返回，不再尝试另一发送路径。
-        return _codex_extension_send(target, message, model)
+        return _codex_extension_send(target, message, model, request_id=request_id)
     try:
         client, status = CodexDesktop().locate(target["session_id"])
     except CodexCallerOutOfProcessTree as exc:
@@ -357,7 +360,10 @@ def _codex(target, message, model):
         raise InjectionError(f"Codex target is not wakeable: {status}")
     _check_stop(target)
     try:
-        client.wake(target["session_id"], message, model=model)
+        options = {"model": model}
+        if request_id is not None:
+            options["request_id"] = request_id
+        client.wake(target["session_id"], message, **options)
     except (OSError, EOFError, RuntimeError, json.JSONDecodeError, UnicodeError) as exc:
         raise InjectionUncertain(
             f"Codex Desktop send receipt unavailable ({type(exc).__name__}); do not resend",
@@ -366,7 +372,7 @@ def _codex(target, message, model):
     return {}
 
 
-def _windows_native(target, message, model, *, receiver_status=False):
+def _windows_native(target, message, model, *, receiver_status=False, request_id=None):
     """One WSL->Windows process handoff, selected before any native send."""
     extension = target["extension"]
     python = str(extension.get("windows_python") or "")
@@ -393,6 +399,8 @@ def _windows_native(target, message, model, *, receiver_status=False):
         if field in target:
             child_target[field] = target[field]
     request = {"target": child_target, "receiver_status": True} if receiver_status else {"target": child_target, "message": message}
+    if request_id is not None:
+        request["request_id"] = request_id
     if model is not None:
         request["model"] = model
     try:
@@ -423,28 +431,51 @@ def _windows_native(target, message, model, *, receiver_status=False):
                              next_action=receipt.get("next_action", "原Owner核本人入口；不换路或自动重发。"),
                              diagnostic=receipt.get("diagnostic"))
     if (result.returncode != 0 or not isinstance(receipt, dict) or receipt.get("accepted") is not True
-          or receipt.get("runtime") != target["runtime"] or receipt.get("session_id") != target["session_id"]):
+          or receipt.get("runtime") != target["runtime"] or receipt.get("session_id") != target["session_id"]
+          or (request_id is not None and receipt.get("request_id") != request_id)):
         raise InjectionUncertain("Windows receipt identity/acceptance not confirmed; do not resend")
     return {**receipt, "execution_environment": "windows"}
 
 
-def _opencode(target, message, model):
+def _opencode_preflight_error(exc, session_lookup):
+    diagnostic = {"phase": "status_read", **exception_fields(exc)}
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, ConnectionRefusedError) or (
+            isinstance(reason, OSError) and reason.errno == errno.ECONNREFUSED):
+        return InjectionError("OpenCode connection refused; no reminder delivered",
+                              code="receiver_connection_refused", state="receiver_offline", diagnostic=diagnostic)
+    if isinstance(exc, HTTPError):
+        exc.close()
+        diagnostic["http_status"] = exc.code
+        if exc.code == 404 and session_lookup:
+            return InjectionError("OpenCode target Session was not found", code="opencode_session_not_found",
+                                  state="binding_lost", diagnostic=diagnostic)
+    return InjectionError("OpenCode session/status preflight failed; no reminder submitted",
+                          code="opencode_preflight_failed", diagnostic=diagnostic)
+
+
+def _opencode(target, message, model, *, request_id):
     version = target.get("api_version", 1)
     if version == 2:
-        return _opencode_v2(target, message, model)
+        return _opencode_v2(target, message, model, request_id=request_id)
     if version != 1:
         raise ValueError("OpenCode api_version must be 1 or 2; no automatic API switching")
     if model is not None and (not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k].strip() for k in ("providerID", "modelID"))):
         raise ValueError("OpenCode model requires native providerID and modelID")
     origin = _origin(target["base_url"])
     session_path = "/session/" + quote(target["session_id"], safe="")
-    session, status = _request(target, origin, "GET", session_path)
-    if status != 200 or not isinstance(session, dict) or session.get("id") != target["session_id"] or not isinstance(session.get("directory"), str) or not session["directory"].strip():
-        raise InjectionError("OpenCode exact session/directory could not be resolved")
-    query = "?" + urlencode({"directory": session["directory"]})
-    states, status = _request(target, origin, "GET", "/session/status" + query)
-    if status != 200 or not isinstance(states, dict):
-        raise InjectionError("OpenCode native status is unavailable")
+    session_lookup = True
+    try:
+        session, status = _request(target, origin, "GET", session_path)
+        if status != 200 or not isinstance(session, dict) or session.get("id") != target["session_id"] or not isinstance(session.get("directory"), str) or not session["directory"].strip():
+            raise InjectionError("OpenCode exact session/directory could not be resolved")
+        query = "?" + urlencode({"directory": session["directory"]})
+        session_lookup = False
+        states, status = _request(target, origin, "GET", "/session/status" + query)
+        if status != 200 or not isinstance(states, dict):
+            raise InjectionError("OpenCode native status is unavailable")
+    except (HTTPError, URLError, OSError, ValueError, HTTPException) as exc:
+        raise _opencode_preflight_error(exc, session_lookup) from exc
     # OpenCode v1.18.33 native admission: prompt 先写 user，loop 复用同一 run
     # handle（SessionRunState.ensureRunning；effect/runner Running/ShellThenRun
     # 同 handle，after-shell 继续原 runner）。busy 新输入经同一 prompt_async
@@ -459,30 +490,80 @@ def _opencode(target, message, model):
     if model is not None:
         payload["model"] = model
     _check_stop(target)
-    _, status = _request(target, origin, "POST", session_path + "/prompt_async" + query, payload)
+    diagnostic = {"request_id": request_id, "phase": "http_wait"}
+    options = {"request_id": request_id} if request_id is not None else {}
+    try:
+        _, status = _request(target, origin, "POST", session_path + "/prompt_async" + query, payload, **options)
+    except HTTPError as exc:
+        exc.close()
+        diagnostic["http_status"] = exc.code
+        if exc.code in {400, 401, 403, 404}:
+            raise InjectionError("OpenCode rejected the reminder", code="opencode_rejected",
+                                 diagnostic=diagnostic) from exc
+        raise InjectionUncertain("OpenCode prompt admission is unconfirmed; do not resend", diagnostic=diagnostic) from exc
+    except (URLError, OSError, HTTPException, ValueError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        diagnostic.update(exception_fields(exc))
+        if isinstance(reason, ConnectionRefusedError) or (
+                isinstance(reason, OSError) and reason.errno == errno.ECONNREFUSED):
+            raise InjectionError("OpenCode connection refused; no reminder delivered",
+                                 code="receiver_connection_refused", state="receiver_offline",
+                                 diagnostic=diagnostic) from exc
+        raise InjectionUncertain("OpenCode prompt admission is unconfirmed; do not resend", diagnostic=diagnostic) from exc
     if status != 204:
-        raise InjectionError(f"OpenCode prompt_async was not accepted (HTTP {status})")
+        raise InjectionUncertain("OpenCode prompt admission is unconfirmed; do not resend",
+                                 diagnostic={**diagnostic, "http_status": status})
     return {"http_status": status, "native_state": native["type"]}
 
 
-def _opencode_v2(target, message, model):
-    # 2.0.32 admits plain text and inherits the session model; model changes are
-    # a separate persistent operation, not an option on this one-shot reminder.
-    if model is not None:
-        raise ValueError("OpenCode v2 reminders inherit the session model; configure its model separately")
+def _opencode_v2_connection(target):
     credentials = json.loads(Path(posix_windows_drive_locator(target["auth_file"])).read_text(encoding="utf-8-sig"))
-    password = credentials["password"]
+    password = credentials.get("password") if isinstance(credentials, dict) else None
     if not isinstance(password, str) or not password:
         raise ValueError("OpenCode auth_file requires a nonempty server password")
     authorization = "Basic " + base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
     origin = _origin(target["base_url"])
     session_path = "/api/session/" + quote(target["session_id"], safe="")
+    return origin, session_path, authorization
+
+
+def confirm_submission(target, request_id):
+    """Read one original session journal. Only positive evidence changes an uncertain result."""
+    if target.get("runtime") != "opencode" or target.get("api_version") != 2:
+        return None
+    if os.name != "nt" and (target.get("extension") or {}).get("execution_environment") == "windows":
+        return None
+    try:
+        origin, session_path, auth = _opencode_v2_connection(target)
+        response, status = _request(target, origin, "GET", session_path + "/message", authorization=auth)
+    except HTTPError as error:
+        error.close()
+        return None
+    except (OSError, ValueError, HTTPException):
+        return None
+    messages = response.get("data") if isinstance(response, dict) else None
+    # This endpoint is scoped to the exact session in the path. Its history
+    # rows omit sessionID even though the immediate POST receipt includes it.
+    if status == 200 and isinstance(messages, list) and any(
+            isinstance(item, dict) and item.get("id") == "msg_" + request_id
+            and item.get("type") == "user" for item in messages):
+        return True
+    return None
+
+
+def _opencode_v2(target, message, model, *, request_id):
+    # The existing OpenCode session owns its model.
+    if model is not None:
+        raise ValueError("OpenCode v2 reminders inherit the session model; configure its model separately")
+    origin, session_path, authorization = _opencode_v2_connection(target)
+    session_lookup = True
     try:
         response, status = _request(target, origin, "GET", session_path, authorization=authorization)
         session = response.get("data") if isinstance(response, dict) else None
         directory = session.get("location", {}).get("directory") if isinstance(session, dict) else None
         if status != 200 or not isinstance(session, dict) or session.get("id") != target["session_id"] or not isinstance(directory, str) or not directory.strip():
             raise InjectionError("OpenCode v2 exact session/location could not be resolved")
+        session_lookup = False
         response, status = _request(target, origin, "GET", "/api/session/active", authorization=authorization)
         states = response.get("data") if isinstance(response, dict) else None
         if status != 200 or not isinstance(states, dict):
@@ -491,24 +572,15 @@ def _opencode_v2(target, message, model):
         if not isinstance(native, dict) or native.get("type") not in {"running", "idle"}:
             raise InjectionError("OpenCode v2 active-session state is unrecognizable")
     except (HTTPError, URLError, OSError, ValueError, HTTPException) as exc:
-        diagnostic = {"phase": "status_read", **exception_fields(exc)}
-        reason = exc.reason if isinstance(exc, URLError) else exc
-        if isinstance(reason, ConnectionRefusedError) or (isinstance(reason, OSError) and reason.errno == errno.ECONNREFUSED):
-            raise InjectionError("OpenCode v2 preflight connection refused; no reminder delivered",
-                                 code="receiver_connection_refused", state="receiver_offline",
-                                 diagnostic=diagnostic) from exc
-        if isinstance(exc, HTTPError):
-            diagnostic["http_status"] = exc.code
-            exc.close()
-        raise InjectionError("OpenCode v2 session/status preflight failed; no reminder submitted",
-                             code="opencode_preflight_failed", diagnostic=diagnostic) from exc
-    request_id = uuid.uuid4().hex
+        raise _opencode_preflight_error(exc, session_lookup) from exc
+    request_id = request_id or uuid.uuid4().hex
     message_id = "msg_" + request_id
     _check_stop(target)
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     try:
         response, status = _request(target, origin, "POST", session_path + "/prompt",
-                                    {"id": message_id, "text": message}, authorization=authorization)
+                                    {"id": message_id, "text": message}, authorization=authorization,
+                                    request_id=request_id)
     except HTTPError as exc:
         diagnostic.update(exception_fields(exc), http_status=exc.code)
         exc.close()
@@ -532,20 +604,20 @@ def _opencode_v2(target, message, model):
         raise InjectionUncertain("OpenCode v2 receipt identity/admission not confirmed; do not resend",
                                  diagnostic=diagnostic)
     return {"api_version": 2, "http_status": status, "native_state": native["type"],
-            "message_id": message_id, "native_disposition": item["delivery"]}
+            "request_id": request_id, "message_id": message_id, "native_disposition": item["delivery"]}
 
 
-def _workbuddy(target, message, model):
+def _workbuddy(target, message, model, *, request_id):
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise ValueError("WorkBuddy model must be a nonempty native model name")
-    return _extension_reminder(target, message, model, "WorkBuddy")
+    return _extension_reminder(target, message, model, "WorkBuddy", request_id=request_id)
 
 
-def _antigravity(target, message, model):
+def _antigravity(target, message, model, *, request_id):
     if model is not None:
         raise ValueError("Antigravity reminders use the registered conversation's model")
     try:
-        return _extension_reminder(target, message, None, "Antigravity")
+        return _extension_reminder(target, message, None, "Antigravity", request_id=request_id)
     except FileNotFoundError as exc:
         raise InjectionError(
             "Antigravity Sidecar has no receiver registration",
@@ -555,7 +627,7 @@ def _antigravity(target, message, model):
         ) from exc
 
 
-def _extension_reminder(target, message, model, product):
+def _extension_reminder(target, message, model, product, *, request_id):
     """Send once to a host extension with an explicit local conversation grant."""
     runtime = json.loads(Path(posix_windows_drive_locator(target["runtime_file"])).read_text(encoding="utf-8"))
     if target["session_id"] not in runtime["targets"]:
@@ -564,7 +636,7 @@ def _extension_reminder(target, message, model, product):
     parsed = urlsplit(origin)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port or not runtime["token"]:
         raise InjectionError(f"{product} requires its authorized loopback extension")
-    request_id = uuid.uuid4().hex
+    request_id = request_id or uuid.uuid4().hex
     payload = {"session_id": target["session_id"], "message": message, "clientRequestId": request_id}
     if model is not None:
         payload["modelId"] = model
@@ -574,6 +646,16 @@ def _extension_reminder(target, message, model, product):
         result, status = _request(target, origin, "POST", "/send", payload, runtime["token"])
     except HTTPError as exc:
         diagnostic.update(exception_fields(exc), http_status=exc.code)
+        if product == "Antigravity" and exc.code == 400:
+            try:
+                body = json.loads(exc.read())
+            except (OSError, UnicodeError, ValueError):
+                body = None
+            finally:
+                exc.close()
+            if isinstance(body, dict) and body.get("error") == "native_stopped":
+                raise InjectionError(f"{product} receiver rejected (HTTP {exc.code}): STOP",
+                                     code="native_stopped", state="native_stopped", diagnostic=diagnostic) from exc
         exc.close()
         if exc.code in {400, 401, 404}:  # The extension rejects these before native submission.
             raise InjectionError(f"{product} receiver rejected (HTTP {exc.code})",
@@ -677,7 +759,7 @@ def _dsh_config(target):
     return origin, secret
 
 
-def _dsh(target, message, model):
+def _dsh(target, message, model, *, request_id):
     """Submit one prompt to the DSH receiver; acceptance is not consumption."""
     # A DSH wake inherits the target Session's current model. A one-shot model
     # override would silently change a persistent user choice, so reject it.
@@ -688,7 +770,7 @@ def _dsh(target, message, model):
         raise ValueError("dsh mode must be queue or steer")
     origin, secret = _dsh_config(target)
     _check_stop(target)
-    request_id = uuid.uuid4().hex
+    request_id = request_id or uuid.uuid4().hex
     payload = {
         "sessionId": target["session_id"],
         "text": message,
@@ -731,10 +813,10 @@ def _dsh(target, message, model):
                 next_action="原Owner核 DSH 私有 secret 与接收器；不重发或换路。",
                 diagnostic=diagnostic,
             ) from exc
-        if exc.code == 404:
+        if exc.code == 404 and remote.get("code") == "session/not-found":
             raise InjectionError(
                 "dsh target Session was not found", code="dsh_session_not_found",
-                state="native_rejected",
+                state="binding_lost",
                 next_action="核固定的 DSH Session ID 与工作目录；不自动新建或重发。",
                 diagnostic=diagnostic,
             ) from exc
@@ -800,7 +882,7 @@ def _dsh(target, message, model):
     }
 
 
-def inject(target, message, *, model=None):
+def inject(target, message, *, model=None, request_id=None):
     """Return native acceptance or raise; never persist/observe business status.
 
     The dangerous edge is *after* submission but *before* confirmation. A
@@ -813,6 +895,8 @@ def inject(target, message, *, model=None):
         raise ValueError("message must be nonempty text")
     if not isinstance(target.get("session_id"), str) or not target["session_id"].strip():
         raise ValueError("session_id must be an explicit native target")
+    if request_id is not None and not transport_fields({"request_id": request_id}):
+        raise ValueError("request_id must be a 32-character lowercase hexadecimal attempt ID")
     runtime = target["runtime"]
     functions = {"codex": _codex, "opencode": _opencode, "workbuddy": _workbuddy,
                  "antigravity": _antigravity, "dsh": _dsh}
@@ -831,17 +915,23 @@ def inject(target, message, *, model=None):
             raise ValueError("Windows execution requires a Codex receiver or OpenCode v2 auth_file")
         if not locator or not PureWindowsPath(str(locator)).is_absolute():
             raise ValueError("Windows execution requires an absolute Windows target locator")
-    _check_stop(target)
-    if execution == "windows" and os.name != "nt":
-        # Windows child takes the existing Windows native lock and STOP gate.
-        # Never try WSL HTTP first, and never route again after a failure.
-        return _windows_native(target, message, model)
-    if runtime == "workbuddy":
-        receipt = _workbuddy(target, message, model)
-    else:
-        with _native_lock(target):
-            receipt = functions[runtime](target, message, model)
+    try:
+        _check_stop(target)
+        if execution == "windows" and os.name != "nt":
+            # The Windows child owns the native lock and STOP gate.
+            return _windows_native(target, message, model, request_id=request_id)
+        if runtime == "workbuddy":
+            receipt = _workbuddy(target, message, model, request_id=request_id)
+        else:
+            with _native_lock(target):
+                receipt = functions[runtime](target, message, model, request_id=request_id)
+    except InjectionError as exc:
+        if request_id is not None:
+            exc.diagnostic["request_id"] = request_id
+        raise
     result = {"accepted": True, "runtime": runtime, "session_id": target["session_id"], **receipt}
+    if request_id is not None:
+        result["request_id"] = request_id
     if execution == "windows":
         result["execution_environment"] = "windows"
     return result
@@ -856,7 +946,8 @@ def main():
             from paos_contact import _codex_receiver_view
             result = {"receiver": _codex_receiver_view(request["target"]), "session_id": request["target"]["session_id"]}
         else:
-            result = inject(request["target"], request["message"], model=request.get("model"))
+            result = inject(request["target"], request["message"], model=request.get("model"),
+                            request_id=request.get("request_id"))
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, URLError) as exc:
         error = {"accepted": False, "error": str(exc)}
         if isinstance(exc, InjectionUncertain):

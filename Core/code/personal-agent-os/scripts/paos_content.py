@@ -40,6 +40,17 @@ def db_path(data: Path) -> Path:
 
 
 @contextmanager
+def read_changes_db(data: Path):
+    path = db_path(data)
+    if not path.is_file():
+        yield None
+        return
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+@contextmanager
 def changes_db(data: Path):
     path = db_path(data)
     path.parent.mkdir(parents=True, exist_ok=True)
