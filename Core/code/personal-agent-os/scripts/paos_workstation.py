@@ -11,6 +11,7 @@ conflicts before creating any missing directory (validate before mutation).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -610,7 +611,7 @@ def _retire_generated_legacy_agent_entry(path: Path | None) -> str:
 
 CONTACT_PACKAGE_SCHEMA = "paos-contact-package/v1"
 
-CONTACT_PY_TEMPLATE_V1 = r'''#!/usr/bin/env python3
+CONTACT_PY_TEMPLATE = r'''#!/usr/bin/env python3
 """Thin per-Home PAOS contact entry; all business logic stays in installed Source."""
 from __future__ import annotations
 
@@ -640,7 +641,6 @@ def _installation_file() -> Path:
 
 
 INSTALLATION_FILE = _installation_file()
-DEFAULT_WAKE_MESSAGE = "检查 Workstation mailbox 或 CAT，并从当前工位继续。"
 
 
 class ContactEntryError(Exception):
@@ -709,62 +709,35 @@ def _contact_store_root(ref: dict) -> Path:
     return Path(str(ref["home_path"]))
 
 
-def cmd_status():
+def cmd_status(full=False):
     ref = _resolve_home()
     read_home_state, runtime_contact = _load_read_services()
-    read_state = read_home_state(ref)
     runtime = runtime_contact(_contact_store_root(ref), HOME_ID, installation_path=INSTALLATION_FILE)
-    print(json.dumps({
+    payload = {
         "schema": "paos-contact/v1",
         "action": "status",
+        "mode": "full" if full else "compact",
         "home": ref,
-        "read_model": read_state.get("read_model") or {},
         "runtime_contact": runtime,
         "capabilities": {
             "status": "supported_read_only",
-            "wake": "supported_if_native_target_and_STOP_allow",
+            "full_status": "supported_read_only",
             "notify": "internal_project_agent_or_authorized_external_caller",
             "prepare": "manual_native_owner_only",
             "send": "authorized_external_caller_only",
         },
-    }, ensure_ascii=False, indent=2))
-    return 0
-
-
-def cmd_wake(message: str):
-    ref = _resolve_home()
-    _source_scripts()
-    from paos_wakeup import trigger_wake
-    try:
-        result = trigger_wake(
-            root=_contact_store_root(ref),
-            agent_id=HOME_ID,
-            wake_prompt=message or DEFAULT_WAKE_MESSAGE,
-            source_kind="manual",
-        )
-    except Exception as exc:
-        print(json.dumps({
-            "schema": "paos-contact/v1",
-            "action": "wake",
-            "home": ref,
-            "state": "error_or_uncertain",
-            "error": type(exc).__name__,
-            "detail": str(exc),
-        }, ensure_ascii=False, indent=2))
-        return 2
-    print(json.dumps({
-        "schema": "paos-contact/v1",
-        "action": "wake",
-        "home": ref,
-        "result": result,
-        "durable_input_created": False,
-    }, ensure_ascii=False, indent=2))
+    }
+    if full:
+        payload["read_model"] = read_home_state(ref).get("read_model") or {}
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_notify(message_id: str, caller: str = "", token_stdin: bool = False, remind: bool = False):
     ref = _resolve_home()
     if not caller:
+        if remind or token_stdin:
+            raise ContactEntryError("external_caller_required")
         return _cmd_notify_internal(ref, message_id)
     scripts = _source_scripts()
     if str(scripts) not in sys.path:
@@ -783,11 +756,6 @@ def cmd_notify(message_id: str, caller: str = "", token_stdin: bool = False, rem
             "state": "rejected", "error_code": error.code, "error": str(error),
         }, ensure_ascii=False, indent=2))
         return 2
-    if remind:
-        result["remind"] = _external_remind(
-            ref, str(result.get("message_id") or ""),
-            f"外部通知 {message_id}: 请处理该既有输入",
-        )
     print(json.dumps({"schema": "paos-contact/v1", "action": "notify", "home": ref, "result": result}, ensure_ascii=False, indent=2))
     return 0
 
@@ -833,25 +801,6 @@ def _external_token(token_stdin: bool) -> str:
     return os.environ.get("PAOS_EXTERNAL_TOKEN", "")
 
 
-def _external_remind(ref, message_id: str, prompt: str):
-    scripts = _source_scripts()
-    if str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
-    from paos_external_contact import ensure_activation
-    from paos_wakeup import trigger_wake
-
-    created, _notice_id = ensure_activation(ref, message_id, "remind")
-    if not created:
-        return {"state": "already_attempted"}
-    try:
-        return trigger_wake(
-            root=_contact_store_root(ref), agent_id=HOME_ID,
-            wake_prompt=prompt, source_kind="mail",
-        )
-    except Exception as exc:
-        return {"state": "error_or_uncertain", "error": type(exc).__name__}
-
-
 def cmd_send(message_id: str, body_file: str, remind: bool, caller: str = "", token_stdin: bool = False):
     ref = _resolve_home()
     if not caller:
@@ -879,22 +828,24 @@ def cmd_send(message_id: str, body_file: str, remind: bool, caller: str = "", to
             "state": "rejected", "error_code": error.code, "error": str(error),
         }, ensure_ascii=False, indent=2))
         return 2
-    if remind:
-        result["remind"] = _external_remind(
-            ref, str(result.get("message_id") or ""),
-            f"外部消息 {message_id}: 请读取准确 Home 的该 Mail/Notice",
-        )
     print(json.dumps({"schema": "paos-contact/v1", "action": "send", "home": ref, "result": result}, ensure_ascii=False, indent=2))
     return 0
 
 
+def _configure_utf8_stdout():
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
+
+
 def main(argv=None):
+    _configure_utf8_stdout()
     import argparse
     parser = argparse.ArgumentParser(description="PAOS per-Home thin contact entry")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("status", help="Read the exact Home and Runtime without writing")
-    wake = sub.add_parser("wake", help="Explicit one-shot native wake; does not create durable Mail/Notice")
-    wake.add_argument("--message", default=DEFAULT_WAKE_MESSAGE)
+    status = sub.add_parser("status", help="Read compact contact status; --full also reads Home/TODO/Notice history")
+    status.add_argument("--full", action="store_true", help="Read the complete Home read model (TODO/Tasks/Notice history)")
     notify = sub.add_parser("notify", help="Request activation for an existing durable Mail source")
     notify.add_argument("--caller", default="")
     notify.add_argument("--message-id", required=True)
@@ -910,9 +861,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "status":
-            return cmd_status()
-        if args.command == "wake":
-            return cmd_wake(args.message)
+            return cmd_status(bool(getattr(args, "full", False)))
         if args.command == "notify":
             return cmd_notify(args.message_id, getattr(args, "caller", ""), bool(getattr(args, "token_stdin", False)), bool(getattr(args, "remind", False)))
         if args.command == "prepare":
@@ -932,94 +881,49 @@ if __name__ == "__main__":
 '''
 
 
-def _contact_template_v2(text: str) -> str:
-    start = text.index("def cmd_status():")
-    end = text.index("\n\ndef cmd_wake", start)
-    status = """def cmd_status(full=False):
-    ref = _resolve_home()
-    read_home_state, runtime_contact = _load_read_services()
-    runtime = runtime_contact(_contact_store_root(ref), HOME_ID, installation_path=INSTALLATION_FILE)
-    payload = {
-        "schema": "paos-contact/v1",
-        "action": "status",
-        "mode": "full" if full else "compact",
-        "home": ref,
-        "runtime_contact": runtime,
-        "capabilities": {
-            "status": "supported_read_only",
-            "full_status": "supported_read_only",
-            "wake": "supported_if_native_target_and_STOP_allow",
-            "notify": "internal_project_agent_or_authorized_external_caller",
-            "prepare": "manual_native_owner_only",
-            "send": "authorized_external_caller_only",
-        },
-    }
-    if full:
-        payload["read_model"] = read_home_state(ref).get("read_model") or {}
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0
-"""
-    text = text[:start] + status + text[end:]
-    text = text.replace(
-        '    sub.add_parser("status", help="Read the exact Home and Runtime without writing")',
-        '    status = sub.add_parser("status", help="Read compact contact status; --full also reads Home/TODO/Notice history")\n'
-        '    status.add_argument("--full", action="store_true", help="Read the complete Home read model (TODO/Tasks/Notice history)")',
-        1,
+def _previous_contact_markdown(text: str) -> str:
+    return text.replace(
+        '- Manual reminder: use the installed CLI paos wake trigger and keep its request ID.',
+        '- python contact.py wake --message ... — one explicit native wake through the existing wake implementation. It does not create durable Mail/Notice and does not bypass STOP or an unconfigured target.',
     )
-    text = text.replace(
-        '        if args.command == "status":\n            return cmd_status()',
-        '        if args.command == "status":\n            return cmd_status(bool(getattr(args, "full", False)))',
-        1,
-    )
-    return text
-
-
-
-
-def _with_utf8_stdout(template: str) -> str:
-    bootstrap = (
-        "def _configure_utf8_stdout():\n"
-        "    for stream in (sys.stdout, sys.stderr):\n"
-        "        reconfigure = getattr(stream, \"reconfigure\", None)\n"
-        "        if reconfigure is not None:\n"
-        "            reconfigure(encoding=\"utf-8\")\n"
-        "\n\n"
-    )
-    return template.replace(
-        "def main(argv=None):\n    import argparse",
-        bootstrap + "def main(argv=None):\n    _configure_utf8_stdout()\n    import argparse",
-        1,
-    )
-
-
-
 
 
 def _legacy_contact_markdown(text: str) -> str:
-    return text.replace(
+    return _previous_contact_markdown(text).replace(
         "- python contact.py status — compact identity/config/STOP/receiver/contact status without reading TODO or Notice history. Read-only; bad TODO does not block it.\n"
         "- python contact.py status --full — also read the complete Home read model (Current, Tasks, Notice/recovery history, source fingerprints). Read-only; it does not mark Notice read.\n",
         "- python contact.py status — read the exact Home, current fields, source fingerprints, observed time, recovery counts, and Runtime contact. Read-only; it does not mark Notice read.\n",
     )
 
 
+def _previous_status_markdown(text: str) -> str:
+    return text.replace('thin local contact entry', 'thin local contact/wake entry')
+
+
 def _legacy_status_markdown(text: str) -> str:
-    return text.replace(
+    return _previous_status_markdown(text).replace(
         "4. Run python contact.py status for compact contact status; add --full for the live Home read model.\n",
         "4. Run python contact.py status for the live read model.\n",
     )
 
 
-def render_contact_markdown_v1(*, home_kind: str, home_id: str, project_id: str) -> str:
-    return _legacy_contact_markdown(
-        render_contact_markdown(home_kind=home_kind, home_id=home_id, project_id=project_id)
-    )
+# Fingerprints of the exact public v1/v2 templates before retiring direct wake.
+_LEGACY_CONTACT_PY = {
+    "9e64e3f51e6485eaa704b5ba7f7a3cb0aac94029616128cdbd5c6990f9662695",
+    "81cd26b9d4eb131fa785861cb5195af46598a5e556da6a414f773ec7e388882d",
+}
 
 
-def render_status_markdown_v1(*, home_kind: str, home_id: str, project_id: str) -> str:
-    return _legacy_status_markdown(
-        render_status_markdown(home_kind=home_kind, home_id=home_id, project_id=project_id)
+def _is_legacy_contact_py(text: str, *, home_kind: str, home_id: str,
+                          project_id: str, installation_file: str) -> bool:
+    for field, value in (("HOME_KIND", home_kind), ("HOME_ID", home_id), ("PROJECT_ID", project_id)):
+        text = text.replace(f"\n{field} = {value!r}\n", f"\n{field} = __{field}__\n", 1)
+    origin = 'os.environ.get("PAOS_INSTALLATION_FILE") or '
+    text = text.replace(
+        origin + repr(str(installation_file or "")) + " or str(",
+        origin + "__INSTALL_FILE__ or str(", 1,
     )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() in _LEGACY_CONTACT_PY
 
 
 def refresh_generated_contact_py(
@@ -1029,10 +933,6 @@ def refresh_generated_contact_py(
     """Replace only exact legacy generated contact.py; keep manual edits."""
     home_path = Path(home_path)
     target = home_path / "contact.py"
-    legacy = render_contact_py_v1(
-        home_kind=home_kind, home_id=home_id, project_id=project_id,
-        installation_file=installation_file,
-    )
     current = render_contact_py(
         home_kind=home_kind, home_id=home_id, project_id=project_id,
         installation_file=installation_file,
@@ -1043,27 +943,31 @@ def refresh_generated_contact_py(
         return {"status": "missing", "path": str(target)}
     except (OSError, UnicodeError):
         return {"status": "unreadable", "path": str(target)}
-    if text not in {legacy, current}:
+    if text != current and not _is_legacy_contact_py(
+        text, home_kind=home_kind, home_id=home_id, project_id=project_id,
+        installation_file=installation_file,
+    ):
         return {"status": "modified", "path": str(target)}
     py_status = "current" if text == current else "updated"
     if py_status == "updated":
         temporary = target.with_name(f".{target.name}.staging-{__import__('uuid').uuid4().hex}")
         temporary.write_text(current, encoding="utf-8", newline="\n")
         temporary.replace(target)
+    identity = {"home_kind": home_kind, "home_id": home_id, "project_id": project_id}
+    contact_doc = render_contact_markdown(**identity)
+    status_doc = render_status_markdown(**identity)
     docs = {
         "contact_md": (
-            home_path / "CONTACT.md",
-            render_contact_markdown_v1(home_kind=home_kind, home_id=home_id, project_id=project_id),
-            render_contact_markdown(home_kind=home_kind, home_id=home_id, project_id=project_id),
+            home_path / "CONTACT.md", contact_doc,
+            {_legacy_contact_markdown(contact_doc), _previous_contact_markdown(contact_doc)},
         ),
         "status_md": (
-            home_path / "STATUS.md",
-            render_status_markdown_v1(home_kind=home_kind, home_id=home_id, project_id=project_id),
-            render_status_markdown(home_kind=home_kind, home_id=home_id, project_id=project_id),
+            home_path / "STATUS.md", status_doc,
+            {_legacy_status_markdown(status_doc), _previous_status_markdown(status_doc)},
         ),
     }
     files: dict[str, Any] = {"contact_py": {"status": py_status, "path": str(target)}}
-    for label, (path, legacy_text, current_text) in docs.items():
+    for label, (path, current_text, legacy_texts) in docs.items():
         try:
             observed = path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -1074,7 +978,7 @@ def refresh_generated_contact_py(
             continue
         if observed == current_text:
             files[label] = {"status": "current", "path": str(path)}
-        elif observed == legacy_text:
+        elif observed in legacy_texts:
             temporary = path.with_name(f".{path.name}.staging-{__import__('uuid').uuid4().hex}")
             temporary.write_text(current_text, encoding="utf-8", newline="\n")
             temporary.replace(path)
@@ -1082,22 +986,6 @@ def refresh_generated_contact_py(
         else:
             files[label] = {"status": "modified", "path": str(path)}
     return {"status": py_status, "path": str(target), "files": files}
-
-
-CONTACT_PY_TEMPLATE_V1 = _with_utf8_stdout(CONTACT_PY_TEMPLATE_V1)
-CONTACT_PY_TEMPLATE = _contact_template_v2(CONTACT_PY_TEMPLATE_V1)
-
-
-def render_contact_py_v1(
-    *, home_kind: str, home_id: str, project_id: str, installation_file: str = ""
-) -> str:
-    return (
-        CONTACT_PY_TEMPLATE_V1
-        .replace("__HOME_KIND__", repr(home_kind))
-        .replace("__HOME_ID__", repr(home_id))
-        .replace("__PROJECT_ID__", repr(project_id))
-        .replace("__INSTALL_FILE__", repr(str(installation_file or "")))
-    )
 
 
 def render_contact_py(
@@ -1124,7 +1012,7 @@ def render_contact_markdown(*, home_kind: str, home_id: str, project_id: str) ->
         "## Commands\n\n"
         "- python contact.py status — compact identity/config/STOP/receiver/contact status without reading TODO or Notice history. Read-only; bad TODO does not block it.\n"
         "- python contact.py status --full — also read the complete Home read model (Current, Tasks, Notice/recovery history, source fingerprints). Read-only; it does not mark Notice read.\n"
-        "- python contact.py wake --message ... — one explicit native wake through the existing wake implementation. It does not create durable Mail/Notice and does not bypass STOP or an unconfigured target.\n"
+        "- Manual reminder: use the installed CLI paos wake trigger and keep its request ID.\n"
         "- python contact.py notify --message-id <id> — internal Project Agent path; keeps the existing durable activation-intent behavior. Does not mark Notice read or directly wake the Runtime.\n"
         "- python contact.py notify --caller <id> --message-id <external-id> [--remind] [--token-stdin] — authorized external caller for this exact Home (Project or Rooter); persists/uses the existing Notice and wakes once only with remind permission.\n"
         "- python contact.py prepare — status/preflight only. It never fabricates a SessionStart event, copies native credentials, or claims a new receiver is prepared.\n"
@@ -1157,7 +1045,7 @@ def render_status_markdown(*, home_kind: str, home_id: str, project_id: str) -> 
         "- TODO.md — current work facts and task-level refs.\n"
         "- mailbox/ — durable inputs.\n"
         "- notices/ — Notice and read/handled sidecars.\n"
-        "- CONTACT.md + contact.py — thin local contact/wake entry.\n\n"
+        "- CONTACT.md + contact.py — thin local contact entry.\n\n"
         "The live read model reports observed_at, source fingerprints, current fields, read-pending recovery items, and explicit missing/filter scope. This page itself is not an acceptance receipt.\n"
     )
 

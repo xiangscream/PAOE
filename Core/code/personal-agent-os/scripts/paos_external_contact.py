@@ -9,9 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
-import subprocess
-import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,11 +178,6 @@ def external_message_id(caller_id: str, home_ref: dict[str, Any], external_id: s
     return "ext-" + _sha256(key)[:40]
 
 
-def _cli() -> list[str]:
-    return [sys.executable, "-X", "utf8", "-B", str(Path(__file__).with_name("paos.py"))]
-
-
-
 def find_external_notice(home_ref: dict[str, Any], message_id: str) -> dict[str, Any] | None:
     from paos_notice import list_notices
 
@@ -220,6 +212,45 @@ def ensure_activation(home_ref: dict[str, Any], message_id: str, purpose: str) -
 
 def _mail_path(home_ref: dict[str, Any], message_id: str) -> Path:
     return Path(str(home_ref["home_path"])) / "mailbox" / f"{message_id}.md"
+
+
+def _remind_external(
+    installation_file: str | Path, home_ref: dict[str, Any], message_id: str,
+) -> dict[str, Any]:
+    from paos_attention_service import AttentionServiceProblem, read_source_status
+    from paos_contact import load_native_targets
+    from paos_wake_delivery import deliver, delivery_data, read_reminder, target_for_home
+
+    home_id = home_ref["home_id"]
+    root = Path(home_ref["project_root"] if home_ref["home_kind"] == "project_agent"
+                else home_ref["home_path"])
+    data = delivery_data(root, installation_file)
+    source = f"mail:{message_id}"
+    prior = read_reminder(data, home_id, source)
+    if prior is not None:
+        return {**prior, "replayed": True}
+
+    try:
+        original = read_source_status(home_ref=home_ref, source_kind="mail", source_ref=message_id,
+                                      installation_file=str(installation_file))
+    except AttentionServiceProblem as error:
+        return {"state": "not_submitted", "reason": error.code, "accepted": False}
+    notice = original.get("notice", {})
+    if not notice or notice.get("archived") or notice.get("state") == "handled":
+        return {"state": "not_submitted", "reason": "wake_source_not_pending", "accepted": False}
+    old_id = f"external-remind-{message_id}"
+    if any(request["activation_request_id"] == old_id
+           for request in notice.get("activation_requests", ())):
+        return {"state": "not_submitted", "reason": "historical_reminder",
+                "accepted": False, "replayed": True, "retry": False}
+
+    targets = load_native_targets(root, installation_path=installation_file)
+    target = target_for_home(targets, home_id, installation_file)
+    if target and str(target.get("project_id") or "") not in {"", home_ref["project_id"]}:
+        return {"state": "not_submitted", "reason": "native_target_project_mismatch", "accepted": False}
+    return deliver(data, home_id, source, target,
+                   f"收到外部来信。请从本人工位读取 Mail {message_id}。",
+                   source_refs=(source,))
 
 
 def send_external(
@@ -311,13 +342,18 @@ def send_external(
             if same:
                 if rate_token is not None:
                     _release_rate(grant["data_root"], caller_id, rate_token)
-                return {"schema": "paos-external-contact/v1", "action": "send",
-                        "home": home_ref, "message_id": message_id,
-                        "mail_state": "already_delivered"}
-        raise ExternalContactProblem(code, str(error)) from error
+                delivered = {"mail_state": "already_delivered"}
+            else:
+                raise ExternalContactProblem(code, str(error)) from error
+        else:
+            raise ExternalContactProblem(code, str(error)) from error
     result = {"schema": "paos-external-contact/v1", "action": "send", "home": home_ref, "message_id": message_id, **delivered}
     if remind:
-        result["remind"] = {"state": "not_implemented_in_direct_path"}
+        if result["mail_state"] in {"deleted", "archived"}:
+            result["remind"] = {"state": "not_submitted", "reason": "wake_source_not_pending",
+                                "accepted": False}
+        else:
+            result["remind"] = _remind_external(installation_file, home_ref, message_id)
     return result
 
 
@@ -381,5 +417,5 @@ def notify_external(
     return {
         "schema": "paos-external-contact/v1", "action": "notify",
         "home": home_ref, "message_id": message_id, "notice": notice,
-        "remind": {"state": "not_implemented_in_direct_path"} if remind else None,
+        "remind": _remind_external(installation_file, home_ref, message_id) if remind else None,
     }
