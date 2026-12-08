@@ -96,7 +96,8 @@ registration alone does not claim a reread or business completion.
 | `paos_team_overview.py` | Derive PROJECTS/TEAM overview from Registry and files | Read-derived, not manually duplicated roster |
 | `paos.py` team/peers `--summary` | Explicit compact structured roster for colleague lookup | Default full JSON/text unchanged; summary omits history and points to original paths |
 | `paos_cat_cli.py`, `paos_cat_activation.py`, `paos_external_contact.py` | Explicit CAT/cross-agent communication adapter | No implicit CAT server |
-| `paos_contact.py`, `paos_contact_package.py`, `paos_wakeup.py` | Registered native target, STOP, wake handling | Unknown delivery is not a negative receipt |
+| `paos_contact.py`, `paos_contact_package.py`, `paos_wakeup.py` | Registered native target, Contact generation and status | Manual reminders enter through `paos wake trigger` |
+| `paos_external_contact.py`, `paos_wake_delivery.py` | Authorized external Mail and the shared reminder ledger | Replays return the original delivery result |
 | `runtime_injection.py`, `codex_receiver_session_start.py` | One explicit submission and preparation from the manual Desktop Owner or trusted native Hook identity/current connection, scoped to that check and child | Never borrow another Home's thread/token or copy a receiver secret into Contact |
 | `wakeup_native/codex_transport.py` | One installation-scoped Windows application connection, published by real Owner preparation and read before a new reminder | Fixed receiver caller; verified live host; no retry after native submission |
 | `paos_cat_relay_windows.py`, `paos_cat_relay_wsl_client.py` | Explicit Windows/WSL CAT transport | No background poll or automatic fallback |

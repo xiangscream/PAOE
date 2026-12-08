@@ -2,7 +2,7 @@
 
 旧的 Wake 驱动编排、attempt 状态机、重试轮询全部退役；本文件只承接：
 - Contact native-target 配置（runtime/base_url/session_id/stop_file/…）的读写；
-- `trigger_wake` 走独立原生注入工具（`runtime_injection.inject`）；
+- 原生提醒通过 `paos_wake_delivery` 统一记账并调用驱动。
 
 历史 attempt/uncertain/binding 原件在磁盘保留，可读但不参与当前运行判断。
 """
@@ -19,13 +19,11 @@ from typing import Any
 
 from paos_contact import load_native_targets, save_native_targets
 from paos_installation import effective_data_root, load_installation_descriptor
-from runtime_injection import InjectionError, inject as native_inject
 
 
 WAKE_BINDING_SCHEMA = "paos-wake-binding/v1"
 WAKE_STATUS_SCHEMA = "paos-wake-status/v1"
 WAKE_ACTION_SCHEMA = "paos-wake-action/v1"
-WAKE_SOURCE_KINDS = {"mail", "cat", "manual", "system"}
 DEFAULT_WAKE_PROMPT = "检查 Workstation mailbox 或 CAT，并从当前工位继续。"
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,159}$")
 
@@ -230,51 +228,6 @@ def wake_status(root: Path, agent_id: str,
         "activation": None,
         "native_turn": {"state": "not_observed"},
     }
-
-
-def trigger_wake(
-    *,
-    root: Path,
-    agent_id: str,
-    wake_prompt: str = "检查 Workstation mailbox 或 CAT，并从当前工位继续。",
-    source_kind: str = "manual",
-    attempt_id: str = "",
-    installation_path: str | Path | None = None,
-) -> dict[str, Any]:
-    """一次原生注入：只受 configured target 与明确 STOP 影响；失败如实暴露。"""
-    root = Path(root)
-    agent_id = _validate_id(agent_id, label="agent_id")
-    if str(source_kind or "").strip() not in WAKE_SOURCE_KINDS:
-        raise WakeProblem(
-            "wake_source_kind_invalid",
-            f"不支持的 source kind：{source_kind}",
-            {"source_kind": source_kind},
-        )
-    target = native_target(root, agent_id, installation_path=installation_path)
-    if target is None:
-        raise WakeProblem(
-            "wake_binding_missing",
-            f"Agent 未配置 Contact 原生 target：{agent_id}",
-            {"agent_id": agent_id},
-        )
-    if str(source_kind or "").strip() in {"manual", "system"} and not str(attempt_id or "").strip():
-        stable_key = new_attempt_id()
-        try:
-            result = native_inject(target=target, message=str(wake_prompt or DEFAULT_WAKE_PROMPT), model=None)
-        except (InjectionError, ValueError) as exc:
-            raise WakeProblem(
-                "wake_native_rejected",
-                f"原生注入被拒绝：{exc}",
-                {"agent_id": agent_id, "error_type": type(exc).__name__},
-            ) from exc
-        return {"schema": WAKE_ACTION_SCHEMA, "action": "trigger", "at": utc_now_iso(), "attempt_id": stable_key, "state": "native_accepted", "receipt": result}
-    raise WakeProblem("wake_source_kind_irrelevant", f"不支持的 source kind：{source_kind}", {"source_kind": source_kind})
-
-
-def new_attempt_id() -> str:
-    import uuid
-
-    return uuid.uuid4().hex
 
 
 def stop_wakeup(root: Path, agent_id: str,

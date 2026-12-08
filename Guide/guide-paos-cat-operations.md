@@ -300,7 +300,9 @@ python -X utf8 -B $contactPackageScript '<本人Sxxx>' --installation-file $cont
 
 已有同名文件不覆盖，已有人工内容不因安装而重写。三份文件都只落在准确 Home；Rooter 包不绑定 Project。它们调用安装 Source 中已有共享实现，不复制 driver、token、PID、native credential 或第二套规则。代码候选存在不等于真实 Home 已安装；实际安装、读回和采用仍以安装记录及真实结果为准。
 
-运行 `python <Home>/contact.py status` 读取准确 Home 的共享读面、联系状态与 `capabilities`。`send/notify` 的调用方条件统一读现行调用方授权。正常成员交接使用 `agent send --remind`；薄入口沿用原权限与 Contact/Notice 语义。
+运行 `python <Home>/contact.py status` 读取准确 Home 的共享读面、联系状态与 `capabilities`。正常成员交接用 `paos agent send --remind`，单次手工提醒用 `paos wake trigger <project> <agent> --prompt <正文>`，回执带请求号。外部调用方继续用本工位 `contact.py send/notify` 和原授权，声明 `--remind` 时复用同一 Mail 来源的投递回执。普通外部 `send` 只持久投递。
+
+安装采用时对旧生成联系包运行同一命令并加 `--refresh-generated`。匹配旧模版的脚本与说明更新，人工修改的文件留给工位所有者比对。逐项回读 `package.files`、`contact.py status` 和 `paos wake trigger --help`。读取与刷新阶段均无需发送提醒。
 
 `STATUS.md` 只是稳定导航和读面入口，不是第二个 Current/TODO 或验收权威。需要真实事实时回到准确 Home 的 TODO、Notice、原输入、成果及共享 read service；页面显示来源、指纹、观察时点、恢复集合和过滤/缺失范围时，以这些原件为准。
 

@@ -2401,9 +2401,8 @@ def execute_wake(
 
     prepare-current prepares only the caller's registered Codex receiver.
     bind/unbind/status operate the Contact native-target store (no attempt
-    machine); trigger calls the standalone native injection tool; probe/
-    recover/stop/test are explicitly retired. The original reasons stay
-    visible instead of silently becoming empty lists.
+    machine); trigger writes to the shared delivery ledger. STOP blocks
+    subsequent reminders using the existing Contact marker.
 
     Home-type routing: the installation-registered Rooter Home reads/writes
     only its own native-target store (no Project Session lookup or creation);
@@ -2496,10 +2495,6 @@ def execute_wake(
                 "activation": None,
                 "native_turn": {"state": "not_observed"},
             }
-        if args.wake_command == "probe":
-            return {"ok": True, "schema": "paos-wake-action/v1", "action": "probe", "state": "retired", "note": "探测退役：不自动启动/探测 Harness，状态保持 unknown。"}
-        if args.wake_command == "recover":
-            return {"ok": True, "schema": "paos-wake-action/v1", "action": "recover", "state": "retired", "note": "恢复重试退役；如需提醒请走独立注入工具。"}
         if args.wake_command == "stop":
             targets = load_native_targets(root, installation_path=installation_path) or {}
             target = _native_target_for_home(targets, args.agent_id)
@@ -2525,8 +2520,6 @@ def execute_wake(
                     note="DSH STOP 只阻止后续注入；接收器不支持取消已运行回合。",
                 )
             return result
-        if args.wake_command == "test":
-            return {"ok": True, "schema": "paos-wake-action/v1", "action": "test", "state": "retired", "note": "试唤醒退役；不额外发模型测试请求。"}
         if args.wake_command == "trigger":
             message = text_arg(args.prompt, "wake prompt") or DEFAULT_WAKE_PROMPT
             native_model = None
