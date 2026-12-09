@@ -1,15 +1,21 @@
 """TODO completion through public commands and the resident observer."""
 
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
+from io import StringIO
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
 import test_default_completion_cleanup as mail_fixture
+import test_headless as rooter_fixture
 import test_phase_stage as stage_fixture
+from paos_attention_service import resolve_home_by_registry
 from paos_mint import MintRunner
+from paos_mint_closeout import observer_snapshot
 from paos_presence import report
 from paos_stage import render
-from paos_todo import read_todo
+from paos_todo import read_todo, render_todo
 
 
 class MintCloseoutTests(unittest.TestCase):
@@ -166,3 +172,56 @@ class MintCloseoutTests(unittest.TestCase):
         self.assertEqual(hint["task_id"], task_id)
         self.assertEqual(fixture.f.call("mint", "closeout-status", "S002")[1]["events"][0]["status"],
                          "presented")
+
+
+class RooterCloseoutTests(unittest.TestCase):
+    def test_normal_rooter_resume_returns_closeout_and_read_only_show_does_not(self):
+        fixture = rooter_fixture.HeadlessTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        home = resolve_home_by_registry("rooter-001", installation_file=str(fixture.install))
+        todo = Path(home["home_path"]) / "TODO.md"
+        show = ("attention", "rooter-show")
+        status = ("mint", "closeout-status", "rooter-001")
+        for output_format in ("json", "plain"):
+            with self.subTest(output_format=output_format):
+                task_id = "T-" + output_format
+                todo.write_text(render_todo(home_kind="rooter", home_id="rooter-001",
+                    project_id="", objective="Review", next_action="Read report",
+                    tasks=[dict(id=task_id, title="Finish report", state="doing")]),
+                    encoding="utf-8")
+                observer_snapshot(fixture.data, home)
+                doc = read_todo(todo)
+                doc["tasks"][0]["state"] = "done"
+                todo.write_text(render(doc), encoding="utf-8")
+                observer_snapshot(fixture.data, home)
+                before_todo = todo.read_bytes()
+                self.assertNotIn("closeout_hints", fixture.call(*show)[1])
+                self.assertEqual(fixture.call(*status)[1]["events"][0]["status"], "pending")
+                with patch("codex_receiver_session_start.prepare_current",
+                           return_value="receiver_prepare_unavailable: fixture"):
+                    failed = fixture.call(*show, "--resume")[1]
+                    self.assertFalse(failed["receiver_preparation"]["ok"])
+                    self.assertNotIn("closeout_hints", failed)
+                self.assertEqual(fixture.call(*status)[1]["events"][0]["status"], "pending")
+                with patch("codex_receiver_session_start.prepare_current",
+                           return_value="receiver_prepare_reused: fixture"):
+                    if output_format == "json":
+                        result = fixture.call(*show, "--resume")[1]
+                        self.assertTrue(result["receiver_preparation"]["ok"])
+                        hint, = result["closeout_hints"]
+                        self.assertEqual(hint["task_id"], task_id)
+                        self.assertEqual(hint["todo"], str(todo))
+                        self.assertTrue(hint["excerpt"])
+                    else:
+                        out, err = StringIO(), StringIO()
+                        with redirect_stdout(out), redirect_stderr(err):
+                            code = rooter_fixture.paos.main(["--installation-file", str(fixture.install),
+                                                           *show, "--resume"])
+                        self.assertEqual(code, 0, err.getvalue())
+                        self.assertIn("closeout_hints", out.getvalue())
+                        self.assertIn(task_id, out.getvalue())
+                        self.assertIn("查看本段收尾", out.getvalue())
+                    self.assertNotIn("closeout_hints", fixture.call(*show, "--resume")[1])
+                self.assertEqual(fixture.call(*status)[1]["events"][0]["status"], "presented")
+                self.assertEqual(todo.read_bytes(), before_todo)

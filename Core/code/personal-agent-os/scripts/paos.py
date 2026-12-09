@@ -683,13 +683,8 @@ def _execute_orient_read(
         payload["staff_number"] = label
     receiver = None
     if getattr(args, "resume_owner", False):
-        receiver = _prepare_resume_receiver(installation_path, ref)
-        payload["receiver_preparation"] = receiver
-        if receiver["ok"]:
-            from paos_mint_closeout import on_resume
-            hints = on_resume(effective_data_root(load_installation_descriptor(installation_path)), ref)
-            if hints:
-                payload["closeout_hints"] = hints
+        payload.update(_resume_owner(installation_path, ref))
+        receiver = payload["receiver_preparation"]
     if args.json_output:
         return payload
     originals = render_recovery_read(payload)
@@ -697,6 +692,18 @@ def _execute_orient_read(
         from paos_mint_closeout import render_hints
         originals += "\n\n" + render_hints(hints)
     return f"{receiver['systemMessage']}\n\n{originals}" if receiver else originals
+
+
+def _resume_owner(installation_path, home):
+    receiver = _prepare_resume_receiver(installation_path, home)
+    result = {"receiver_preparation": receiver}
+    if receiver["ok"]:
+        from paos_mint_closeout import on_resume
+
+        data = effective_data_root(load_installation_descriptor(installation_path))
+        if hints := on_resume(data, home):
+            result["closeout_hints"] = hints
+    return result
 
 
 def _prepare_resume_receiver(installation_path, home):
@@ -2042,7 +2049,7 @@ def execute_attention(
             if args.attention_command == "rooter-show":
                 result = {"ok": True, **attention_read_home_state(home_ref)}
                 if getattr(args, "resume_owner", False):
-                    result["receiver_preparation"] = _prepare_resume_receiver(installation_path, home_ref)
+                    result.update(_resume_owner(installation_path, home_ref))
                 return result
             if args.attention_command == "rooter-archive-input":
                 return {
