@@ -683,12 +683,27 @@ def _execute_orient_read(
         payload["staff_number"] = label
     receiver = None
     if getattr(args, "resume_owner", False):
-        receiver = _prepare_resume_receiver(installation_path, ref)
-        payload["receiver_preparation"] = receiver
+        payload.update(_resume_owner(installation_path, ref))
+        receiver = payload["receiver_preparation"]
     if args.json_output:
         return payload
     originals = render_recovery_read(payload)
+    if hints := payload.get("closeout_hints"):
+        from paos_mint_closeout import render_hints
+        originals += "\n\n" + render_hints(hints)
     return f"{receiver['systemMessage']}\n\n{originals}" if receiver else originals
+
+
+def _resume_owner(installation_path, home):
+    receiver = _prepare_resume_receiver(installation_path, home)
+    result = {"receiver_preparation": receiver}
+    if receiver["ok"]:
+        from paos_mint_closeout import on_resume
+
+        data = effective_data_root(load_installation_descriptor(installation_path))
+        if hints := on_resume(data, home):
+            result["closeout_hints"] = hints
+    return result
 
 
 def _prepare_resume_receiver(installation_path, home):
@@ -1675,8 +1690,9 @@ def _todo_write_receipt(write_result: dict[str, Any]) -> dict[str, Any]:
         },
         "written_sha_tier": write_result.get("written_sha_tier"),
     }
-    if "projection" in write_result:
-        receipt["projection"] = write_result["projection"]
+    for field in ("projection", "closeout_hints"):
+        if field in write_result:
+            receipt[field] = write_result[field]
     return receipt
 
 
@@ -2033,7 +2049,7 @@ def execute_attention(
             if args.attention_command == "rooter-show":
                 result = {"ok": True, **attention_read_home_state(home_ref)}
                 if getattr(args, "resume_owner", False):
-                    result["receiver_preparation"] = _prepare_resume_receiver(installation_path, home_ref)
+                    result.update(_resume_owner(installation_path, home_ref))
                 return result
             if args.attention_command == "rooter-archive-input":
                 return {
@@ -2117,6 +2133,7 @@ def execute_attention(
                             expected_fingerprint=getattr(
                                 args, "expected_fingerprint", None
                             ),
+                            closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
                         )
                     ),
                 }
@@ -2266,6 +2283,7 @@ def execute_attention(
                             expected_fingerprint=getattr(
                                 args, "expected_fingerprint", None
                             ),
+                            closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
                         )
                     ),
                 }
@@ -2606,7 +2624,7 @@ def _cleanup_mail_result(result, args, installation):
                          getattr(args, "preserved_ref", None), installation=installation)
                          if result.get("task_state") == "done"
                          else {"complete": False, "state": "task_unfinished", "task_id": result["task_id"]})
-    return with_guidance_hint(result, "result")
+    return result if result.get("closeout_hints") else with_guidance_hint(result, "result")
 
 
 def execute_mail(
@@ -2620,6 +2638,9 @@ def execute_mail(
     if original_agent_id:
         args.agent_id, agent_aliases = _canonical_identity_and_aliases(
             original_agent_id, installation_path)
+    if args.mail_command in {"result", "rooter-result"}:
+        installation_path = installation_path or resolve_installation_path(getattr(args, "installation_file", None))
+        closeout_data = effective_data_root(load_installation_descriptor(installation_path))
     if args.mail_command in {"rooter-claim", "rooter-result"}:
         home = _registered_rooter_home(
             installation_path or resolve_installation_path(
@@ -2633,7 +2654,8 @@ def execute_mail(
             home=home, message_id=str(args.message_id),
             result=text_arg(args.result, "mail result", required=True),
             task_id=str(getattr(args, "task", "") or ""),
-            artifact_ref=str(getattr(args, "artifact_ref", "") or ""))}
+            artifact_ref=str(getattr(args, "artifact_ref", "") or ""),
+            closeout_data=closeout_data)}
         return _cleanup_mail_result(result, args, installation_path)
     project = registry.read(args.project_id)
     root_raw = str(
@@ -2668,6 +2690,7 @@ def execute_mail(
                     result=text_arg(args.result, "mail result", required=True),
                     task_id=str(getattr(args, "task", "") or ""),
                     artifact_ref=str(getattr(args, "artifact_ref", "") or ""),
+                    closeout_data=closeout_data,
                     recipient_aliases=agent_aliases,
                 ),
             }

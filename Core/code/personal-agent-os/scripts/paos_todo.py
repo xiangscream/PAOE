@@ -459,16 +459,17 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
 
 
 def write_todo(path: Path, text: str, *, create_only: bool = False,
-               expected_fingerprint: str | None = None) -> None:
-    """Validate the whole candidate, then publish under the Home TODO lock.
+               expected_fingerprint: str | None = None, closeout_data=None,
+               accepted_task="") -> list:
+    """Validate and publish TODO before recording any synchronous closeout hints.
 
     Compare the caller's SHA-256 with the live file to detect a human edit
     made after reading. This is file-level optimistic concurrency, like CAS.
     """
     candidate = parse_todo(text)
     with todo_lock(path):
-        if Path(path).is_file():
-            previous = read_todo(Path(path))
+        previous = read_todo(Path(path)) if Path(path).is_file() else None
+        if previous is not None:
             old = {t['id']: t for t in previous['tasks']}
             changed = False
             for task in candidate['tasks']:
@@ -478,8 +479,23 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
                 text = render_todo(home_kind=candidate['home_kind'], home_id=candidate['home_id'],
                     project_id=candidate['project_id'], pinned=candidate['pinned'],
                     tasks=candidate['tasks'], **candidate['current'])
-        _write_locked(Path(path), text.encode("utf-8"), create_only=create_only,
-                      expected_fingerprint=expected_fingerprint)
+        data = text.encode("utf-8")
+        if closeout_data is None:
+            _write_locked(Path(path), data, create_only=create_only,
+                          expected_fingerprint=expected_fingerprint)
+            return []
+
+        from paos_mint import ledger
+        from paos_mint_closeout import observe
+
+        # Serialize observation with the official write so the watcher cannot
+        # reserve the same completion before the positive CLI receipt.
+        with ledger(closeout_data) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _write_locked(Path(path), data, create_only=create_only,
+                          expected_fingerprint=expected_fingerprint)
+            return observe(db, candidate, todo_path=path, previous=previous,
+                           presented=True, accepted_task=accepted_task)
 
 
 def arm_checkpoints(task, entry):

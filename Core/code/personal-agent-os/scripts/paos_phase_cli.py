@@ -250,7 +250,16 @@ def execute_phase(args, installation, identity, cat_client):
         return result
 
     if args.command == "context":
-        return phase()
+        result = phase()
+        if result["ok"] and args.reason == "resume" and not args.task and not args.source:
+            from paos_mint_closeout import on_resume, render_hints
+
+            hints = on_resume(data, home)
+            if hints:
+                result["closeout_hints"] = hints
+                result["documents"].append({"kind": "closeout", "path": str(Path(home["home_path"]) / "TODO.md"),
+                                            "version": hints[-1]["event_id"], "body": render_hints(hints)})
+        return result
     checked = phase()
     if not checked["ok"]:
         return _stage_failure(checked, args)

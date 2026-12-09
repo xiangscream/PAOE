@@ -751,6 +751,7 @@ def write_home_todo(
     home_ref: dict[str, Any],
     text: str,
     expected_fingerprint: str | None = None,
+    closeout_data=None,
 ) -> dict[str, Any]:
     """Validate identity before atomically replacing the Home owner's TODO v4."""
     try:
@@ -810,12 +811,13 @@ def write_home_todo(
             )
     path = todo_path(ref)
     try:
-        write_todo(path, text, expected_fingerprint=expected_fingerprint)
+        closeouts = write_todo(path, text, expected_fingerprint=expected_fingerprint,
+                               closeout_data=closeout_data)
         todo = read_todo(path)
     except TodoProblem as problem:
         raise _map_problem(problem) from problem
     return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref, "todo": todo,
-            "written_sha_tier": "semantic"}
+            "written_sha_tier": "semantic", **({"closeout_hints": closeouts} if closeouts else {})}
 
 
 # Current is only short-lived responsibility; long requirements live in Pinned

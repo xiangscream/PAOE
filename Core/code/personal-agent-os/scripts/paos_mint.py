@@ -271,11 +271,13 @@ class MintRunner:
         return {Path(h['home_path']) for h in self.homes.values()} | {self.data / 'project-registry/projects'}
 
     def refresh(self):
+        from paos_mint_closeout import observer_snapshot
+
         self.homes = registered_homes(self.installation, self.emit)
         self.docs = {}
         for ident, home in self.homes.items():
             try:
-                doc = home_todo(home)
+                doc = observer_snapshot(self.data, home)
             except (OSError, ValueError, TodoProblem) as error:
                 self.emit({'home': ident, 'status': 'unavailable', 'error': str(error)})
                 continue
@@ -503,6 +505,16 @@ class MintRunner:
                     finish(self.data, target, 'source:' + shared, receipt)
                 self.emit(row)
                 rows.append(row)
+        from paos_mint_closeout import pending_homes, wake_pending
+
+        for target in pending_homes(self.data):
+            if ((only_home is not None and target != only_home) or target not in self.docs
+                    or target in groups or target in self.paused or (self.data / 'mint-paused' / target).is_file()):
+                continue
+            row = wake_pending(self.data, self.installation, self.homes[target], self.wake)
+            if row is not None:
+                self.emit(row)
+                rows.append(row)
         return rows
 
 
@@ -544,6 +556,8 @@ def add_parser(sub):
     clear_gate.add_argument('--task', required=True)
     presence_status = commands.add_parser('presence-status', help='Read the bound session state and last automatic attempt')
     presence_status.add_argument('home')
+    closeout_status = commands.add_parser('closeout-status', help='Read persisted TODO closeout events and delivery outcomes')
+    closeout_status.add_argument('home')
     node = commands.add_parser('node-register', help='Register an explicit business checkpoint')
     node.add_argument('home')
     node.add_argument('--task', required=True)
@@ -562,6 +576,11 @@ def add_parser(sub):
 
 
 def execute(args, installation):
+    if args.mint_command == 'closeout-status':
+        from paos_mint_closeout import read_events
+        home = resolve_home_by_registry(args.home, installation_file=str(installation))
+        data = effective_data_root(load_installation_descriptor(installation))
+        return {'ok': True, 'home': home['home_id'], 'events': read_events(data, home['home_id'])}
     if args.mint_command == 'reload-list':
         from paos_presence import bound_target, pending_reload
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
