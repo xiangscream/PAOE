@@ -183,6 +183,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(task_snapshot(home, "T1")[3]["state"], "doing")
         result = accept_task(home, "S042", args, self.client, resolve, data)
         self.assertTrue(result["current_updated"])
+        self.assertEqual(result["closeout_hints"][0]["scope"], "accepted")
         _, _, doc, task = task_snapshot(home, "T1")
         self.assertEqual(task["state"], "done")
         self.assertEqual(doc["current"]["context_refs"], ["plan.md"])
@@ -190,7 +191,9 @@ class PlanTests(unittest.TestCase):
         self.assertFalse(doc["current"]["inflight"] or doc["current"]["waiting"])
         self.assertNotEqual(doc["current"]["next_action"], "Continue")
         (self.project / "b.md").rename(self.project / "archived-b.md")
-        self.assertTrue(accept_task(home, "S042", args, self.client, resolve, data)["replayed"])
+        replay = accept_task(home, "S042", args, self.client, resolve, data)
+        self.assertTrue(replay["replayed"])
+        self.assertNotIn("closeout_hints", replay)
         (self.project / "a.md").write_bytes(b"other")
         with self.assertRaisesRegex(ValueError, "内容版本"):
             accept_task(home, "S042", args, self.client, resolve, data)

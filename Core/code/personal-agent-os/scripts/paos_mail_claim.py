@@ -1,4 +1,4 @@
-﻿"""Quiet Mail claim and result linkage to the recipient's TODO v4.
+"""Quiet Mail claim and result linkage to the recipient's TODO v4.
 
 Claim checks the exact source Notice before touching TODO. Result only closes a
 Task that was auto-created for this source; a pre-existing broad Task is never
@@ -170,7 +170,7 @@ def _exact_waiting(value: str, task_id: str, message_id: str) -> bool:
 
 def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
                 message_id: str, result: str, task_id: str = "",
-                artifact_ref: str = "",
+                artifact_ref: str = "", closeout_data=None,
                 recipient_aliases: set[str] | None = None) -> dict[str, Any]:
     resolution = normalize_notice_resolution(result)
     read = attention_read_project_mail_input(
@@ -228,6 +228,7 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
     if _exact_waiting(waiting, task_id, message_id):
         waiting = ""
         changed = True
+    closeouts = []
     if changed:
         text = render_todo(
             home_kind=doc["home_kind"], home_id=doc["home_id"],
@@ -238,12 +239,14 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
             context_refs=doc["current"].get("context_refs", []),
             result_refs=doc["current"].get("result_refs", []),
             updated_at=doc["current"].get("updated_at", ""), tasks=doc["tasks"])
-        write_todo(todo_path, text, expected_fingerprint=fingerprint)
+        closeouts = write_todo(todo_path, text, expected_fingerprint=fingerprint,
+                               closeout_data=closeout_data)
     handled = attention_handle_mail_input(
         root=root, project=project, agent_id=agent_id, message_id=message_id,
         resolution=resolution, action_ref=task_id,
         recipient_aliases=recipient_aliases)
     return {
+        **({"closeout_hints": closeouts} if closeouts else {}),
         "schema": "paos-mail-result/v1", "message_id": message_id,
         "home": home, "task_id": task_id,
         "task_state": selected.get("state"), "task_changed": changed,
@@ -310,7 +313,7 @@ def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
 
 
 def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
-                       task_id: str = "", artifact_ref: str = "") -> dict[str, Any]:
+                       task_id: str = "", artifact_ref: str = "", closeout_data=None) -> dict[str, Any]:
     resolution = normalize_notice_resolution(result)
     notice = _rooter_notice(home, message_id)
     if not notice.get("claimed"):
@@ -359,6 +362,7 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
     if _exact_waiting(waiting, task_id, message_id):
         waiting = ""
         changed = True
+    closeouts = []
     if changed:
         text = render_todo(
             home_kind="rooter", home_id=doc["home_id"], project_id="",
@@ -369,11 +373,13 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
             context_refs=doc["current"].get("context_refs", []),
             result_refs=doc["current"].get("result_refs", []),
             updated_at=doc["current"].get("updated_at", ""), tasks=doc["tasks"])
-        write_todo(todo_path, text, expected_fingerprint=fingerprint)
+        closeouts = write_todo(todo_path, text, expected_fingerprint=fingerprint,
+                               closeout_data=closeout_data)
     handled = handle_notice(
         home_path=home_path, notice_id=notice["notice_id"],
         resolution=resolution, action_ref=task_id)
     return {
+        **({"closeout_hints": closeouts} if closeouts else {}),
         "schema": "paos-mail-result/v1", "message_id": message_id,
         "home": home, "task_id": task_id, "task_state": selected.get("state"),
         "task_changed": changed, "result": result, "notice": handled,

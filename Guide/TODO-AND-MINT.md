@@ -5,7 +5,7 @@
 ## 一、PAOE 硬提醒机制总则（非 Harness 私有适配）
 
 ```paoe-ssot
-PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim、stage deliver、mail result/task accept 附 guidance_hint；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
+PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim 和 stage deliver 附 guidance_hint；新办结由 mail result、task accept 或正式 todo-write 附 closeout_hints；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
 普通个人定时检查点（`mint plan`/`arm`）均要求对应 Task 可执行：若整个原 Task 保持 `waiting` 仅做 `arm`，到点会记 `suppressed / no_executable_task`。纯等待（等审批、材料或外部结果）须保留 `Waiting`，有明确交付事件时用 `notify_after` 订阅；到点确实能主动查进度时，把“复核”作为可执行责任/下一步安排，同时保留原审批与业务依赖，不把等待任务改写成已可施工。
 TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markdown 小节引用）与 note（一句业务动作说明），且两者与原事件身份严格隔离：计算 mint_runs 事件键与变化签名时必须剥离 guide_ref/note，保证旧已投递事件账本连续、改文案不触发重复投递。单条异步唤醒总长控在 1,500 UTF-8 字节内，优先保留原因、任务、下一步与来源，余下预算填入 guide_ref 的 paoe-ssot 切片；缺节或超长时自动降级为可追读引用并在回执标明。
 ```
@@ -43,6 +43,32 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 ```paoe-ssot
 独立或 Mail 任务走 mail result / task accept 收口（0 类 Work 须负责人单稿述职并经 Human accept-goal 通过后才结项关房）。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
 ```
+
+### 查看本段收尾
+
+```paoe-ssot
+回读本项成果与依赖，按需要归位或清理已办输入。还有同组事项时保留共用材料，接着做下一项。只读本段需要的原文。
+```
+
+[输入收尾](Reference/input-cleanup.md#阶段交付与回信收尾) · [库组织](Reference/project-work-world-full.md#日常顺手维护)
+
+用 `paos mint closeout-status <本人工位>` 查询完成事件和投递结果。直接编辑的新办结由观察器登记，忙时留待本人恢复。已登记的收尾提示在办结项移出 TODO 后仍可接回。同步回执和后台提醒共用完成事件。
+
+### 核对整项是否完成
+
+```paoe-ssot
+本人同组事项已收。先看共享成果、其他责任人和真实验收。按本段需要收尾，整体明确办结后再集中归位和回顾。
+```
+
+[库组织与归位](Reference/project-work-world-full.md#日常顺手维护) · [多人工作验收](WORK-LEAD.md)
+
+### 已有整项验收时收尾
+
+```paoe-ssot
+回读验收依据与接续入口，按长期价值归位成果、原话和经验。需要完整重载时先保存现场并登记重读，恢复后核销。
+```
+
+[输入清理](Reference/input-cleanup.md) · [会话恢复](RECOVERY.md)
 
 ### 明确返修时回到原要求
 
