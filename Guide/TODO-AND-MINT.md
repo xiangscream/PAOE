@@ -50,7 +50,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 回读本项成果与依赖，按需要归位或清理已办输入。还有同组事项时保留共用材料，接着做下一项。只读本段需要的原文。
 ```
 
-[输入收尾](Reference/input-cleanup.md#阶段交付与回信收尾) · [库组织](Reference/project-work-world-full.md#日常顺手维护)
+[输入收尾](input-cleanup.md#阶段交付与回信收尾) · [库组织](Reference/project-work-world-full.md#日常顺手维护)
 
 用 `paos mint closeout-status <本人工位>` 查询完成事件和投递结果。直接编辑的新办结由观察器登记，忙时留待本人恢复。已登记的收尾提示在办结项移出 TODO 后仍可接回。同步回执和后台提醒共用完成事件。
 
@@ -60,7 +60,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 本人同组事项已收。先看共享成果、其他责任人和真实验收。按本段需要收尾，整体明确办结后再集中归位和回顾。
 ```
 
-[库组织与归位](Reference/project-work-world-full.md#日常顺手维护) · [多人工作验收](WORK-LEAD.md)
+[库组织与归位](Reference/project-work-world-full.md#日常顺手维护) · [多人工作验收](../Project-Template/WORK-LEAD.md)
 
 ### 已有整项验收时收尾
 
@@ -68,7 +68,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 回读验收依据与接续入口，按长期价值归位成果、原话和经验。需要完整重载时先保存现场并登记重读，恢复后核销。
 ```
 
-[输入清理](Reference/input-cleanup.md) · [会话恢复](RECOVERY.md)
+[输入清理](input-cleanup.md) · [会话恢复](mint-checkpoints.md#会话状态与休眠接续)
 
 ### 明确返修时回到原要求
 
