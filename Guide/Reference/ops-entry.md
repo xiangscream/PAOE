@@ -37,6 +37,8 @@ $targetProject = '3004'  # 接手人所在项目，查对方唤醒状态时用
 
 ### 恢复、收件与记录
 
+接手正式工作时更新本人 TODO，写清交付和下一步。简单小事直接办；需要现成方法时先看 Libraries 的标题与用途，匹配再读必要小节。
+
 | 要做的事 | PowerShell 命令 | 读回或下一步 |
 | --- | --- | --- |
 | 恢复当前工作 | `& $paos orient $project $me --read` | 实读 AGENTS、INDEX、ENTRY、TODO 及本轮原输入。已登记的 Codex 本人在原 Desktop 用 `--resume`。 |
