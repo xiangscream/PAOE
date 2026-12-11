@@ -74,7 +74,28 @@ EXAMPLE_PATHS = {
 }
 
 
+def check_public_png(name: str, data: bytes) -> None:
+    # Compressed image pixels are not UTF-8. Keep publishable PNGs free of
+    # text and EXIF chunks that can carry local paths or source information.
+    if data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'):
+        offset = 8
+        while offset + 12 <= len(data):
+            length = int.from_bytes(data[offset:offset + 4], 'big')
+            kind = data[offset + 4:offset + 8]
+            offset += length + 12
+            if kind in {b'tEXt', b'zTXt', b'iTXt', b'eXIf'}:
+                raise ValueError(f'PNG metadata requires review: {name}')
+            if kind == b'IEND':
+                if length == 0 and offset == len(data):
+                    return
+                break
+    raise ValueError(f'invalid or trailing PNG data: {name}')
+
+
 def scan_machine_paths(name: str, data: bytes) -> None:
+    if name.lower().endswith('.png'):
+        check_public_png(name, data)
+        return
     text = data.decode('utf-8', errors='replace')
     pattern = r"(?<![\w])(?:[A-Za-z]:[\\/]+|/(?:home|Users)/)[^\s\"\x27`<>\[\](){},;|]+"
     found = {match.group() for match in re.finditer(pattern, text)}
