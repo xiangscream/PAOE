@@ -6,6 +6,7 @@
 | --- | --- |
 | 想先试试 Agent 能不能从文件接班 | [纯文件起步](#纯文件起步) |
 | 第一次安装 CLI 和运行底座 | [下载并核对发行包](#下载并核对发行包) → [新装与初始化](#新装与初始化) |
+| 机器已装好，想开始接手工作 | [已安装机器上的首次使用](#已安装机器上的首次使用) |
 | 已有项目、工位或运行配置 | [已有安装的升级与回退](#已有安装的升级与回退) |
 | 想先看懂各部分怎样配合 | [架构与流程导览](#架构与流程导览) |
 
@@ -96,6 +97,10 @@ python -X utf8 -B $cli --installation-file $install orient 1999 S001
 - **原会话唤醒**。从实际工位的 `ENTRY.md` 恢复，按[入职与唤醒说明](Project-Template/Workstations/_workstation/notices/README.md)准备相应宿主接收端并绑定原会话。用 `paos wake status <项目号> <员工号>` 核连接，再用一次真实交接验证原会话实读和接手。
 - **铸币（Mint）和 CAT**。CLI 在正式节点返回相应指南。需要休眠自动续工或到点复核时，维护者另行运行内容观察器并检查原会话能接收。需要实时多人对齐时，再配置 [CAT](CAT/README.md)。
 - **Obsidian 和检索**。Obsidian 可直接打开项目目录。跨库搜索另行配置 QMD 及所需索引，用 [`paos search`](Guide/Reference/ops-entry.md#用-qmd-搜库并打开原件)定位并打开原件。
+
+## 已安装机器上的首次使用
+
+机器已经配置好时，从现有命令入口运行 `paos install show` 和 `paos health`。Windows 上若未把标准启动器加入 PATH，可用 `& (Join-Path $env:USERPROFILE '.paos\bin\paos.cmd') install show`，再从同一入口运行 `health`。确认实际安装位置和健康状态，再读项目 `INDEX.md`、`TEAM.md`，沿本人 `ENTRY.md` 打开当前 `TODO.md`。如果只使用便携包，直接用该安装的 Python CLI 和既有安装描述运行同两条子命令。需要升版时再按下一节操作。
 
 ## 已有安装的升级与回退
 
