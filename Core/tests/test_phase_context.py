@@ -125,7 +125,7 @@ class ContextReadTests(unittest.TestCase):
         original.write_text("## 开工对齐\n\n```paoe-ssot\n阅读原始任务。\n```\n\n## 其他\n不得带入。", encoding="utf8")
         with patch("paos_guidance.GUIDE_ROOT", guide):
             hint = with_guidance_hint({"ok": True}, "claim")["guidance_hint"]
-        self.assertEqual(hint["guide_ref"], f"{original.as_posix()}#开工对齐")
+        self.assertEqual(hint["guide_ref"], f"{original.resolve().as_posix()}#开工对齐")
         self.assertEqual(hint["excerpt"], "阅读原始任务。")
 
     def test_turn_loads_only_the_selected_workflow_chapter(self):
