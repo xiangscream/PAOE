@@ -5,7 +5,7 @@
 ## 一、PAOE 硬提醒机制总则（非 Harness 私有适配）
 
 ```paoe-ssot
-PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim 和 stage deliver 附 guidance_hint；新办结由 mail result、task accept 或正式 todo-write 附 closeout_hints；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
+PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim 或正式 todo-write 首次切入办理附开工 guidance_hint，同一 Task 只提示一次；stage deliver 附阶段 guidance_hint；新办结由 mail result、task accept 或正式 todo-write 附 closeout_hints；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
 普通个人定时检查点（`mint plan`/`arm`）均要求对应 Task 可执行：若整个原 Task 保持 `waiting` 仅做 `arm`，到点会记 `suppressed / no_executable_task`。纯等待（等审批、材料或外部结果）须保留 `Waiting`，有明确交付事件时用 `notify_after` 订阅；到点确实能主动查进度时，把“复核”作为可执行责任/下一步安排，同时保留原审批与业务依赖，不把等待任务改写成已可施工。
 TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markdown 小节引用）与 note（一句业务动作说明），且两者与原事件身份严格隔离：计算 mint_runs 事件键与变化签名时必须剥离 guide_ref/note，保证旧已投递事件账本连续、改文案不触发重复投递。单条异步唤醒总长控在 1,500 UTF-8 字节内，优先保留原因、任务、下一步与来源，余下预算填入 guide_ref 的 paoe-ssot 切片；缺节或超长时自动降级为可追读引用并在回执标明。
 ```
@@ -15,7 +15,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 ### 开工对齐
 
 ```paoe-ssot
-从本人 TODO 的当前 Task 打开任务意图稿、Human 原输入与当前业务原件；查项目 INDEX 和《共同背景》核对既有口径。直接收到 Human 任务、纠偏或 1 指令时先复述交付结果与关键取舍再落本人 TODO；同事来信能负责即 mail claim 静默并入 Task。真实新 0 开头任务先完整读 WORK-LEAD.md，未获计划与角色放行前不起草正式交付物。
+读原输入，确认要交付什么。Mail 首次认领或 Human 的 1 类任务首次落责时，提醒本人更新 TODO 并判断是否借用现成方法。简单事直接做；需要方法先看 Libraries 标题与用途，匹配再读必要小节。Human 直派先反馈理解；0 类按 WORK-LEAD 走计划与角色放行。
 ```
 
 ### 休眠接续
@@ -47,7 +47,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 ### 查看本段收尾
 
 ```paoe-ssot
-回读本项成果与依赖，按需要归位或清理已办输入。还有同组事项时保留共用材料，接着做下一项。只读本段需要的原文。
+从业务入口打开成果，核独有原话和下一位所需来源。交付人清已读已办且无依赖的来信、Notice 和临时件；委托人接回后清自己的回信和 Notice。无依赖的已办 TODO 当段退表。共用材料留到接班明确，普通回执沿已有成果定位清理。飞轮、EXM 与重载按需办理。
 ```
 
 [输入收尾](input-cleanup.md#阶段交付与回信收尾) · [库组织](Reference/project-work-world-full.md#日常顺手维护)
@@ -65,7 +65,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 ### 已有整项验收时收尾
 
 ```paoe-ssot
-回读验收依据与接续入口，按长期价值归位成果、原话和经验。需要完整重载时先保存现场并登记重读，恢复后核销。
+从项目入口回读成果、独有原话和接班依据。收发双方各清本人已消费且无依赖的交接、临时件与已办 TODO。下游还在使用的材料留到交接明确。确有新经验再回流；需要重载时先保存现场，恢复后重读。
 ```
 
 [输入清理](input-cleanup.md) · [会话恢复](mint-checkpoints.md#会话状态与休眠接续)

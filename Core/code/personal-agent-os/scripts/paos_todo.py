@@ -460,8 +460,8 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
 
 def write_todo(path: Path, text: str, *, create_only: bool = False,
                expected_fingerprint: str | None = None, closeout_data=None,
-               accepted_task="") -> list:
-    """Validate and publish TODO before recording any synchronous closeout hints.
+               accepted_task="", start_home=None) -> dict:
+    """Validate and publish TODO before recording synchronous task guidance.
 
     Compare the caller's SHA-256 with the live file to detect a human edit
     made after reading. This is file-level optimistic concurrency, like CAS.
@@ -469,12 +469,17 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
     candidate = parse_todo(text)
     with todo_lock(path):
         previous = read_todo(Path(path)) if Path(path).is_file() else None
+        starts = []
         if previous is not None:
             old = {t['id']: t for t in previous['tasks']}
             changed = False
             for task in candidate['tasks']:
                 if task['state'] == 'doing' and old.get(task['id'], {}).get('state') != 'doing':
                     changed |= arm_checkpoints(task, 'doing')
+                    if start_home is not None and old.get(task['id'], {}).get('state') in (None, 'todo', 'waiting'):
+                        from paos_mail_claim import has_prior_claim
+                        if not has_prior_claim(start_home, task):
+                            starts.append(task['id'])
             if changed:
                 text = render_todo(home_kind=candidate['home_kind'], home_id=candidate['home_id'],
                     project_id=candidate['project_id'], pinned=candidate['pinned'],
@@ -483,8 +488,9 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
         if closeout_data is None:
             _write_locked(Path(path), data, create_only=create_only,
                           expected_fingerprint=expected_fingerprint)
-            return []
+            return {}
 
+        from paos_guidance import start_guidance
         from paos_mint import ledger
         from paos_mint_closeout import observe
 
@@ -494,8 +500,12 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
             db.execute("BEGIN IMMEDIATE")
             _write_locked(Path(path), data, create_only=create_only,
                           expected_fingerprint=expected_fingerprint)
-            return observe(db, candidate, todo_path=path, previous=previous,
-                           presented=True, accepted_task=accepted_task)
+            closeouts = observe(db, candidate, todo_path=path, previous=previous,
+                                presented=True, accepted_task=accepted_task)
+            hints = start_guidance(db, candidate['home_id'], starts)
+            if closeouts:
+                hints['closeout_hints'] = closeouts
+            return hints
 
 
 def arm_checkpoints(task, entry):

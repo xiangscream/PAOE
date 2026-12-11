@@ -1690,7 +1690,7 @@ def _todo_write_receipt(write_result: dict[str, Any]) -> dict[str, Any]:
         },
         "written_sha_tier": write_result.get("written_sha_tier"),
     }
-    for field in ("projection", "closeout_hints"):
+    for field in ("projection", "guidance_hint", "closeout_hints"):
         if field in write_result:
             receipt[field] = write_result[field]
     return receipt
@@ -2638,16 +2638,16 @@ def execute_mail(
     if original_agent_id:
         args.agent_id, agent_aliases = _canonical_identity_and_aliases(
             original_agent_id, installation_path)
-    if args.mail_command in {"result", "rooter-result"}:
+    if args.mail_command in {"claim", "rooter-claim", "result", "rooter-result"}:
         installation_path = installation_path or resolve_installation_path(getattr(args, "installation_file", None))
-        closeout_data = effective_data_root(load_installation_descriptor(installation_path))
+        guidance_data = effective_data_root(load_installation_descriptor(installation_path))
     if args.mail_command in {"rooter-claim", "rooter-result"}:
         home = _registered_rooter_home(
             installation_path or resolve_installation_path(
                 getattr(args, "installation_file", None)))
         if args.mail_command == "rooter-claim":
             return {"ok": True, **claim_rooter_mail(
-                home=home, message_id=str(args.message_id),
+                home=home, message_id=str(args.message_id), guidance_data=guidance_data,
                 task_id=str(getattr(args, "task", "") or ""),
                 title=str(getattr(args, "title", "") or ""))}
         result = {"ok": True, **result_rooter_mail(
@@ -2655,7 +2655,7 @@ def execute_mail(
             result=text_arg(args.result, "mail result", required=True),
             task_id=str(getattr(args, "task", "") or ""),
             artifact_ref=str(getattr(args, "artifact_ref", "") or ""),
-            closeout_data=closeout_data)}
+            closeout_data=guidance_data)}
         return _cleanup_mail_result(result, args, installation_path)
     project = registry.read(args.project_id)
     root_raw = str(
@@ -2676,6 +2676,7 @@ def execute_mail(
                 **claim_mail(
                     root=root, project=project, agent_id=str(args.agent_id),
                     message_id=str(args.message_id),
+                    guidance_data=guidance_data,
                     task_id=str(getattr(args, "task", "") or ""),
                     title=str(getattr(args, "title", "") or ""),
                     recipient_aliases=agent_aliases,
@@ -2690,7 +2691,7 @@ def execute_mail(
                     result=text_arg(args.result, "mail result", required=True),
                     task_id=str(getattr(args, "task", "") or ""),
                     artifact_ref=str(getattr(args, "artifact_ref", "") or ""),
-                    closeout_data=closeout_data,
+                    closeout_data=guidance_data,
                     recipient_aliases=agent_aliases,
                 ),
             }

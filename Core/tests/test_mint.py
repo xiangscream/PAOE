@@ -13,7 +13,7 @@ import test_history_archive as fixtures
 from paos_mint import MintRunner, arrange, cat_event, ledger
 from paos_wake_delivery import deliver as deliver_reminder
 from paos_stage import render, deliver
-from paos_todo import read_todo, write_todo, TodoProblem
+from paos_todo import fingerprint_todo, read_todo, write_todo, TodoProblem
 
 
 class MintTests(unittest.TestCase):
@@ -104,11 +104,54 @@ class MintTests(unittest.TestCase):
             self.f.send(message)
         def claim(message):
             return self.f.call('mail', 'claim', '3002', self.ident, message, '--task', 'RUN')[1]
-        self.assertIn('guidance_hint', claim('first-mail'))
+        self.assertEqual(claim('first-mail')['guidance_hint']['task_ids'], ['RUN'])
         self.assertNotIn('guidance_hint', claim('first-mail'))
         self.assertNotIn('guidance_hint', claim('second-mail'))
         current = self.f.call('attention', 'todo-update', '3002', self.ident, '--set', 'doing=回读')[1]
         self.assertNotIn('guidance_hint', current)
+
+    def test_direct_and_mail_start_share_one_hint_in_either_order(self):
+        doc = read_todo(self.path / 'TODO.md')
+        doc['tasks'].append(dict(id='LATER', title='Existing responsibility', state='todo'))
+        self.put(doc['tasks'])
+        todo = self.path / 'TODO.md'
+        draft = self.f.root / 'candidate.md'
+
+        def write(doc):
+            draft.write_text(render(doc), encoding='utf-8')
+            return self.f.call('attention', 'todo-write', '3002', self.ident,
+                               '--body', '@' + str(draft),
+                               '--expected-fingerprint', fingerprint_todo(todo))[1]
+
+        doc['tasks'].append(dict(id='DIRECT', title='New responsibility', state='doing'))
+        self.assertEqual(write(doc)['guidance_hint']['task_ids'], ['DIRECT'])
+        doc['tasks'][-1]['result'] = 'Progress only'
+        self.assertNotIn('guidance_hint', write(doc))
+        self.f.send('direct-followup')
+        result = self.f.call('mail', 'claim', '3002', self.ident, 'direct-followup', '--task', 'DIRECT')[1]
+        self.assertTrue(result['claim_changed'])
+        self.assertNotIn('guidance_hint', result)
+        self.f.send('first-for-later')
+        result = self.f.call('mail', 'claim', '3002', self.ident, 'first-for-later', '--task', 'LATER')[1]
+        self.assertEqual(result['guidance_hint']['task_ids'], ['LATER'])
+        doc = read_todo(todo)
+        next(task for task in doc['tasks'] if task['id'] == 'LATER')['state'] = 'doing'
+        self.assertNotIn('guidance_hint', write(doc))
+
+    def test_rooter_full_todo_write_prompts_when_existing_task_starts(self):
+        todo = self.f.rooter / 'TODO.md'
+        self.put([dict(id='ROOT-1', title='Planned responsibility', state='todo')], home=self.f.rooter)
+        doc = read_todo(todo)
+        doc['tasks'][0]['state'] = 'doing'
+        draft = self.f.root / 'rooter-candidate.md'
+        draft.write_text(render(doc), encoding='utf-8')
+
+        def write():
+            return self.f.call('attention', 'rooter-todo-write', '--body', '@' + str(draft),
+                               '--expected-fingerprint', fingerprint_todo(todo))[1]
+
+        self.assertEqual(write()['guidance_hint']['task_ids'], ['ROOT-1'])
+        self.assertNotIn('guidance_hint', write())
 
     def test_presence_cli_uses_registered_contact_and_rejects_other_session(self):
         from paos_data_paths import contact_store_path

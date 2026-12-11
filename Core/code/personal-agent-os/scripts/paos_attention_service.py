@@ -811,13 +811,13 @@ def write_home_todo(
             )
     path = todo_path(ref)
     try:
-        closeouts = write_todo(path, text, expected_fingerprint=expected_fingerprint,
-                               closeout_data=closeout_data)
+        hints = write_todo(path, text, expected_fingerprint=expected_fingerprint,
+                           closeout_data=closeout_data, start_home=ref if closeout_data is not None else None)
         todo = read_todo(path)
     except TodoProblem as problem:
         raise _map_problem(problem) from problem
     return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref, "todo": todo,
-            "written_sha_tier": "semantic", **({"closeout_hints": closeouts} if closeouts else {})}
+            "written_sha_tier": "semantic", **hints}
 
 
 # Current is only short-lived responsibility; long requirements live in Pinned
