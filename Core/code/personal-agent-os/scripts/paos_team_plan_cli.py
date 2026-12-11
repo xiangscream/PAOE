@@ -180,11 +180,11 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
         check_registered_handoffs(team["plan"]["members"], args.room, resolve, carried)
         receipt = record_owner_acceptance(data, args.room, team, evidence, home, source_roots=source_roots)
         client.request("POST", team_path(args.room) + "/accept", {"receipt_id": receipt})
-    closeouts = []
+    hints = {}
     if not accepted or current_updated:
         try:
-            closeouts = write_todo(path, candidate, expected_fingerprint=before,
-                                   closeout_data=data, accepted_task=args.task if team is not None else "")
+            hints = write_todo(path, candidate, expected_fingerprint=before,
+                               closeout_data=data, accepted_task=args.task if team is not None else "")
         except (TodoProblem, OSError) as error:
             if team is None:
                 raise
@@ -218,8 +218,8 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
     from paos_guidance import with_guidance_hint
     result["cleanup"] = cleanup_completed_task(home, args.task,
         getattr(args, "preserved_ref", None), source_roots=source_roots, installation=installation)
-    if closeouts:
-        return {**result, "closeout_hints": closeouts}
+    if hints:
+        return {**result, **hints}
     return with_guidance_hint(result, "result")
 
 

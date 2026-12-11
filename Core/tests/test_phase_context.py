@@ -89,7 +89,7 @@ class ContextReadTests(unittest.TestCase):
         guide.mkdir()
         reference = guide / "Reference"
         for old, new, section, node in (
-            ("ops-entry.md", "ops-entry.md", "恢复、收件与记录", "claim"),
+            ("ops-entry.md", "ops-entry.md", "恢复、收件与记录", ""),
             ("input-cleanup.md", "input-cleanup.md", "阶段交付与回信收尾", "stage"),
             ("guide-project-work-world.md", "project-work-world-full.md", "日常顺手维护", "result"),
             ("mint-checkpoints.md", "mint-checkpoints-full.md", RESUME_GUIDE.split("#")[1], ""),
@@ -117,6 +117,16 @@ class ContextReadTests(unittest.TestCase):
                 self.assertEqual([(d["path"], d["body"]) for d in selected],
                                  [(str(reference / new), f"## {section}\n\n现行原件规则。")])
                 (reference / new).unlink()
+
+    def test_start_guidance_uses_installed_todo_and_mint_section(self):
+        guide = self.root / "Guide"
+        guide.mkdir()
+        original = guide / "TODO-AND-MINT.md"
+        original.write_text("## 开工对齐\n\n```paoe-ssot\n阅读原始任务。\n```\n\n## 其他\n不得带入。", encoding="utf8")
+        with patch("paos_guidance.GUIDE_ROOT", guide):
+            hint = with_guidance_hint({"ok": True}, "claim")["guidance_hint"]
+        self.assertEqual(hint["guide_ref"], f"{original.as_posix()}#开工对齐")
+        self.assertEqual(hint["excerpt"], "阅读原始任务。")
 
     def test_turn_loads_only_the_selected_workflow_chapter(self):
         workflow = self.root / "workflow"

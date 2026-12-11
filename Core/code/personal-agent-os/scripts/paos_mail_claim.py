@@ -39,7 +39,7 @@ def _load_todo(path: Path) -> tuple[dict[str, Any], str]:
     return parse_todo(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
 
 
-def _has_prior_claim(home, task, source_ref):
+def has_prior_claim(home, task, source_ref=""):
     for ref in task.get("source_refs", []):
         if ref == source_ref or not re.fullmatch(r"mail:[A-Za-z0-9._-]+", ref):
             continue
@@ -53,6 +53,16 @@ def _has_prior_claim(home, task, source_ref):
                 or previous.get("deletion", {}).get("was_handled")):
             return True
     return False
+
+
+def _claim_guidance(data, home, task_id, *, changed):
+    if not changed:
+        return {}
+    from paos_guidance import start_guidance
+    from paos_mint import ledger
+
+    with ledger(data) as db:
+        return start_guidance(db, home["home_id"], [task_id])
 
 
 def _ensure_task(*, home: dict[str, Any], doc: dict[str, Any], todo_path: Path, fingerprint: str,
@@ -79,7 +89,7 @@ def _ensure_task(*, home: dict[str, Any], doc: dict[str, Any], todo_path: Path, 
             }
             tasks.append(selected)
             created = True
-    first_mail = not _has_prior_claim(home, selected, source_ref)
+    first_mail = not has_prior_claim(home, selected, source_ref)
     changed = source_ref not in (selected.get("source_refs") or [])
     from paos_todo import arm_checkpoints
     changed = arm_checkpoints(selected, 'claim') or changed
@@ -103,7 +113,7 @@ def _ensure_task(*, home: dict[str, Any], doc: dict[str, Any], todo_path: Path, 
 
 
 def claim_mail(*, root: Path, project: dict[str, Any], agent_id: str,
-               message_id: str, task_id: str = "", title: str = "",
+               message_id: str, guidance_data: Path, task_id: str = "", title: str = "",
                recipient_aliases: set[str] | None = None) -> dict[str, Any]:
     read = attention_read_project_mail_input(
         root=root, project=project, agent_id=agent_id, message_id=message_id,
@@ -153,15 +163,16 @@ def claim_mail(*, root: Path, project: dict[str, Any], agent_id: str,
     from paos_todo import checkpoint_schedule
     doc, _ = _load_todo(todo_path)
     schedule = checkpoint_schedule(next(t for t in doc['tasks'] if t['id'] == linked_task), 'claim')
-    from paos_guidance import with_guidance_hint
-    return with_guidance_hint({
+    return {
         "schema": "paos-mail-claim/v1", "message_id": message_id,
         "home": home, "mail": read["mail"], "notice": claimed,
         "read": marked.get("notice", {}), "task_id": linked_task,
         "task_changed": task_changed, "task_auto_created": created,
         "claim_changed": claimed.get("claim_changed"), "quiet": True,
         "checkpoint_schedule": schedule,
-    }, "claim", changed=first_mail and claimed.get("claim_changed"))
+        **_claim_guidance(guidance_data, home, linked_task,
+                          changed=first_mail and claimed.get("claim_changed")),
+    }
 
 
 def _exact_waiting(value: str, task_id: str, message_id: str) -> bool:
@@ -228,7 +239,7 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
     if _exact_waiting(waiting, task_id, message_id):
         waiting = ""
         changed = True
-    closeouts = []
+    hints = {}
     if changed:
         text = render_todo(
             home_kind=doc["home_kind"], home_id=doc["home_id"],
@@ -239,14 +250,14 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
             context_refs=doc["current"].get("context_refs", []),
             result_refs=doc["current"].get("result_refs", []),
             updated_at=doc["current"].get("updated_at", ""), tasks=doc["tasks"])
-        closeouts = write_todo(todo_path, text, expected_fingerprint=fingerprint,
-                               closeout_data=closeout_data)
+        hints = write_todo(todo_path, text, expected_fingerprint=fingerprint,
+                           closeout_data=closeout_data)
     handled = attention_handle_mail_input(
         root=root, project=project, agent_id=agent_id, message_id=message_id,
         resolution=resolution, action_ref=task_id,
         recipient_aliases=recipient_aliases)
     return {
-        **({"closeout_hints": closeouts} if closeouts else {}),
+        **hints,
         "schema": "paos-mail-result/v1", "message_id": message_id,
         "home": home, "task_id": task_id,
         "task_state": selected.get("state"), "task_changed": changed,
@@ -262,7 +273,7 @@ def _rooter_notice(home: dict[str, Any], message_id: str) -> dict[str, Any]:
 
 
 def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
-                      task_id: str = "", title: str = "") -> dict[str, Any]:
+                      guidance_data: Path, task_id: str = "", title: str = "") -> dict[str, Any]:
     home_path = Path(home["home_path"])
     mail_path = home_path / "mailbox" / f"{message_id}.md"
     if not mail_path.is_file():
@@ -301,15 +312,16 @@ def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
         action_ref=_source_ref(message_id), task_auto_created=created)
     from paos_todo import checkpoint_schedule
     doc, _ = _load_todo(todo_path)
-    from paos_guidance import with_guidance_hint
-    return with_guidance_hint({
+    return {
         "schema": "paos-mail-claim/v1", "message_id": message_id,
         "home": home, "notice": claimed, "read": marked.get("notice", {}),
         "task_id": linked_task, "task_changed": task_changed,
         "task_auto_created": created, "claim_changed": claimed.get("claim_changed"),
         "quiet": True,
         "checkpoint_schedule": checkpoint_schedule(next(t for t in doc['tasks'] if t['id'] == linked_task), 'claim'),
-    }, "claim", changed=first_mail and claimed.get("claim_changed"))
+        **_claim_guidance(guidance_data, home, linked_task,
+                          changed=first_mail and claimed.get("claim_changed")),
+    }
 
 
 def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
@@ -362,7 +374,7 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
     if _exact_waiting(waiting, task_id, message_id):
         waiting = ""
         changed = True
-    closeouts = []
+    hints = {}
     if changed:
         text = render_todo(
             home_kind="rooter", home_id=doc["home_id"], project_id="",
@@ -373,13 +385,13 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
             context_refs=doc["current"].get("context_refs", []),
             result_refs=doc["current"].get("result_refs", []),
             updated_at=doc["current"].get("updated_at", ""), tasks=doc["tasks"])
-        closeouts = write_todo(todo_path, text, expected_fingerprint=fingerprint,
-                               closeout_data=closeout_data)
+        hints = write_todo(todo_path, text, expected_fingerprint=fingerprint,
+                           closeout_data=closeout_data)
     handled = handle_notice(
         home_path=home_path, notice_id=notice["notice_id"],
         resolution=resolution, action_ref=task_id)
     return {
-        **({"closeout_hints": closeouts} if closeouts else {}),
+        **hints,
         "schema": "paos-mail-result/v1", "message_id": message_id,
         "home": home, "task_id": task_id, "task_state": selected.get("state"),
         "task_changed": changed, "result": result, "notice": handled,

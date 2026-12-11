@@ -13,9 +13,10 @@ HINT_EXCERPT_BUDGET = 480
 GUIDE_ROOT = Path(__file__).resolve().parents[4] / "Guide"
 RESUME_GUIDE = "mint-checkpoints.md#会话状态与休眠接续"
 DELIVERY_GUIDE = "mint-checkpoints.md#交付和CAT条件"
+START_GUIDE = "TODO-AND-MINT.md#开工对齐"
 _HINTS = {
-    "claim": ("开工对齐", "打开原输入与当前成果，核对交付要求后推进。",
-              "ops-entry.md#恢复、收件与记录"),
+    "claim": ("开工对齐", "核对原输入、成果和交付要求。小事直接办，需要方法时按 Libraries 索引选读相应小节。",
+              START_GUIDE),
     "stage": ("阶段交付", "从业务入口回读成果，保全独有原话，清理本段已办且无依赖的输入。",
               "input-cleanup.md#阶段交付与回信收尾"),
     "result": ("任务收尾", "回读实际结果，接好剩余责任，按长期价值决定是否回流 EXM。",
@@ -35,6 +36,23 @@ def with_guidance_hint(result, node, *, changed=True, guide_ref=None):
             if excerpt:
                 hint.update(excerpt=excerpt, guidance_expanded=True)
         result["guidance_hint"] = hint
+    return result
+
+
+def start_guidance(db, home_id, task_ids):
+    """Both adoption receipts share a single presented record per Home and Task."""
+    started = []
+    for task_id in task_ids:
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO mint_runs VALUES (?, ?, 'presented', '{}')",
+            (home_id, "start:" + task_id),
+        )
+        if inserted.rowcount:
+            started.append(task_id)
+    if not started:
+        return {}
+    result = with_guidance_hint({}, "claim")
+    result["guidance_hint"]["task_ids"] = started
     return result
 
 
