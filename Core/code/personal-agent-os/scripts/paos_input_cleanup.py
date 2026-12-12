@@ -54,6 +54,31 @@ def _mail_archive(home, message_id, installation_file=None):
                                   recipient_aliases=set(aliases))
 
 
+def _check_remaining_mail_notice(home, notice, disposition, installation_file=None):
+    """Verify a historical Notice against the first marker and retained original."""
+    from paos_attention_service import _source_home_aliases
+    from paos_mail import parse_mail_frontmatter
+    if disposition not in {"withdrawn", "superseded"}:
+        raise ValueError("残留 Mail Notice 只能按原决定撤回或替代")
+    if notice['home_kind'] != home['home_kind'] or notice['home_id'] not in {
+        home['home_id'], *_source_home_aliases(home, installation_file)
+    }:
+        raise ValueError("残留 Notice 收件人身份不一致")
+    mid = notice['source_ref']
+    record = read_deleted(home['home_path'], 'mail', mid, home['home_id'])
+    if not record or not record.get('notice_missing') or record.get('recipient_home_id') != notice['home_id']:
+        raise ValueError("缺少同收件人的首次 Mail 退场记录")
+    original = Path(record.get('preserved_ref', ''))
+    if not original.is_absolute() or not original.is_file():
+        raise ValueError("首次 Mail 退场记录缺少可读原信")
+    meta = parse_mail_frontmatter(original.read_text(encoding='utf-8'))
+    if (str(meta.get('message_id') or '').strip() != mid or
+        meta.get('recipient_agent_id') != notice['home_id'] or
+        str(meta.get('project_id') or '') != notice['project_id']):
+        raise ValueError("原信和残留 Notice 身份不一致")
+    return mid
+
+
 def _reject_existing_mail(mailbox, message_id):
     """Use the normal Mail listing's ID and filename lookup rules."""
     from paos_attention_service import _mail_item_source_ref
@@ -156,6 +181,14 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     from paos_context import local_source
     source_root = Path(home.get("project_root") or base)
     input_paths = {(base / "notices" / (notice_id + ".md")).resolve()}
+    paired_mid = existing.get('paired_message_id', '') if existing and kind == 'notice' else ''
+    if kind == "notice" and existing is None:
+        candidate = read_notice(base, notice_id)
+        if candidate['source_kind'] == 'mail':
+            paired_mid = _check_remaining_mail_notice(home, candidate, disposition, installation_file)
+    if paired_mid:
+        anchors.add('mail:' + paired_mid)
+        input_paths.add((base / 'mailbox' / (paired_mid + '.md')).resolve())
     if kind == "mail":
         input_paths.add((base / "mailbox" / (ref + ".md")).resolve())
 
@@ -183,9 +216,11 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             raise ValueError("Mail 缺少 Notice 消费证明；只能按原决定显式撤回或替代")
         notice = None if missing_notice else read_notice(base, notice_id)
         if notice is not None:
-            _check_notice_home(home, notice, installation_file)
-        if kind == "notice" and notice["source_kind"] == "mail":
-            raise ValueError("Mail Notice 请用 --message-id 成组清理")
+            if kind == "notice" and notice["source_kind"] == "mail":
+                if _check_remaining_mail_notice(home, notice, disposition, installation_file) != paired_mid:
+                    raise ValueError("残留 Notice 来源已变化")
+            else:
+                _check_notice_home(home, notice, installation_file)
         if disposition == "consumed_deleted" and (not notice["read"] or notice["state"] != "handled"):
             raise ValueError("普通输入须先实际消费并办结；撤回/替代不能冒充消费")
         files = notice_archive_files(base, notice_id)
@@ -214,6 +249,8 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                   "decision_ref": decision_ref, "preserved_ref": preserved_ref,
                   "deleted_at": datetime.now(timezone.utc).isoformat(),
                   "files": [p.relative_to(base).as_posix() for p in files]}
+        if kind == 'notice' and paired_mid:
+            record['paired_message_id'] = paired_mid
         if missing_mail_initial:
             _reject_existing_mail(base / "mailbox", ref)
             if not (base / "notices" / (notice_id + ".md")).is_file():

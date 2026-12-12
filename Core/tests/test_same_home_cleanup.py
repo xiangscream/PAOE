@@ -73,6 +73,58 @@ class SameHomeCleanupTests(unittest.TestCase):
         self.assertEqual((self.home / 'mailbox' / (self.mid + '.md')).read_bytes(), before)
         self.assertIsNone(read_deleted(self.home, 'mail', self.mid))
 
+    def test_remaining_cross_project_mail_notice_requires_original_evidence(self):
+        from paos_notice import create_notice, handle_notice
+        self.migrate()
+        item = create_notice(home_path=self.home, home_kind='project_agent', home_id=self.old,
+            project_id='3002', source_kind='mail', source_ref=self.mid, summary='historical')
+        nid = item['notice_id']
+        handle_notice(home_path=self.home, notice_id=nid, resolution='done', action_ref='result.md')
+        original = self.f.root / 'original.md'
+        original.write_text(f'---\nmessage_id: "{self.mid}"\nrecipient_agent_id: "{self.old}"\nproject_id: "3002"\n---\n', encoding='utf-8')
+        marker = self.home / 'mailbox/.deleted' / (self.mid + '.json')
+        marker.parent.mkdir(exist_ok=True)
+        record = {'schema':'paoe-input-deleted/v1','home_id':self.current,'recipient_home_id':self.old,
+                  'source_kind':'mail','source_ref':self.mid,'notice_id':'notice-other',
+                  'notice_missing':True,'preserved_ref':str(original)}
+        marker.write_text(json.dumps(record), encoding='utf-8')
+        before = marker.read_bytes()
+        args = ('input-cleanup', self.current, '--notice-id', nid, '--disposition', 'superseded',
+                '--decided-by', 'Human', '--decision-ref', 'Decisions/replace.md', '--preserved-ref', 'result.md')
+        original.write_text(original.read_text(encoding='utf-8').replace('project_id: "3002"',
+                            'project_id: "foreign"'), encoding='utf-8')
+        self.assertNotEqual(self.f.call(*args, ok=False)[0], 0)
+        self.assertIsNone(read_deleted(self.home, 'notice', nid))
+        original.write_text(original.read_text(encoding='utf-8').replace('project_id: "foreign"',
+                            'project_id: "3002"'), encoding='utf-8')
+        todo_path = self.home / 'TODO.md'
+        doc = read_todo(todo_path)
+        doc['tasks'].append(dict(id='ACTIVE', state='doing', title='Keep source', source_refs=['mail:' + self.mid]))
+        todo_path.write_text(render(doc), encoding='utf-8')
+        self.assertEqual(self.f.call(*args, ok=False)[1]['state'], 'active_dependency')
+        doc['tasks'] = []
+        todo_path.write_text(render(doc), encoding='utf-8')
+        unlink = Path.unlink
+        def fail_notice(path, *a, **kw):
+            if path == self.home / 'notices' / (nid + '.md'):
+                raise PermissionError('fixture')
+            return unlink(path, *a, **kw)
+        with patch.object(Path, 'unlink', fail_notice):
+            self.assertEqual(self.f.call(*args, ok=False)[1]['state'], 'cleanup_pending')
+        self.assertEqual(read_deleted(self.home, 'notice', nid)['paired_message_id'], self.mid)
+        doc['tasks'].append(dict(id='ACTIVE', state='doing', title='Keep source', source_refs=['mail:' + self.mid]))
+        todo_path.write_text(render(doc), encoding='utf-8')
+        self.assertEqual(self.f.call(*args, ok=False)[1]['state'], 'active_dependency')
+        doc['tasks'] = []
+        todo_path.write_text(render(doc), encoding='utf-8')
+        result = self.f.call(*args)[1]
+        self.assertEqual(result['state'], 'deleted')
+        self.assertEqual(marker.read_bytes(), before)
+        deleted = read_deleted(self.home, 'notice', nid)
+        self.assertFalse(deleted['was_read'])
+        self.assertTrue(deleted['was_handled'])
+        self.assertTrue(self.f.call(*args)[1]['replayed'])
+
     def test_missing_mail_with_historical_notice_retains_consumption(self):
         self.consume(handled=False)
         self.migrate()
