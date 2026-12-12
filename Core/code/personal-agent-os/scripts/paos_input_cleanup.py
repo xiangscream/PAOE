@@ -114,9 +114,10 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
         notice_id = existing["notice_id"]
     elif kind == "mail":
         from paos_attention_service import AttentionServiceProblem, read_source_status
+        mail_path = base / "mailbox" / (ref + ".md")
+        missing_mail_initial = not mail_path.is_file()
         try:
-            mail_path = base / "mailbox" / (ref + ".md")
-            if mail_path.is_file():
+            if not missing_mail_initial:
                 _, source = _mail_source(home, ref, installation_file)
             else:
                 # A differently named original is not a missing original.
@@ -128,10 +129,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                 _check_notice_home(home, source, installation_file)
                 if source["source_kind"] != "mail" or source["source_ref"] != ref:
                     raise ValueError("Notice 与待清理 Mail 身份不一致")
-                missing_mail_initial = True
             notice_id = source['notice_id']
         except AttentionServiceProblem as error:
-            if error.code != 'notice_missing' or not mail_path.is_file():
+            if error.code != 'notice_missing' or missing_mail_initial:
                 raise
             notice_id = notice_id_for(input_identity(home_kind=home['home_kind'], home_id=home['home_id'],
                 project_id=home.get('project_id', ''), source_kind='mail', source_ref=ref))

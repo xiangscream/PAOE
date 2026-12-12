@@ -155,6 +155,26 @@ class InputCleanupTests(unittest.TestCase):
             self.delete(**args)
         self.assertIsNone(read_deleted(self.home, 'mail', mid))
 
+    def test_missing_mail_does_not_switch_to_mail_only_when_notice_disappears(self):
+        from paos_attention_service import AttentionServiceProblem, read_source_status
+
+        mid = 'cleanup-test-001'
+        nid = self.send(done=False)
+        mail = self.home / 'mailbox' / (mid + '.md')
+        mail.unlink()
+        restored = '---\nrecipient_agent_id: "other"\n---\nnew original'
+
+        def swap_during_lookup(**kwargs):
+            (self.home / 'notices' / (nid + '.md')).unlink()
+            mail.write_text(restored, encoding='utf-8')
+            return read_source_status(**kwargs)
+
+        with patch('paos_attention_service.read_source_status', side_effect=swap_during_lookup):
+            with self.assertRaises(AttentionServiceProblem):
+                self.delete(disposition='superseded', decided_by='Human', decision_ref='replacement')
+        self.assertEqual(mail.read_text(encoding='utf-8'), restored)
+        self.assertIsNone(read_deleted(self.home, 'mail', mid))
+
     def test_missing_mail_snapshot_changes_stop_without_removing_new_evidence(self):
         from paos_attention_service import AttentionServiceProblem
         from paos_todo import read_todo as original_read_todo
