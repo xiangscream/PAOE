@@ -32,7 +32,7 @@ Rooter 用本人 `task accept rooter-001` 验收时，`--artifact` 和 `--basis`
 
 同一工位仅剩 Mail 来源的 Notice，且旧委托已有明确撤回或替代决定时，沿原 MID 使用上述单条清理命令，保全位置指向已保存的原 Notice。用 `paos attention source-status <项目> <工位> --source-kind mail --source-ref <MID>` 核对 `mail_missing` 和原读态、办理态。缺少正文不足以证明已消费；仍有在办依赖或改名原信时，先查清其实际去向。
 
-原信已退场，旧工位仍留同一 MID 的通知时，先核第一次退信记录和保全原信。若记录注明当时未找到通知，原件能证实该通知的收件人、项目和 MID，且有明确撤回或替代决定，用 `paos input-cleanup <本人> --notice-id <现存通知ID> --disposition superseded --decided-by <决定者> --decision-ref <原决定> --preserved-ref <保全通知>` 逐条处理。撤回时改用 `withdrawn`。原信与剩余通知分别保留首次处置记录。
+原信已退场，旧工位仍留同一 MID 的通知时，先核第一次退信记录和保全原信。若记录注明当时未找到通知，原件能证实该通知的收件人、项目和 MID，且有明确撤回或替代决定，用 `paos input-cleanup <本人> --notice-id <现存通知ID> --disposition superseded --decided-by <决定者> --decision-ref <原决定> --preserved-ref <保全通知>` 逐条处理。处置、决定者和决定原件必须沿用首次退信标记的原值，首次为撤回时使用 `withdrawn`。若邮箱已恢复这封信，先保留并核对。原信与剩余通知分别保留首次处置记录。
 
 获准逐条代管时使用 `--executed-by <实际操作人>` 声明执行者，记录标记为 caller_declared；此参数不验证身份、不授予权限，也不替代原决定或依赖检查。按任务清理仍仅走本人收尾语义，不能同时传此参数。未指定时沿用本人收尾的工位身份，标记为 home_default；重入沿用首次记录。
 
