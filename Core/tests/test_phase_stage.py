@@ -248,6 +248,13 @@ class StageCliTests(unittest.TestCase):
         self.assertTrue(got["guidance_hint"]["guide_ref"].endswith("Guide-Experiment/Rules.md#交付"))
         self.assertNotIn("guidance_hint", replay)
 
+    def test_stage_cli_resolves_guide_prefix_to_the_installed_section(self):
+        got = self.cli(*self.args, "--guide-ref", "Guide/TODO-AND-MINT.md#开工对齐")
+        hint = got["guidance_hint"]
+        self.assertTrue(hint["guidance_expanded"])
+        self.assertIn("先读原输入", hint["excerpt"])
+        self.assertTrue(hint["guide_ref"].endswith("/Guide/TODO-AND-MINT.md#开工对齐"))
+
     def test_missing_source_has_no_task_or_content_effect(self):
         before = self.todo.read_bytes()
         (self.project / "out.md").unlink()
