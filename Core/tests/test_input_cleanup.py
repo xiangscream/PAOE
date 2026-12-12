@@ -55,6 +55,9 @@ class InputCleanupTests(unittest.TestCase):
             home_kind="project_agent", home_id="3002-s002", project_id="3002", objective="Use original", next_action="Read",
             tasks=[dict(id="T1", title="Needs original", state="doing", source_refs=["mail:cleanup-test-001"])]), encoding="utf-8")
         self.assertEqual(self.delete()["state"], "active_dependency")
+        result = self.f.call("input-cleanup", "3002-s002", "--message-id", "cleanup-test-001",
+                             "--preserved-ref", "Works/durable.md", "--executed-by", "S010", ok=False)[1]
+        self.assertEqual(result["state"], "active_dependency")
         self.assertIsNone(read_deleted(self.home, "mail", "cleanup-test-001"))
 
     def test_unread_requires_real_withdrawal_decision_does_not_fake_read(self):
@@ -68,6 +71,34 @@ class InputCleanupTests(unittest.TestCase):
         self.assertFalse(marker["was_read"])
         self.assertFalse(marker["was_handled"])
         self.assertEqual(notice_archive_files(self.home, notice), [])
+
+    def test_declared_custodian_records_operator_and_replay_retains_original(self):
+        self.send(done=False)
+        args = ("input-cleanup", "3002-s002", "--message-id", "cleanup-test-001",
+                "--preserved-ref", "Works/durable.md", "--disposition", "superseded",
+                "--decided-by", "Human", "--decision-ref", "Decisions/replace.md")
+        result = self.f.call(*args, "--executed-by", "S010")[1]
+        self.assertEqual(result["state"], "deleted")
+        marker = read_deleted(self.home, "mail", "cleanup-test-001")
+        self.assertEqual((marker["home_id"], marker["executed_by"], marker["decided_by"]),
+                         ("3002-s002", "S010", "Human"))
+        self.assertEqual(marker["executed_by_basis"], "caller_declared")
+        self.assertFalse(marker["was_read"])
+        self.assertFalse(marker["was_handled"])
+        self.assertTrue(self.f.call(*args, "--executed-by", "S034")[1]["replayed"])
+        self.assertEqual(read_deleted(self.home, "mail", "cleanup-test-001"), marker)
+
+    def test_no_delegate_uses_original_owner_and_operator_does_not_authorize(self):
+        notice = self.send(done=False)
+        args = ("input-cleanup", "3002-s002", "--message-id", "cleanup-test-001",
+                "--preserved-ref", "Works/durable.md")
+        self.f.call(*args, "--executed-by", "S010", ok=False)
+        self.f.call(*args, "--executed-by", "S010", "--disposition", "superseded", ok=False)
+        self.assertIsNone(read_deleted(self.home, "mail", "cleanup-test-001"))
+        self.f.mark_done(notice)
+        self.f.call(*args)
+        marker = read_deleted(self.home, "mail", "cleanup-test-001")
+        self.assertEqual((marker["executed_by"], marker["executed_by_basis"]), ("3002-s002", "home_default"))
 
     def test_partial_deletion_suppresses_redelivery_then_finishes(self):
         self.send()

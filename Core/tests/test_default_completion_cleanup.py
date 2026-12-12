@@ -87,6 +87,16 @@ class DefaultCompletionTests(unittest.TestCase):
         self.assertTrue(result['complete'])
         self.assertTrue(all(item.get('replayed') for item in result['items']))
 
+    def test_task_cleanup_records_declared_operator(self):
+        task = self.claim()
+        self.assertFalse(self.finish()['cleanup']['complete'])
+        result = self.f.call('input-cleanup', '3002-s002', '--task', task,
+                             '--preserved-ref', 'out.md', '--executed-by', 'S010')[1]
+        self.assertTrue(result['complete'])
+        marker = read_deleted(self.home, 'mail', self.mid)
+        self.assertEqual((marker['home_id'], marker['executed_by'], marker['executed_by_basis']),
+                         ('3002-s002', 'S010', 'caller_declared'))
+
     def test_unreadable_automatic_artifact_does_not_rollback_mail_result(self):
         task = self.claim()
         original = Path.open

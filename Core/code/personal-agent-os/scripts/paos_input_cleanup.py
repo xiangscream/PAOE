@@ -77,7 +77,7 @@ def read_deleted(home, kind, ref, home_id=None):
 
 
 def delete_input(home, *, message_id="", notice_id="", disposition="consumed_deleted",
-                 preserved_ref="", decision_ref="", decided_by="", installation_file=None):
+                 preserved_ref="", decision_ref="", decided_by="", executed_by="", installation_file=None):
     from paos_mail import _atomic_create, parse_mail_frontmatter
     from paos_notice import input_identity, notice_id_for, read_notice, notice_archive_files
     from paos_todo import read_todo
@@ -153,7 +153,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                   "disposition": disposition, "notice_missing": missing_notice,
                   "was_read": None if missing_notice else bool(notice["read"]),
                   "was_handled": None if missing_notice else notice["state"] == "handled", **sender,
-                  "executed_by": home["home_id"], "decided_by": decided_by,
+                  "executed_by": executed_by or home["home_id"],
+                  "executed_by_basis": "caller_declared" if executed_by else "home_default",
+                  "decided_by": decided_by,
                   "decision_ref": decision_ref, "preserved_ref": preserved_ref,
                   "deleted_at": datetime.now(timezone.utc).isoformat(),
                   "files": [p.relative_to(base).as_posix() for p in files]}
@@ -175,7 +177,7 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             "replayed": replayed, "removed": removed}
 
 
-def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installation_file=None):
+def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), executed_by="", installation_file=None):
     from paos_attention_service import AttentionServiceProblem, _source_home_aliases
     from paos_todo import read_todo, TodoProblem
     from paos_mail import MailProblem
@@ -205,7 +207,7 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
                 # Resume the already committed deletion, not a new preservation decision.
                 result = delete_input(home, message_id=ref if kind == 'mail' else '',
                     notice_id=ref if kind == 'notice' else '', preserved_ref=existing['preserved_ref'],
-                    installation_file=installation_file)
+                    executed_by=executed_by, installation_file=installation_file)
                 results.append(result)
                 covered_notices.add(existing['notice_id'])
                 if result['state'] == 'deleted':
@@ -269,7 +271,7 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
                                   resolution=f"Task {task_id} 已完成，结果见本人 TODO", action_ref=task_id)
             result = delete_input(home, message_id=ref if kind == "mail" else "",
                                   notice_id=ref if kind == "notice" else "", preserved_ref=preserved_ref,
-                                  installation_file=installation_file)
+                                  executed_by=executed_by, installation_file=installation_file)
             if result["state"] == "deleted":
                 deleted_notices.add(result["notice_id"])
         except (OSError, ValueError, NoticeProblem, MailProblem, TodoProblem, AttentionServiceProblem) as error:
@@ -310,6 +312,7 @@ def add_cleanup_parser(sub):
     cmd.add_argument("--disposition", choices=["consumed_deleted", "withdrawn", "superseded"], default="consumed_deleted")
     cmd.add_argument("--decision-ref", default="")
     cmd.add_argument("--decided-by", default="")
+    cmd.add_argument("--executed-by", default="", help="Actual operator; records attribution only, does not grant authority")
 
 
 def execute_cleanup(args, installation):
@@ -318,10 +321,11 @@ def execute_cleanup(args, installation):
     if args.task:
         if args.disposition != "consumed_deleted":
             raise ValueError("撤回/替代只接受原决定明确指向的单条输入")
-        result = cleanup_task(home, args.task, args.preserved_ref, installation_file=installation)
+        result = cleanup_task(home, args.task, args.preserved_ref, executed_by=args.executed_by, installation_file=installation)
     else:
         result = delete_input(home, message_id=args.message_id or "", notice_id=args.notice_id or "",
                               disposition=args.disposition, preserved_ref=args.preserved_ref,
-                              decision_ref=args.decision_ref, decided_by=args.decided_by, installation_file=installation)
+                              decision_ref=args.decision_ref, decided_by=args.decided_by,
+                              executed_by=args.executed_by, installation_file=installation)
     complete = result.get("complete", result.get("state") in {"deleted", "archived_retained"})
     return {"ok": complete, "schema": "paoe-input-cleanup/v1", **result}
