@@ -15,7 +15,7 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 ### 开工对齐
 
 ```paoe-ssot
-读原输入，确认要交付什么。Mail 首次认领或 Human 的 1 类任务首次落责时，提醒本人更新 TODO 并判断是否借用现成方法。简单事直接做；需要方法先看 Libraries 标题与用途，匹配再读必要小节。Human 直派先反馈理解；0 类按 WORK-LEAD 走计划与角色放行。
+先读原输入，确认交付与接手人。Mail 首次认领或 1 类首次落责时更新本人 TODO，Human 直派先反馈理解。简单事直接办。做法不清，先查 Libraries 标题与用途，再读匹配小节。多阶段任务按「写 TODO 时选节点」只挂下一步要读的原件。0 类按 WORK-LEAD 走计划与分工。
 ```
 
 ### 休眠接续
@@ -43,6 +43,14 @@ TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markd
 ```paoe-ssot
 独立或 Mail 任务走 mail result / task accept 收口（0 类 Work 须负责人单稿述职并经 Human accept-goal 通过后才结项关房）。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
 ```
+
+### 写 TODO 时选节点（两工位试用）
+
+```paoe-ssot
+写 TODO 时先核原输入、要交的成果和已有方法。只给容易错过的转折留节点，写明何时触发、读哪一节、接着做什么。任务来源放下一步实际要读的原件。旧表、备份和参考全集在成果页留恢复链接，需要其中哪项再展开哪项。
+```
+
+首次认领、阶段交付和办结已有默认提示。上游交付用 Notify after，主动回看用可执行任务上的定时检查点。guide_ref 从 System/Guide 内定位，例如 `TODO-AND-MINT.md#查看本段收尾`。阶段交付的 intent 填能打开的原意图文件路径。小项结束先清已办输入，仍在同一工作中就保留共用上下文。
 
 ### 查看本段收尾
 

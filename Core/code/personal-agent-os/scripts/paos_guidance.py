@@ -62,6 +62,8 @@ def resolve_guide_ref(locator, guide_root=None):
         return None
     root = Path(guide_root or GUIDE_ROOT).resolve()
     roots = (root, root.with_name("Guide-Experiment").resolve())
+    if raw.replace("\\", "/").lower().startswith("guide/"):
+        raw = raw[6:]
     # Guide-Experiment is available for explicit pilot references alongside Guide.
     if raw.replace("\\", "/").lower().startswith("guide-experiment/"):
         raw = "../" + raw

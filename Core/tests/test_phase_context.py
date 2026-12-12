@@ -128,6 +128,17 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual(hint["guide_ref"], f"{original.resolve().as_posix()}#开工对齐")
         self.assertEqual(hint["excerpt"], "阅读原始任务。")
 
+    def test_guide_prefix_resolves_same_section_as_guide_relative_path(self):
+        guide = self.root / "Guide"
+        guide.mkdir()
+        original = guide / "TODO-AND-MINT.md"
+        original.write_text("## 查看本段收尾\n\n```paoe-ssot\n核对实际成果。\n```\n", encoding="utf8")
+        plain = resolve_guide_ref("TODO-AND-MINT.md#查看本段收尾", guide)
+        prefixed = resolve_guide_ref("Guide/TODO-AND-MINT.md#查看本段收尾", guide)
+        self.assertEqual(prefixed, plain)
+        self.assertEqual(guide_excerpt(prefixed), guide_excerpt(plain))
+        self.assertIsNone(resolve_guide_ref("Guide/../private.md#查看本段收尾", guide))
+
     def test_turn_loads_only_the_selected_workflow_chapter(self):
         workflow = self.root / "workflow"
         workflow.mkdir()
