@@ -30,6 +30,8 @@ Rooter 用本人 `task accept rooter-001` 验收时，`--artifact` 和 `--basis`
 
 已由原 Owner/Human 撤回或替代的旧输入可在同一命令指定 `--disposition withdrawn|superseded --decided-by <原决定者> --decision-ref <原决定>`。只按准确决定处理，不伪造 read/handled。旧通信按已确认结束的业务组批量执行，不要求重新研究或建立另一套审批。
 
+同一工位仅剩 Mail 来源的 Notice，且旧委托已有明确撤回或替代决定时，沿原 MID 使用上述单条清理命令，保全位置指向已保存的原 Notice。用 `paos attention source-status <项目> <工位> --source-kind mail --source-ref <MID>` 核对 `mail_missing` 和原读态、办理态。缺少正文不足以证明已消费；仍有在办依赖或改名原信时，先查清其实际去向。
+
 获准逐条代管时使用 `--executed-by <实际操作人>` 声明执行者，记录标记为 caller_declared；此参数不验证身份、不授予权限，也不替代原决定或依赖检查。按任务清理仍仅走本人收尾语义，不能同时传此参数。未指定时沿用本人收尾的工位身份，标记为 home_default；重入沿用首次记录。
 
 早期已有 Mail 而从未生成 Notice 时，明确的撤回/替代仍可成组清理；删除标记记录 `notice_missing=true`，未知的 `was_read/was_handled` 为 null，不补造 Notice 或消费事实。普通 `consumed_deleted` 没有消费证明仍拒绝，未完任务依赖继续保留。

@@ -54,6 +54,38 @@ def _mail_archive(home, message_id, installation_file=None):
                                   recipient_aliases=set(aliases))
 
 
+def _reject_existing_mail(mailbox, message_id):
+    """Use the normal Mail listing's ID and filename lookup rules."""
+    from paos_attention_service import _mail_item_source_ref
+    from paos_mail import parse_mail_frontmatter
+    for candidate in mailbox.glob("*.md"):
+        meta = parse_mail_frontmatter(candidate.read_text(encoding="utf-8"))
+        declared = str(meta.get("message_id") or "").strip()
+        item = {"declared_message_id": declared, "filename": candidate.name}
+        if message_id in {declared, candidate.name, candidate.stem, _mail_item_source_ref(item)}:
+            raise ValueError(f"Mail 正文仍在其他文件中：{candidate}")
+
+
+def _missing_mail_evidence(home, message_id, installation_file):
+    """Return the current Notice or the first committed cleanup for this MID."""
+    from paos_attention_service import read_source_status
+
+    base = Path(home["home_path"])
+    _reject_existing_mail(base / "mailbox", message_id)
+    status = read_source_status(home_ref=home, source_kind="mail", source_ref=message_id,
+                                installation_file=installation_file)
+    if status.get("state") == "deleted":
+        marker = read_deleted(base, "mail", message_id, home["home_id"])
+        if not marker:
+            raise ValueError("缺少同一封 Mail 的退场记录，请核验原件")
+        return marker["notice_id"], marker
+    notice = status["notice"]
+    _check_notice_home(home, notice, installation_file)
+    if notice["source_kind"] != "mail" or notice["source_ref"] != message_id:
+        raise ValueError("Notice 与待清理 Mail 身份不一致")
+    return notice["notice_id"], None
+
+
 def deletion_path(home, kind, ref):
     if kind not in {"mail", "notice"} or not ref or Path(ref).name != ref or any(c in ref for c in '/\\:'):
         raise ValueError("删除输入需要准确的 Mail 或 Notice ID")
@@ -95,20 +127,30 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     marker = deletion_path(base, kind, ref)
     existing = read_deleted(base, kind, ref, home["home_id"])
     replayed = existing is not None
+    missing_mail_initial = False
     if kind == "mail" and _mail_archive(home, ref, installation_file):
         return {"source_ref": ref, "state": "archived_retained"}
     if existing:
         notice_id = existing["notice_id"]
     elif kind == "mail":
         from paos_attention_service import AttentionServiceProblem
-        try:
-            _, source = _mail_source(home, ref, installation_file)
-            notice_id = source['notice_id']
-        except AttentionServiceProblem as error:
-            if error.code != 'notice_missing':
-                raise
-            notice_id = notice_id_for(input_identity(home_kind=home['home_kind'], home_id=home['home_id'],
-                project_id=home.get('project_id', ''), source_kind='mail', source_ref=ref))
+        mail_path = base / "mailbox" / (ref + ".md")
+        missing_mail_initial = not mail_path.is_file()
+        if missing_mail_initial:
+            if disposition == "consumed_deleted":
+                raise ValueError("Mail 正文缺失；只能按原决定显式撤回或替代")
+            notice_id, existing = _missing_mail_evidence(home, ref, installation_file)
+            replayed = existing is not None
+        else:
+            try:
+                _, source = _mail_source(home, ref, installation_file)
+                notice_id = source["notice_id"]
+            except AttentionServiceProblem as error:
+                if error.code != "notice_missing":
+                    raise
+                notice_id = notice_id_for(input_identity(
+                    home_kind=home["home_kind"], home_id=home["home_id"],
+                    project_id=home.get("project_id", ""), source_kind="mail", source_ref=ref))
 
     anchors = {f"{kind}:{ref}", "notice:" + notice_id}
     from paos_context import local_source
@@ -126,8 +168,17 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     if dependents:
         return {"source_ref": ref, "state": "active_dependency", "tasks": dependents}
 
+    if missing_mail_initial and existing is None:
+        # The same MID may have been retired while we checked active references.
+        current_id, existing = _missing_mail_evidence(home, ref, installation_file)
+        if current_id != notice_id:
+            raise ValueError("配对 Notice 已变化，请重新核验")
+        replayed = existing is not None
+
     if existing is None:
         missing_notice = kind == "mail" and not (base / "notices" / (notice_id + ".md")).is_file()
+        if missing_mail_initial and missing_notice:
+            raise ValueError("配对 Notice 已消失，请重新核验")
         if missing_notice and disposition == "consumed_deleted":
             raise ValueError("Mail 缺少 Notice 消费证明；只能按原决定显式撤回或替代")
         notice = None if missing_notice else read_notice(base, notice_id)
@@ -139,18 +190,22 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             raise ValueError("普通输入须先实际消费并办结；撤回/替代不能冒充消费")
         files = notice_archive_files(base, notice_id)
         sender = {}
+        missing_mail = False
         if kind == "mail":
             mail = base / "mailbox" / (ref + ".md")
-            meta = parse_mail_frontmatter(mail.read_text(encoding="utf-8"))
-            # Recipient validation already used the same registered source as the Notice.
-            sender = {k: meta.get(k, "") for k in ("sender_kind", "sender_id")}
-            files.append(mail)
+            missing_mail = missing_mail_initial
+            if not missing_mail:
+                meta = parse_mail_frontmatter(mail.read_text(encoding="utf-8"))
+                # Recipient validation already used the same registered source as the Notice.
+                sender = {k: meta.get(k, "") for k in ("sender_kind", "sender_id")}
+                files.append(mail)
             handled = base / "mailbox" / ".handled" / (ref + ".json")
             if handled.exists():
                 files.append(handled)
-        record = {"schema": SCHEMA, "home_id": home["home_id"],
+        recipient_home_id = notice["home_id"] if notice is not None else meta.get("recipient_agent_id", "")
+        record = {"schema": SCHEMA, "home_id": home["home_id"], "recipient_home_id": recipient_home_id,
                   "source_kind": kind, "source_ref": ref, "notice_id": notice_id,
-                  "disposition": disposition, "notice_missing": missing_notice,
+                  "disposition": disposition, "notice_missing": missing_notice, "mail_missing": missing_mail,
                   "was_read": None if missing_notice else bool(notice["read"]),
                   "was_handled": None if missing_notice else notice["state"] == "handled", **sender,
                   "executed_by": executed_by or home["home_id"],
@@ -159,8 +214,12 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                   "decision_ref": decision_ref, "preserved_ref": preserved_ref,
                   "deleted_at": datetime.now(timezone.utc).isoformat(),
                   "files": [p.relative_to(base).as_posix() for p in files]}
+        if missing_mail_initial:
+            _reject_existing_mail(base / "mailbox", ref)
+            if not (base / "notices" / (notice_id + ".md")).is_file():
+                raise ValueError("配对 Notice 已消失，请重新核验")
         marker.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_create(marker, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        replayed = not _atomic_create(marker, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
         existing = read_deleted(base, kind, ref, home["home_id"])
     removed = []
     for name in existing["files"]:

@@ -73,6 +73,20 @@ class SameHomeCleanupTests(unittest.TestCase):
         self.assertEqual((self.home / 'mailbox' / (self.mid + '.md')).read_bytes(), before)
         self.assertIsNone(read_deleted(self.home, 'mail', self.mid))
 
+    def test_missing_mail_with_historical_notice_retains_consumption(self):
+        self.consume(handled=False)
+        self.migrate()
+        (self.home / 'mailbox' / (self.mid + '.md')).unlink()
+        result = self.cleanup('--disposition', 'superseded', '--decided-by', 'Human',
+                              '--decision-ref', 'Decisions/replace.md')[1]
+        self.assertEqual(result['state'], 'deleted')
+        marker = read_deleted(self.home, 'mail', self.mid)
+        self.assertTrue(marker['mail_missing'])
+        self.assertTrue(marker['was_read'])
+        self.assertFalse(marker['was_handled'])
+        self.assertEqual(marker['recipient_home_id'], self.old)
+        self.assertEqual(marker['notice_id'], self.notice)
+
     def test_read_but_unhandled_original_is_retained(self):
         self.consume(handled=False)
         self.migrate()

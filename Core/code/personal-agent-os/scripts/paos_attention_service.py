@@ -922,9 +922,9 @@ def read_source_status(
             return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref,
                     "state": "deleted", "source_kind": source_kind, "source_ref": source_ref,
                     "deletion": {key: deletion.get(key) for key in (
-                        "disposition", "preserved_ref", "deleted_at", "notice_missing",
+                        "disposition", "preserved_ref", "deleted_at", "notice_missing", "mail_missing",
                         "was_read", "was_handled", "decided_by", "decision_ref",
-                        "executed_by", "executed_by_basis")}}
+                        "executed_by", "executed_by_basis", "recipient_home_id")}}
         if deletion:
             return deleted_status(deletion)
         try:
