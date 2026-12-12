@@ -142,6 +142,8 @@ class InputCleanupTests(unittest.TestCase):
         mail = self.home / 'mailbox' / (mid + '.md')
         renamed = mail.with_name('renamed.md')
         mail.rename(renamed)
+        renamed.write_text(renamed.read_text(encoding='utf-8').replace(
+            f'message_id: "{mid}"', f'message_id: "  {mid}  "'), encoding='utf-8')
         args = dict(disposition='superseded', decided_by='Human', decision_ref='Decisions/replace.md')
         with self.assertRaisesRegex(ValueError, '其他文件'):
             self.delete(**args)
@@ -151,6 +153,34 @@ class InputCleanupTests(unittest.TestCase):
             path.unlink()
         with self.assertRaises(AttentionServiceProblem):
             self.delete(**args)
+        self.assertIsNone(read_deleted(self.home, 'mail', mid))
+
+    def test_missing_mail_snapshot_changes_stop_without_removing_new_evidence(self):
+        from paos_attention_service import AttentionServiceProblem
+        from paos_todo import read_todo as original_read_todo
+        mid = 'cleanup-test-001'
+        nid = self.send(done=False)
+        mail = self.home / 'mailbox' / (mid + '.md')
+        mail.unlink()
+        args = dict(disposition='superseded', decided_by='Human', decision_ref='Decisions/replace.md')
+        def restored(path):
+            result = original_read_todo(path)
+            mail.write_text('---\nmessage_id: "foreign"\nrecipient_agent_id: "wrong"\n---\noriginal', encoding='utf-8')
+            return result
+        with patch('paos_todo.read_todo', side_effect=restored):
+            with self.assertRaises(ValueError):
+                self.delete(**args)
+        self.assertTrue(mail.is_file())
+        self.assertTrue((self.home / 'notices' / (nid + '.md')).is_file())
+        self.assertIsNone(read_deleted(self.home, 'mail', mid))
+        mail.unlink()
+        def removed_notice(path):
+            result = original_read_todo(path)
+            (self.home / 'notices' / (nid + '.md')).unlink()
+            return result
+        with patch('paos_todo.read_todo', side_effect=removed_notice):
+            with self.assertRaises(AttentionServiceProblem):
+                self.delete(**args)
         self.assertIsNone(read_deleted(self.home, 'mail', mid))
 
     def test_missing_mail_still_blocks_active_task(self):
