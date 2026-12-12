@@ -100,12 +100,27 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     if existing:
         notice_id = existing["notice_id"]
     elif kind == "mail":
-        from paos_attention_service import AttentionServiceProblem
+        from paos_attention_service import AttentionServiceProblem, read_source_status
         try:
-            _, source = _mail_source(home, ref, installation_file)
+            mail_path = base / "mailbox" / (ref + ".md")
+            if mail_path.is_file():
+                _, source = _mail_source(home, ref, installation_file)
+            else:
+                # A differently named original is not a missing original.
+                for candidate in (base / "mailbox").glob("*.md"):
+                    meta = parse_mail_frontmatter(candidate.read_text(encoding="utf-8"))
+                    if meta.get("message_id") == ref:
+                        raise ValueError(f"Mail 正文仍在其他文件中：{candidate}")
+                if disposition == "consumed_deleted":
+                    raise ValueError("Mail 正文缺失；只能按原决定显式撤回或替代")
+                source = read_source_status(home_ref=home, source_kind="mail", source_ref=ref,
+                                            installation_file=installation_file)["notice"]
+                _check_notice_home(home, source, installation_file)
+                if source["source_kind"] != "mail" or source["source_ref"] != ref:
+                    raise ValueError("Notice 与待清理 Mail 身份不一致")
             notice_id = source['notice_id']
         except AttentionServiceProblem as error:
-            if error.code != 'notice_missing':
+            if error.code != 'notice_missing' or not mail_path.is_file():
                 raise
             notice_id = notice_id_for(input_identity(home_kind=home['home_kind'], home_id=home['home_id'],
                 project_id=home.get('project_id', ''), source_kind='mail', source_ref=ref))
@@ -139,18 +154,22 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             raise ValueError("普通输入须先实际消费并办结；撤回/替代不能冒充消费")
         files = notice_archive_files(base, notice_id)
         sender = {}
+        missing_mail = False
         if kind == "mail":
             mail = base / "mailbox" / (ref + ".md")
-            meta = parse_mail_frontmatter(mail.read_text(encoding="utf-8"))
-            # Recipient validation already used the same registered source as the Notice.
-            sender = {k: meta.get(k, "") for k in ("sender_kind", "sender_id")}
-            files.append(mail)
+            missing_mail = not mail.is_file()
+            if not missing_mail:
+                meta = parse_mail_frontmatter(mail.read_text(encoding="utf-8"))
+                # Recipient validation already used the same registered source as the Notice.
+                sender = {k: meta.get(k, "") for k in ("sender_kind", "sender_id")}
+                files.append(mail)
             handled = base / "mailbox" / ".handled" / (ref + ".json")
             if handled.exists():
                 files.append(handled)
-        record = {"schema": SCHEMA, "home_id": home["home_id"],
+        recipient_home_id = notice["home_id"] if notice is not None else meta.get("recipient_agent_id", "")
+        record = {"schema": SCHEMA, "home_id": home["home_id"], "recipient_home_id": recipient_home_id,
                   "source_kind": kind, "source_ref": ref, "notice_id": notice_id,
-                  "disposition": disposition, "notice_missing": missing_notice,
+                  "disposition": disposition, "notice_missing": missing_notice, "mail_missing": missing_mail,
                   "was_read": None if missing_notice else bool(notice["read"]),
                   "was_handled": None if missing_notice else notice["state"] == "handled", **sender,
                   "executed_by": executed_by or home["home_id"],

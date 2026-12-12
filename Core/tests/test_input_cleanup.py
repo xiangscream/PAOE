@@ -112,6 +112,57 @@ class InputCleanupTests(unittest.TestCase):
         self.assertFalse(marker["was_handled"])
         self.assertEqual(notice_archive_files(self.home, notice), [])
 
+    def test_missing_mail_requires_decision_and_preserves_notice_facts(self):
+        self.send(done=False)
+        (self.home / 'mailbox/cleanup-test-001.md').unlink()
+        with self.assertRaises(ValueError):
+            self.delete()
+        with self.assertRaises(ValueError):
+            self.delete(disposition='superseded')
+        self.assertIsNone(read_deleted(self.home, 'mail', 'cleanup-test-001'))
+        args = dict(disposition='superseded', decided_by='Human',
+                    decision_ref='Decisions/replace.md', executed_by='S010')
+        self.assertEqual(self.delete(**args)['state'], 'deleted')
+        marker = read_deleted(self.home, 'mail', 'cleanup-test-001')
+        self.assertTrue(marker['mail_missing'])
+        self.assertFalse(marker['notice_missing'])
+        self.assertFalse(marker['was_read'])
+        self.assertFalse(marker['was_handled'])
+        self.assertEqual(marker['executed_by'], 'S010')
+        status = self.f.call('attention', 'source-status', '3002', '3002-s002',
+                             '--source-kind', 'mail', '--source-ref', 'cleanup-test-001')[1]
+        self.assertTrue(status['deletion']['mail_missing'])
+        self.assertEqual(self.f.send('cleanup-test-001')['mail']['deliveries'][0]['state'], 'deleted')
+        self.assertTrue(self.delete(**args)['replayed'])
+
+    def test_missing_both_or_renamed_mail_cannot_be_mistaken_for_missing(self):
+        from paos_attention_service import AttentionServiceProblem
+        mid = 'cleanup-test-001'
+        notice = self.send(done=False)
+        mail = self.home / 'mailbox' / (mid + '.md')
+        renamed = mail.with_name('renamed.md')
+        mail.rename(renamed)
+        args = dict(disposition='superseded', decided_by='Human', decision_ref='Decisions/replace.md')
+        with self.assertRaisesRegex(ValueError, '其他文件'):
+            self.delete(**args)
+        self.assertTrue(renamed.is_file())
+        renamed.unlink()
+        for path in notice_archive_files(self.home, notice):
+            path.unlink()
+        with self.assertRaises(AttentionServiceProblem):
+            self.delete(**args)
+        self.assertIsNone(read_deleted(self.home, 'mail', mid))
+
+    def test_missing_mail_still_blocks_active_task(self):
+        self.send(done=False)
+        (self.home / 'mailbox/cleanup-test-001.md').unlink()
+        (self.home / 'TODO.md').write_text(render_todo(
+            home_kind='project_agent', home_id='3002-s002', project_id='3002', objective='Use original', next_action='Read',
+            tasks=[dict(id='T1', title='Keep reference', state='doing', source_refs=['mail:cleanup-test-001'])]), encoding='utf-8')
+        result = self.delete(disposition='withdrawn', decided_by='Human', decision_ref='Decisions/withdraw.md')
+        self.assertEqual(result['state'], 'active_dependency')
+        self.assertIsNone(read_deleted(self.home, 'mail', 'cleanup-test-001'))
+
     def test_declared_custodian_records_operator_and_replay_retains_original(self):
         self.send(done=False)
         args = ("input-cleanup", "3002-s002", "--message-id", "cleanup-test-001",
