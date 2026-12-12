@@ -87,6 +87,23 @@ class DefaultCompletionTests(unittest.TestCase):
         self.assertTrue(result['complete'])
         self.assertTrue(all(item.get('replayed') for item in result['items']))
 
+    def test_task_cleanup_rejects_declared_operator_without_handling_input(self):
+        task = self.claim()
+        todo = self.home / 'TODO.md'
+        text = todo.read_text(encoding='utf8')
+        self.assertIn(f'- [/] **{task}**', text)
+        todo.write_text(text.replace(f'- [/] **{task}**', f'- [x] **{task}**'), encoding='utf8')
+        status_args = ('attention', 'source-status', '3002', '3002-s002', '--source-kind', 'mail', '--source-ref', self.mid)
+        before = self.f.call(*status_args)[1]['notice']
+        self.assertTrue(before['read'])
+        self.assertEqual(before['state'], 'pending')
+        self.f.call('input-cleanup', '3002-s002', '--task', task,
+                    '--preserved-ref', 'out.md', '--executed-by', 'S010', ok=False)
+        after = self.f.call(*status_args)[1]['notice']
+        self.assertEqual((after['read'], after['state'], after['claim_task_ref']),
+                         (before['read'], before['state'], before['claim_task_ref']))
+        self.assertIsNone(read_deleted(self.home, 'mail', self.mid))
+
     def test_unreadable_automatic_artifact_does_not_rollback_mail_result(self):
         task = self.claim()
         original = Path.open
