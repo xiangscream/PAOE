@@ -25,6 +25,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import quote
 
 
 NOTICE_SCHEMA = "paos-notice/v1"
@@ -460,7 +461,24 @@ def _frontmatter_line(key: str, value: Any) -> str:
     return f"{key}: {json.dumps(value, ensure_ascii=False)}"
 
 
-def _render_notice(record: dict[str, Any]) -> str:
+def _notice_source_text(home_path: Path, record: dict[str, Any]) -> str:
+    from paos_mail import LEGACY_MAIL_ID_RE, MAIL_ID_RE
+
+    if record["source_kind"] == "mail":
+        ref = record["source_ref"]
+        if MAIL_ID_RE.fullmatch(ref):
+            filename = ref + ".md"
+        elif ref.startswith(("legacy-mail-file:", "rooter-mail-file:")):
+            filename = ref.partition(":")[2]
+        else:
+            filename = ""
+        if (filename.lower().endswith(".md") and LEGACY_MAIL_ID_RE.fullmatch(filename[:-3])
+                and (home_path / "mailbox" / filename).is_file()):
+            return f"[打开本工位原信](../mailbox/{quote(filename, safe='')})"
+    return "详情正文保留在 source_ref 指向的原来源；本 Notice 只保存 attention 事实。"
+
+
+def _render_notice(home_path: Path, record: dict[str, Any]) -> str:
     summary = str(record.get("summary") or "")
     meta_order = (
         "schema",
@@ -486,7 +504,7 @@ def _render_notice(record: dict[str, Any]) -> str:
         "",
         f"# {summary}",
         "",
-        "详情正文保留在 source_ref 指向的原来源；本 Notice 只保存 attention 事实。",
+        _notice_source_text(home_path, record),
         "",
     ]
     return "\n".join(lines)
@@ -749,7 +767,7 @@ def create_notice(
         "activation_request_id": "", "activation_requested_at": "",
         "summary_sha256": _sha256_text(summary), "summary": summary,
     }
-    created = _atomic_create(path, _render_notice(record))
+    created = _atomic_create(path, _render_notice(home_path, record))
     if not created:
         existing = read_notice(home_path, notice_id)
         mismatches = {
