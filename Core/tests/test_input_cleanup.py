@@ -83,6 +83,10 @@ class InputCleanupTests(unittest.TestCase):
         self.assertEqual((marker["home_id"], marker["executed_by"], marker["decided_by"]),
                          ("3002-s002", "S010", "Human"))
         self.assertEqual(marker["executed_by_basis"], "caller_declared")
+        status = self.f.call('attention', 'source-status', '3002', '3002-s002',
+                             '--source-kind', 'mail', '--source-ref', 'cleanup-test-001')[1]
+        self.assertEqual((status['deletion']['executed_by'], status['deletion']['executed_by_basis']),
+                         ('S010', 'caller_declared'))
         self.assertFalse(marker["was_read"])
         self.assertFalse(marker["was_handled"])
         self.assertTrue(self.f.call(*args, "--executed-by", "S034")[1]["replayed"])
@@ -99,6 +103,15 @@ class InputCleanupTests(unittest.TestCase):
         self.f.call(*args)
         marker = read_deleted(self.home, "mail", "cleanup-test-001")
         self.assertEqual((marker["executed_by"], marker["executed_by_basis"]), ("3002-s002", "home_default"))
+        status = self.f.call('attention', 'source-status', '3002', '3002-s002',
+                             '--source-kind', 'mail', '--source-ref', 'cleanup-test-001')[1]
+        self.assertEqual(status['deletion']['executed_by_basis'], 'home_default')
+        marker.pop('executed_by_basis')
+        marker_path = self.home / 'mailbox/.deleted/cleanup-test-001.json'
+        marker_path.write_text(json.dumps(marker), encoding='utf8')
+        legacy = self.f.call('attention', 'source-status', '3002', '3002-s002',
+                             '--source-kind', 'mail', '--source-ref', 'cleanup-test-001')[1]
+        self.assertIsNone(legacy['deletion']['executed_by_basis'])
 
     def test_partial_deletion_suppresses_redelivery_then_finishes(self):
         self.send()

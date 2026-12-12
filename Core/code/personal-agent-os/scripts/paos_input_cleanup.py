@@ -177,7 +177,7 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             "replayed": replayed, "removed": removed}
 
 
-def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), executed_by="", installation_file=None):
+def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installation_file=None):
     from paos_attention_service import AttentionServiceProblem, _source_home_aliases
     from paos_todo import read_todo, TodoProblem
     from paos_mail import MailProblem
@@ -207,7 +207,7 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), executed_b
                 # Resume the already committed deletion, not a new preservation decision.
                 result = delete_input(home, message_id=ref if kind == 'mail' else '',
                     notice_id=ref if kind == 'notice' else '', preserved_ref=existing['preserved_ref'],
-                    executed_by=executed_by, installation_file=installation_file)
+                    installation_file=installation_file)
                 results.append(result)
                 covered_notices.add(existing['notice_id'])
                 if result['state'] == 'deleted':
@@ -271,7 +271,7 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), executed_b
                                   resolution=f"Task {task_id} 已完成，结果见本人 TODO", action_ref=task_id)
             result = delete_input(home, message_id=ref if kind == "mail" else "",
                                   notice_id=ref if kind == "notice" else "", preserved_ref=preserved_ref,
-                                  executed_by=executed_by, installation_file=installation_file)
+                                  installation_file=installation_file)
             if result["state"] == "deleted":
                 deleted_notices.add(result["notice_id"])
         except (OSError, ValueError, NoticeProblem, MailProblem, TodoProblem, AttentionServiceProblem) as error:
@@ -319,9 +319,11 @@ def execute_cleanup(args, installation):
     from paos_attention_service import resolve_home_by_registry
     home = resolve_home_by_registry(args.home, installation_file=str(installation))
     if args.task:
+        if args.executed_by:
+            raise ValueError("代管执行人只支持逐条清理；按任务收尾保持本人办理语义")
         if args.disposition != "consumed_deleted":
             raise ValueError("撤回/替代只接受原决定明确指向的单条输入")
-        result = cleanup_task(home, args.task, args.preserved_ref, executed_by=args.executed_by, installation_file=installation)
+        result = cleanup_task(home, args.task, args.preserved_ref, installation_file=installation)
     else:
         result = delete_input(home, message_id=args.message_id or "", notice_id=args.notice_id or "",
                               disposition=args.disposition, preserved_ref=args.preserved_ref,

@@ -923,7 +923,8 @@ def read_source_status(
                     "state": "deleted", "source_kind": source_kind, "source_ref": source_ref,
                     "deletion": {key: deletion.get(key) for key in (
                         "disposition", "preserved_ref", "deleted_at", "notice_missing",
-                        "was_read", "was_handled", "decided_by", "decision_ref")}}
+                        "was_read", "was_handled", "decided_by", "decision_ref",
+                        "executed_by", "executed_by_basis")}}
         if deletion:
             return deleted_status(deletion)
         try:
