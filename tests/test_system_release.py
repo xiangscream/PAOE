@@ -81,6 +81,25 @@ class SystemReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.scan_machine_paths('PROJECTS.md',b'1999-s001')
 
+    def test_public_pngs_allow_pixels_and_reject_text_metadata(self):
+        import binascii
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('release_under_test', ROOT/'release.py')
+        release = importlib.util.module_from_spec(spec); spec.loader.exec_module(release)
+        images = sorted((ROOT/'Guide/images/install').glob('*.png'))
+        self.assertEqual(len(images), 5)
+        for image in images:
+            release.scan_machine_paths(image.relative_to(ROOT).as_posix(), image.read_bytes())
+
+        data = images[0].read_bytes()
+        text_chunk = b'tEXtSource\x00private machine path'
+        crc = binascii.crc32(text_chunk).to_bytes(4, 'big')
+        metadata = (len(text_chunk) - 4).to_bytes(4, 'big') + text_chunk + crc
+        with self.assertRaisesRegex(ValueError, 'PNG metadata requires review'):
+            release.scan_machine_paths('diagram.png', data[:-12] + metadata + data[-12:])
+        with self.assertRaisesRegex(ValueError, 'invalid or trailing PNG data'):
+            release.scan_machine_paths('diagram.png', data + b'trailing bytes')
+
     def test_output_inside_checkout_is_rejected(self):
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'build','--ref','HEAD',
                       '--output',str(ROOT/'must-not-be-created')],ok=False)
