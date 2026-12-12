@@ -131,6 +131,20 @@ class SameHomeCleanupTests(unittest.TestCase):
         self.assertEqual(self.f.call(*args, ok=False)[1]['state'], 'active_dependency')
         doc['tasks'] = []
         todo_path.write_text(render(doc), encoding='utf-8')
+        for name in (self.mid + '.md', 'restored.md'):
+            restored = self.home / 'mailbox' / name
+
+            def restore_during_retry(path):
+                doc = read_todo(path)
+                restored.write_bytes(original.read_bytes())
+                return doc
+
+            with patch('paos_todo.read_todo', side_effect=restore_during_retry):
+                self.assertNotEqual(self.f.call(*args, ok=False)[0], 0)
+            self.assertTrue((self.home / 'notices' / (nid + '.md')).is_file())
+            self.assertEqual(restored.read_bytes(), original.read_bytes())
+            self.assertEqual(marker.read_bytes(), before)
+            restored.unlink()
         result = self.f.call(*args)[1]
         self.assertEqual(result['state'], 'deleted')
         self.assertEqual(marker.read_bytes(), before)

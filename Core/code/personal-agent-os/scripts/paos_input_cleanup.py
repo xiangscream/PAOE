@@ -190,7 +190,6 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
         if candidate['source_kind'] == 'mail':
             paired_mid = _check_remaining_mail_notice(home, candidate, disposition, decided_by, decision_ref, installation_file)
     if paired_mid:
-        _reject_existing_mail(base / 'mailbox', paired_mid)
         anchors.add('mail:' + paired_mid)
         input_paths.add((base / 'mailbox' / (paired_mid + '.md')).resolve())
     if kind == "mail":
@@ -263,6 +262,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
         marker.parent.mkdir(parents=True, exist_ok=True)
         replayed = not _atomic_create(marker, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
         existing = read_deleted(base, kind, ref, home["home_id"])
+    if paired_mid:
+        # A retry can restore the Mail while we read the active task references.
+        _reject_existing_mail(base / 'mailbox', paired_mid)
     removed = []
     for name in existing["files"]:
         path = base / name
