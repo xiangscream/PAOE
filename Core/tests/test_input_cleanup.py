@@ -175,6 +175,25 @@ class InputCleanupTests(unittest.TestCase):
         self.assertEqual(mail.read_text(encoding='utf-8'), restored)
         self.assertIsNone(read_deleted(self.home, 'mail', mid))
 
+    def test_overlapping_missing_mail_cleanup_reuses_committed_marker(self):
+        from paos_todo import read_todo as original_read_todo
+        mid = 'cleanup-test-001'
+        self.send(done=False)
+        (self.home / 'mailbox' / (mid + '.md')).unlink()
+        args = ('input-cleanup', '3002-s002', '--message-id', mid, '--preserved-ref', 'Works/result.md',
+                '--disposition', 'superseded', '--decided-by', 'Human', '--decision-ref', 'decision')
+
+        def concurrent_cleanup(path):
+            with patch('paos_todo.read_todo', original_read_todo):
+                self.assertFalse(self.f.call(*args, '--executed-by', 'S010')[1]['replayed'])
+            return original_read_todo(path)
+
+        with patch('paos_todo.read_todo', side_effect=concurrent_cleanup):
+            result = self.f.call(*args, '--executed-by', 'S034')[1]
+        self.assertTrue(result['replayed'])
+        self.assertEqual(result['state'], 'deleted')
+        self.assertEqual(read_deleted(self.home, 'mail', mid)['executed_by'], 'S010')
+
     def test_missing_mail_snapshot_changes_stop_without_removing_new_evidence(self):
         from paos_attention_service import AttentionServiceProblem
         from paos_todo import read_todo as original_read_todo
