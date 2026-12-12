@@ -43,6 +43,22 @@ class InputCleanupTests(unittest.TestCase):
         self.f.send(mid)
         self.assertEqual(notice.read_bytes(), original)
 
+    def test_imported_mail_uses_same_declared_id_lookup_as_cli_reader(self):
+        from paos_notice import import_notice
+        from urllib.parse import unquote
+        mid = "imported-declared-id"
+        name = "老记录 Ａ #1.md"
+        original = self.home / "mailbox" / name
+        original.write_text(f'---\nmessage_id: "{mid}"\nrecipient_agent_id: "3002-s002"\n---\n旧原文', encoding="utf-8")
+        notice = import_notice(home_path=self.home, home_kind="project_agent", home_id="3002-s002",
+                               project_id="3002", source_kind="mail", source_ref=mid, summary="旧信",
+                               state="pending", created_at="")
+        registered = self.home / "notices" / (notice["notice_id"] + ".md")
+        link = registered.read_text(encoding="utf-8").split("[打开本工位原信](")[1].split(")")[0]
+        cli = self.f.call("mail", "read", "3002", "3002-s002", mid)[1]
+        self.assertEqual((registered.parent / unquote(link)).resolve(), original.resolve())
+        self.assertEqual(Path(cli["path"]), original)
+
     def test_only_existing_local_mail_gets_a_clickable_source(self):
         from urllib.parse import quote
         from paos_notice import _notice_source_text
@@ -53,7 +69,7 @@ class InputCleanupTests(unittest.TestCase):
             body = _notice_source_text(self.home, {"source_kind": "mail", "source_ref": prefix + filename})
             self.assertIn("../mailbox/" + quote(filename, safe=""), body)
         for kind, ref in (("mail", "missing-id"), ("direct", filename), ("mail", "legacy-mail-file:../TODO.md")):
-            self.assertNotIn("../mailbox/", _notice_source_text(self.home, {"source_kind": kind, "source_ref": ref}))
+            self.assertNotIn("../mailbox/", _notice_source_text(self.home, {"home_kind": "project_agent", "source_kind": kind, "source_ref": ref}))
 
     def test_delete_and_same_id_replay_do_not_recreate_or_activate(self):
         notice = self.send()

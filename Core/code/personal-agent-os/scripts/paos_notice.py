@@ -468,6 +468,20 @@ def _notice_source_text(home_path: Path, record: dict[str, Any]) -> str:
         ref = record["source_ref"]
         if MAIL_ID_RE.fullmatch(ref):
             filename = ref + ".md"
+            mailbox = home_path / "mailbox"
+            if (record["home_kind"] == "project_agent" and home_path.parent.name == "Workstations"
+                    and mailbox.is_dir()
+                    and not (mailbox / filename).is_file()):
+                from paos_attention_service import _find_mail_item, AttentionServiceProblem
+
+                try:
+                    item = _find_mail_item(root=home_path.parent.parent, agent_id=home_path.name, lookup=ref)
+                except AttentionServiceProblem as error:
+                    if error.code != "attention_mail_missing":
+                        raise
+                else:
+                    if Path(item["path"]).parent == mailbox and item.get("declared_message_id") == ref:
+                        filename = item["filename"]
         elif ref.startswith(("legacy-mail-file:", "rooter-mail-file:")):
             filename = ref.partition(":")[2]
         else:
