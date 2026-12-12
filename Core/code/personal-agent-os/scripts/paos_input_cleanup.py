@@ -54,7 +54,7 @@ def _mail_archive(home, message_id, installation_file=None):
                                   recipient_aliases=set(aliases))
 
 
-def _check_remaining_mail_notice(home, notice, disposition, installation_file=None):
+def _check_remaining_mail_notice(home, notice, disposition, decided_by, decision_ref, installation_file):
     """Verify a historical Notice against the first marker and retained original."""
     from paos_attention_service import _source_home_aliases
     from paos_mail import parse_mail_frontmatter
@@ -68,6 +68,9 @@ def _check_remaining_mail_notice(home, notice, disposition, installation_file=No
     record = read_deleted(home['home_path'], 'mail', mid, home['home_id'])
     if not record or not record.get('notice_missing') or record.get('recipient_home_id') != notice['home_id']:
         raise ValueError("缺少同收件人的首次 Mail 退场记录")
+    if (record.get('disposition'), record.get('decided_by'), record.get('decision_ref')) != (
+            disposition, decided_by, decision_ref):
+        raise ValueError("请沿用首次 Mail 退场的处置、决定者与决定原件")
     original = Path(record.get('preserved_ref', ''))
     if not original.is_absolute() or not original.is_file():
         raise ValueError("首次 Mail 退场记录缺少可读原信")
@@ -185,8 +188,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     if kind == "notice" and existing is None:
         candidate = read_notice(base, notice_id)
         if candidate['source_kind'] == 'mail':
-            paired_mid = _check_remaining_mail_notice(home, candidate, disposition, installation_file)
+            paired_mid = _check_remaining_mail_notice(home, candidate, disposition, decided_by, decision_ref, installation_file)
     if paired_mid:
+        _reject_existing_mail(base / 'mailbox', paired_mid)
         anchors.add('mail:' + paired_mid)
         input_paths.add((base / 'mailbox' / (paired_mid + '.md')).resolve())
     if kind == "mail":
@@ -217,7 +221,7 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
         notice = None if missing_notice else read_notice(base, notice_id)
         if notice is not None:
             if kind == "notice" and notice["source_kind"] == "mail":
-                if _check_remaining_mail_notice(home, notice, disposition, installation_file) != paired_mid:
+                if _check_remaining_mail_notice(home, notice, disposition, decided_by, decision_ref, installation_file) != paired_mid:
                     raise ValueError("残留 Notice 来源已变化")
             else:
                 _check_notice_home(home, notice, installation_file)
@@ -250,6 +254,7 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                   "deleted_at": datetime.now(timezone.utc).isoformat(),
                   "files": [p.relative_to(base).as_posix() for p in files]}
         if kind == 'notice' and paired_mid:
+            _reject_existing_mail(base / 'mailbox', paired_mid)
             record['paired_message_id'] = paired_mid
         if missing_mail_initial:
             _reject_existing_mail(base / "mailbox", ref)

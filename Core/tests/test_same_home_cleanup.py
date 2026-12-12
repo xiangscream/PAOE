@@ -76,6 +76,7 @@ class SameHomeCleanupTests(unittest.TestCase):
     def test_remaining_cross_project_mail_notice_requires_original_evidence(self):
         from paos_notice import create_notice, handle_notice
         self.migrate()
+        self.mid = 'retired-cross-project-mail'
         item = create_notice(home_path=self.home, home_kind='project_agent', home_id=self.old,
             project_id='3002', source_kind='mail', source_ref=self.mid, summary='historical')
         nid = item['notice_id']
@@ -86,11 +87,24 @@ class SameHomeCleanupTests(unittest.TestCase):
         marker.parent.mkdir(exist_ok=True)
         record = {'schema':'paoe-input-deleted/v1','home_id':self.current,'recipient_home_id':self.old,
                   'source_kind':'mail','source_ref':self.mid,'notice_id':'notice-other',
-                  'notice_missing':True,'preserved_ref':str(original)}
+                  'notice_missing':True,'preserved_ref':str(original), 'decided_by':'Human',
+                  'disposition':'superseded', 'decision_ref':'Decisions/replace.md'}
         marker.write_text(json.dumps(record), encoding='utf-8')
         before = marker.read_bytes()
         args = ('input-cleanup', self.current, '--notice-id', nid, '--disposition', 'superseded',
                 '--decided-by', 'Human', '--decision-ref', 'Decisions/replace.md', '--preserved-ref', 'result.md')
+        for value in ('superseded', 'Human', 'Decisions/replace.md'):
+            unrelated = list(args)
+            unrelated[unrelated.index(value)] = 'withdrawn' if value == 'superseded' else 'other'
+            self.assertNotEqual(self.f.call(*unrelated, ok=False)[0], 0)
+        for name in (self.mid + '.md', 'renamed.md'):
+            restored = self.home / 'mailbox' / name
+            restored.write_bytes(original.read_bytes())
+            self.assertNotEqual(self.f.call(*args, ok=False)[0], 0)
+            self.assertEqual(restored.read_bytes(), original.read_bytes())
+            self.assertTrue((self.home / 'notices' / (nid + '.md')).exists())
+            self.assertIsNone(read_deleted(self.home, 'notice', nid))
+            restored.unlink()
         original.write_text(original.read_text(encoding='utf-8').replace('project_id: "3002"',
                             'project_id: "foreign"'), encoding='utf-8')
         self.assertNotEqual(self.f.call(*args, ok=False)[0], 0)
