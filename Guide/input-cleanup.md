@@ -1,5 +1,9 @@
 # 任务完成后的输入清理
 
+普通交接清理后，发件人用 `paos mail status <项目> <消息号>` 查看每位收件人的原认领工位、任务号与保留位置。没有认领依据的旧记录留空。已清理、撤回或替代都不代表该任务通过验收。
+
+分工在主线 TODO 登记。用 `paos task link <主责工位> <主线号> --assign <成员工位>/<任务号>` 关联已有任务。两端用 `paos mail task-status <项目> <工位> <任务号> --links` 查明确分工和反向引用。普通通信与发信跟踪不建立分工。直接分工允许清理已办普通信，成员任务在所有主线解除依赖前继续保留。主线办结后用同一参数执行 `task unlink`。以委托信本身为分工依据时，须保留该信到解除关联。
+
 已[切换收件库](../UPGRADE.md#0337-收件记录迁移)的工位通过 `paos mail read <project> <self> <MID>` 读原信，用 `paos attention source-status <project> <self> --source-kind mail --source-ref <MID>` 核对处理状态。旧文件路径可用于原任务定位。文件浏览器无法直接打开这些旧路径。新任务引用 `mail:<MID>`。独有原话、业务决定和成果归入已有主题页，画板关系沿 TODO 维护。普通交接无需另建笔记。
 
 真实责任进入本人 TODO，原信挂在该 Task 的 `source_refs`。成果及独有 Human 原话先回到项目或 EXM 的现有主题，普通交接载体不默认永久归档。很小的随手事项不用强建 Task。

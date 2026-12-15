@@ -1,0 +1,612 @@
+"""Closed-board task links, using real CLI + registered temporary Homes."""
+from pathlib import Path
+import hashlib
+import sys
+import unittest
+from unittest.mock import Mock, patch
+from datetime import datetime, timezone
+
+import test_headless
+from paos_todo import read_todo
+from paos_stage import render, deliver
+from paos_phase_stop import executable_tasks
+from paos_mint import MintRunner
+
+A, B, ROOT = '3002-s001', '3002-s002', 'rooter-001'
+
+
+class LinkTests(unittest.TestCase):
+    def setUp(self):
+        self.f = test_headless.HeadlessTests()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.f.root.joinpath('numbers.json').write_text('{}', encoding='utf8')
+        self.paths = {who: (self.f.vault / 'Workstations' / who if who != ROOT else self.f.rooter)
+                      / 'TODO.md' for who in (A, B, ROOT)}
+        for who, path in self.paths.items():
+            doc = read_todo(path)
+            doc['current'].update(context_refs=['task:Y'], next_action='Other plan', doing='Other action')
+            doc['tasks'] = [dict(id=k, title='Title ' + k, state='doing') for k in ['X', 'Y']]
+            path.write_bytes(render(doc).encode())
+        (self.f.vault / 'proof.md').write_text('Verified', encoding='utf8')
+        self.wake = Mock(return_value={'accepted': True})
+
+    def call(self, *args, ok=True):
+        code, result = self.f.call(*args, ok=ok)
+        self.assertEqual(code, 0 if ok else 1, result)
+        return result
+
+    def view(self, home=A, task='X', **kwargs):
+        return self.call('mail', 'task-status', '3002', home, task, '--links', **kwargs)
+
+    def change(self, flag, target=B+'/X', home=A, task='X', *, remove=False, condition='', ok=True):
+        return self.call('task', 'unlink' if remove else 'link', home, task, flag, target,
+                         *(['--condition', condition] if condition else []), ok=ok)
+
+    def write(self, home, edit, ok=True):
+        path = self.paths[home]
+        before = path.read_bytes()
+        doc = read_todo(path)
+        edit(doc['tasks'])
+        candidate = self.f.root/'draft.md'
+        candidate.write_bytes(render(doc).encode())
+        args = ['todo-write','3002',home] if home!=ROOT else ['rooter-todo-write']
+        result = self.call('attention',*args,'--body','@'+str(candidate),
+                           '--expected-fingerprint', hashlib.sha256(before).hexdigest(),ok=ok)
+        if not ok:
+            self.assertEqual(path.read_bytes(), before)
+        return result
+
+    def finish(self, home, index=0):
+        self.write(home, lambda rows: rows[index].update(state='done', result='Finished', artifact_ref='proof.md'))
+
+    def test_assignment_claim_and_tracking_have_separate_meanings(self):
+        self.f.send('tracked')
+        self.call('mail', 'track', '3002', A, 'tracked', '--task','X')
+        self.call('mail', 'claim','3002', B, 'tracked','--task','X')
+        self.assertEqual(self.view()['links'][0]['kinds'], ['tracked'])
+        self.assertEqual(self.view(B)['incoming'], [])
+        for mid in ('first','second'):
+            receipt = self.f.send(mid, '--task','X')
+            self.assertTrue(receipt['assignment']['linked'])
+            self.assertIn('invited',[r['state'] for r in self.view()['links']])
+            self.call('mail','claim','3002',B,mid,'--task','X')
+        self.assertFalse(self.f.send('second','--task','X')['assignment']['changed'])
+        row, = self.view()['links']
+        self.assertEqual(row['messages'], ['tracked','first','second'])
+        self.assertEqual(row['member']['plan'], '')
+        self.assertEqual(self.view(B,'Y')['task']['plan'], 'Other plan')
+        self.assertEqual(len(self.view(B)['incoming']), 2)
+        self.finish(B)
+        block = self.call('input-cleanup', B, '--task','X','--preserved-ref','proof.md',ok=False)
+        self.assertIn('active_dependency',str(block))
+        self.write(B,lambda rows: rows.pop(0),ok=False)
+        self.finish(A)
+        for mid in ('first','second'):
+            self.change('--assignment-mail','3002:'+mid,remove=True)
+        self.call('input-cleanup',B,'--task','X','--preserved-ref','proof.md')
+        self.write(B,lambda rows: rows.pop(0))
+
+    def test_cleanup_preserves_recipient_claim_but_only_direct_links_pin_task(self):
+        from paos_inbox_migrate import migrate
+        from paos_inbox import connect
+        import json
+        mid = "receipt-only"
+        base = self.paths[B].parent
+        db = self.f.root / "inbox.sqlite3"
+        migrate(base, db, "apply")
+        self.call("agent", "send", "3002", "--to", A, "--to", B,
+                  "--sender-kind", "agent", "--sender-id", ROOT, "--message-id", mid,
+                  "--subject", "Ordinary", "--body", "DO_NOT_RETAIN")
+        for who in (A, B):
+            self.call("mail", "claim", "3002", who, mid, "--task", "Y")
+        self.call("mail", "track", "3002", ROOT, mid, "--task", "X")
+        self.assertEqual(self.view(B, "Y")["incoming"], [])
+        for who in (A, ROOT):
+            self.change("--assign", B + "/Y", home=who)
+        self.finish(B, 1)
+        self.call("attention", "handle", "3002", B,
+                  self.call("mail", "read", "3002", B, mid)["notice"]["notice_id"],
+                  "--resolution", "NOT_FOR_HISTORY", "--action-ref", "Y")
+        before = set(base.rglob("*"))
+        clean = ("input-cleanup", B, "--message-id", mid, "--preserved-ref", "proof.md")
+        self.call(*clean)
+        self.call(*clean)
+        self.assertEqual(set(base.rglob("*")), before)
+        with connect(base, db) as conn:
+            rows = conn.execute("SELECT content FROM facts").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn(b"DO_NOT_RETAIN", rows[0][0])
+        self.assertNotIn(b"NOT_FOR_HISTORY", rows[0][0])
+        record = json.loads(rows[0][0])
+        self.assertEqual((record["claimed_by_home_id"], record["claim_task_ref"]), (B, "Y"))
+        report = self.call("mail", "status", "3002", mid)
+        a, b = (next(r for r in report["deliveries"] if r["recipient_agent_id"] == h) for h in (A, B))
+        self.assertEqual((a["state"], a["handoff"]["state"]), ("delivered", "claimed"))
+        self.assertEqual(b["state"], "deleted")
+        self.assertEqual((b["handoff"]["claimed_by"], b["handoff"]["task_id"]), (B, "Y"))
+        self.assertEqual(b["handoff"]["preserved_ref"], "proof.md")
+        self.assertEqual(b["handoff"]["state"], "resolved")
+        waiting = self.call("mail", "task-status", "3002", ROOT, "X")["mail_waiting"]
+        self.assertEqual([r["recipient"] for r in waiting], [A])
+        self.assertEqual(len(self.view(B,"Y")["incoming"]), 2)
+        for who in (A, ROOT):
+            member, = [r["member"] for r in self.view(who)["links"] if "assign" in r["kinds"]]
+            self.assertEqual(member["artifact_ref"], "proof.md")
+            self.assertIn("incoming_dependency",str(self.write(B, lambda rows: rows.pop(1), ok=False)))
+            self.finish(who)
+            self.change("--assign", B + "/Y", home=who, remove=True)
+        self.assertEqual(self.view(B,"Y")["incoming"], [])
+        self.write(B, lambda rows: rows.pop(1))
+        after = self.call("mail", "status", "3002", mid)
+        self.assertEqual(after["deliveries"], report["deliveries"])
+
+    def test_retired_receipts_do_not_invent_claims_or_new_assignments(self):
+        from paos_input_cleanup import deletion_path
+        import json
+        for disposition in ("withdrawn", "superseded", "consumed_deleted"):
+            mid = "retire-" + disposition
+            self.f.send(mid)
+            self.call("mail", "track", "3002", A, mid, "--task", "X")
+            flags = []
+            if disposition == "consumed_deleted":
+                notice = self.call("mail", "read", "3002", B, mid)["notice"]
+                self.call("attention", "read", "3002", B, notice["notice_id"])
+                self.call("attention", "handle", "3002", B, notice["notice_id"],
+                          "--resolution", "done", "--action-ref", "X")
+            else:
+                flags = ["--disposition", disposition, "--decided-by", A, "--decision-ref", "decision"]
+            self.call("input-cleanup", B, "--message-id", mid, "--preserved-ref", "proof.md", *flags)
+            marker = deletion_path(self.paths[B].parent, "mail", mid)
+            raw = marker.read_bytes()
+            self.assertNotIn("claim_task_ref", json.loads(raw))
+            delivery, = self.call("mail","status","3002",mid)["deliveries"]
+            receipt = delivery["handoff"]
+            self.assertEqual(receipt["state"], "resolved" if not flags else disposition)
+            self.assertFalse(receipt["claimed_by"] or receipt["task_id"])
+            self.assertEqual(marker.read_bytes(), raw)
+        self.assertFalse(self.call("mail","task-status","3002",A,"X")["mail_waiting"])
+        self.assertFalse(self.view(B)["incoming"])
+        self.assertTrue(all(row["state"] == "retired" and "member" not in row
+                            for row in self.view()["links"]))
+
+    def test_read_delivery_and_acceptance_only_from_explicit_actions(self):
+        from paos_task_links import lookup
+        self.change("--assign")
+        def state():
+            return self.view()["links"][0]["member"]["delivery_state"]
+        self.write(B, lambda rows: rows[0].update(source_refs=["stage:fake"], result="accepted"))
+        self.assertEqual(state(), "unconfirmed")
+        self.write(B, lambda rows: rows[0].update(acceptance_refs=["accepted-task:X"], state="done"), ok=False)
+        deliver(self.f.data, lookup(self.f.install, B), task_id="X", operation="real-stage",
+                artifacts=["proof.md"], intents=["proof.md"], result="delivered",
+                next_action="next", waiting="", current=False)
+        self.assertEqual(state(), "delivered")
+        self.call("task", "accept", B, "--task", "X", "--artifact", "proof.md",
+                  "--basis", "proof.md", "--remaining", "none")
+        self.assertEqual(state(), "accepted")
+        self.finish(A, 1)
+        self.assertEqual(self.view(A,"Y")["task"]["delivery_state"], "unconfirmed")
+
+    def test_retracted_claim_is_history_only_and_legacy_evidence_is_not_guessed(self):
+        from paos_input_cleanup import deletion_path
+        import json
+        mid = "historic-claim"
+        self.f.send(mid)
+        self.call("mail", "track", "3002", A, mid, "--task", "X")
+        self.call("mail", "claim", "3002", B, mid, "--task", "X")
+        self.write(B, lambda rows: rows[0].update(state="cancelled"))
+        self.call("input-cleanup", B, "--message-id", mid, "--preserved-ref", "proof.md",
+                  "--disposition", "withdrawn", "--decided-by", A, "--decision-ref", "decision")
+        delivery, = self.call("mail", "status", "3002", mid)["deliveries"]
+        self.assertEqual(delivery["handoff"], dict(state="withdrawn", claimed_by=B,
+                                                   task_id="X", preserved_ref="proof.md"))
+        row, = self.view()["links"]
+        self.assertNotIn("member", row)
+        self.assertEqual(row["state"], "retired")
+        self.assertFalse(self.view(B)["incoming"])
+        marker = deletion_path(self.paths[B].parent, "mail", mid)
+        record = json.loads(marker.read_bytes())
+        del record["claimed_by_home_id"], record["claim_task_ref"]
+        record.update(disposition="consumed_deleted", was_read=True, was_handled=True)
+        legacy = json.dumps(record).encode()
+        marker.write_bytes(legacy)
+        old, = self.call("mail", "status", "3002", mid)["deliveries"]
+        self.assertEqual(old["handoff"]["state"], "resolved")
+        self.assertFalse(old["handoff"]["task_id"] or old["handoff"]["claimed_by"])
+        self.assertEqual(marker.read_bytes(), legacy)
+
+    def test_multiple_roots_and_reference_only(self):
+        self.change('--assign')
+        self.change('--assign',home=ROOT)
+        self.change('--reference','proof.md')
+        self.change('--wait-for',condition='review')
+        row, = self.view()['links']
+        self.assertEqual(set(row['kinds']), {'assign','wait'})
+        self.assertEqual(self.view()['references'], ['proof.md'])
+        self.change('--wait-for',condition='review',remove=True)
+        self.finish(B)
+        self.write(B,lambda rows: rows.pop(0),ok=False)
+        self.change('--assign',remove=True,ok=False)
+        self.finish(A)
+        self.change('--assign',remove=True)
+        self.write(B,lambda rows: rows.pop(0),ok=False)
+        self.finish(ROOT)
+        self.change('--assign',home=ROOT,remove=True)
+        self.write(B,lambda rows: rows.pop(0))
+        self.assertTrue((self.f.vault / 'proof.md').exists())
+
+    def test_wait_cycle_and_condition_specific_clear(self):
+        self.change('--wait-for',condition='input')
+        self.change('--wait-for',condition='approval')
+        self.change('--wait-for',A+'/X',home=B,condition='cycle',ok=False)
+        self.change('--wait-for',remove=True,condition='input')
+        self.assertEqual(self.view()['links'][0]['conditions'],['approval'])
+        self.assertEqual([t['id'] for t in executable_tasks(read_todo(self.paths[A]))],['Y'])
+        self.change('--wait-for',remove=True,condition='approval')
+        self.assertEqual(len(executable_tasks(read_todo(self.paths[A]))),2)
+        self.finish(A)
+        self.assertEqual([t['id'] for t in executable_tasks(read_todo(self.paths[A]))],['Y'])
+
+    def test_missing_and_edited_target(self):
+        self.change('--assign',B+'/unknown',ok=False)
+        self.change('--assign')
+        path = self.paths[B]
+        doc = read_todo(path)
+        doc['tasks'].pop(0)
+        path.write_bytes(render(doc).encode())
+        self.assertEqual(self.view()['issues'][0]['state'],'unverified')
+        self.assertNotIn('member',self.view()['links'][0])
+
+    def test_busy_writer_keeps_author_edit(self):
+        import paos_task_links as links
+        original = links.write_todo
+        def concurrent(path,*args,**kwargs):
+            current = path.read_text('utf8').replace('Title X','Author revision')
+            path.write_bytes(current.encode())
+            return original(path,*args,**kwargs)
+        with patch.object(links,'write_todo',side_effect=concurrent):
+            self.change('--assign',ok=False)
+        self.assertIn('Author revision',self.paths[A].read_text('utf8'))
+        self.assertFalse(self.view()['links'])
+
+    def test_board_can_call_same_read_without_mutations(self):
+        self.change('--assign')
+        before = {k: p.read_bytes() for k,p in self.paths.items()}
+        a = self.view()
+        with patch.object(sys,'path',[str(Path(__file__).resolve().parents[1]/'front'), *sys.path]):
+            from paos_front_server import Board
+            via_board = Board(self.f.install).run_paos(['mail','task-status','3002',A,'X','--links'])
+        self.assertEqual(a, via_board)
+        self.assertEqual(a, self.view())
+        self.assertEqual(a['links'][0]['task'], 'X')
+        self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})
+        self.view(ROOT,ok=False)
+
+    def test_wait_uses_only_new_stages_and_completion(self):
+        from paos_task_links import lookup
+        now = datetime(2030,1,1,tzinfo=timezone.utc)
+        def step():
+            return MintRunner(self.f.install,wake=self.wake).step(now)
+        def stage(op):
+            deliver(self.f.data,lookup(self.f.install,B),task_id='X',operation=op,artifacts=['proof.md'],
+                    intents=['proof.md'],result='delivered',next_action='next',waiting='',current=False)
+        stage('past')
+        self.change('--wait-for',condition='sample')
+        self.change('--wait-for',condition='documents')
+        self.assertEqual(step(), [])
+        self.write(B,lambda rows: rows[0].update(result='progress only'))
+        self.assertEqual(step(), [])
+        stage('sample')
+        step()
+        self.wake.assert_called_once()
+        self.assertEqual(step(), [])
+        self.assertEqual(len(self.view()['links'][0]['conditions']), 2)
+        self.change('--wait-for',condition='sample',remove=True)
+        self.assertEqual(step(), [])
+        self.finish(B)
+        step()
+        self.assertEqual(self.wake.call_count, 2)
+        self.assertEqual(step(), [])
+        self.change('--wait-for',condition='documents',remove=True)
+        self.assertEqual(step(), [])
+
+    def test_owner_mail_multiple_members_and_unknown_delivery(self):
+        sent = self.call('agent','send','3002','--to',A,'--to',B,'--sender-kind','agent',
+                         '--sender-id',ROOT,'--message-id','lead-both','--subject','Brief',
+                         '--task','X','--body','Same original')
+        self.assertTrue(sent['assignment']['linked'])
+        self.call('mail','claim','3002',A,'lead-both','--task','Y')
+        rows = self.view(ROOT)['links']
+        self.assertEqual({r['state'] for r in rows},{'invited','linked'})
+        self.assertEqual(next(r for r in rows if r['task'])['member']['plan'],'Other plan')
+        self.assertEqual(self.view(A,'Y')['incoming'][0]['home'],ROOT)
+        for home in [A,B]:
+            self.assertIn('Same original',(self.paths[home].parent/'mailbox/lead-both.md').read_text('utf8'))
+        self.call('agent','send','3002','--to',B,'--sender-kind','human','--sender-id','human',
+                  '--message-id','no-agent','--subject','Brief','--body','Original','--task','X',ok=False)
+        self.assertFalse((self.paths[B].parent/'mailbox/no-agent.md').exists())
+
+    def test_unrelated_legacy_links_and_unfocused_tasks(self):
+        refs=['[[3002-s002/X]]','3002-s002/X','work-group:alpha','proof.md']
+        self.write(A,lambda rows:rows[0].update(source_refs=refs))
+        self.assertEqual(self.view()['links'],[])
+        self.change('--assign')
+        self.change('--assign',B+'/Y')
+        self.assertEqual([r['member']['plan'] for r in self.view()['links']],['','Other plan'])
+        self.assertEqual(read_todo(self.paths[A])['tasks'][0]['source_refs'][:4],refs)
+        self.assertEqual(len(executable_tasks(read_todo(self.paths[A]))),2)
+
+    def test_reference_survives_retirement_via_single_intent(self):
+        vault = self.f.vault
+        for name,body in [('INDEX.md','[Topic](topic.md)'),('topic.md','[Intent](intent.md)'),
+                          ('intent.md','[Outcome](proof.md) · EXM: no new experience · handoffs cleared')]:
+            (vault/name).write_text(body,encoding='utf8')
+        self.change('--assign')
+        self.finish(B)
+        self.finish(A)
+        self.change('--assign',remove=True)
+        for who in [B,A]:
+            self.write(who,lambda rows:rows.pop(0))
+        import re
+        page=vault/'INDEX.md'
+        for target in ('topic.md','intent.md','proof.md'):
+            content=page.read_text('utf8')
+            if page.name=='intent.md':
+                self.assertIn('EXM: no new experience',content)
+                self.assertIn('handoffs cleared',content)
+            page=page.parent/re.search(r'\]\(([^)]+)\)',content)[1]
+            self.assertEqual(page.name,target)
+        self.assertEqual(page.read_text('utf8'),'Verified')
+
+    def test_human_original_once_and_existing_assignment(self):
+        body = 'Keep the approved draft and verify the date.'
+        args = ('agent','send','3002','--sender-kind','human','--sender-id','human',
+                '--subject','Brief','--body',body,'--message-id','direct-human','--to',A,'--to',B)
+        self.call(*args)
+        self.call(*args)
+        for home in (A, B):
+            self.call('mail','claim','3002',home,'direct-human','--task','X')
+            source = self.paths[home].parent / 'mailbox/direct-human.md'
+            self.assertEqual(source.read_text('utf8').count(body),1)
+        self.call('mail','track','3002',A,'direct-human','--task','X','--assign',ok=False)
+        self.change('--assign')
+        receipt = self.call('mail','status','3002','direct-human')
+        self.assertEqual([(r['recipient_agent_id'],r['handoff']['task_id'])
+                          for r in receipt['deliveries']], [(A,'X'),(B,'X')])
+        for home in (A, B):
+            self.assertEqual(len(list((self.paths[home].parent/'mailbox').glob('*.md'))),1)
+        self.assertEqual(self.view()['links'][0]['home'], B)
+
+    def test_failed_link_after_delivery_can_be_repaired_without_resending(self):
+        from paos_todo import TodoProblem
+        with patch('paos_mail_tracking.write_todo',side_effect=TodoProblem('todo_fingerprint_conflict','changed')):
+            failed = self.call('agent','send','3002','--sender-kind','agent','--sender-id',A,'--to',B,
+                               '--subject','Brief','--body','Read','--message-id','repair','--task','X',ok=False)
+        self.assertEqual(failed['error_code'],'assignment_link_pending')
+        mail = self.paths[B].parent/'mailbox/repair.md'
+        before = mail.read_bytes()
+        self.call('mail','track','3002',A,'repair','--task','X','--assign')
+        self.call('mail','claim','3002',B,'repair','--task','X')
+        self.assertEqual(mail.read_bytes(),before)
+        self.assertEqual(self.view(B)['incoming'][0]['kind'],'assign')
+
+    def test_member_only_retirement_does_not_silently_delete_proof(self):
+        self.f.send('retain','--task','X')
+        self.call('mail','claim','3002',B,'retain','--task','X')
+        self.finish(B)
+        result = self.call('input-cleanup',B,'--message-id','retain','--preserved-ref','proof.md',ok=False)
+        self.assertIn('active_dependency',str(result))
+        self.assertTrue((self.paths[B].parent/'mailbox/retain.md').exists())
+        self.write(B,lambda tasks:tasks[0]['source_refs'].clear(),ok=False)
+
+    def test_active_wait_does_not_start_a_timer_or_close_a_sibling(self):
+        from paos_task_links import lookup
+        from paos_mint import arrange
+        now = datetime(2030,1,1,tzinfo=timezone.utc)
+        for key in ['X','Y']:
+            arrange(lookup(self.f.install,A),key,ident='probe',at=now.isoformat(),source='proof.md')
+        self.change('--wait-for',condition='data')
+        run = MintRunner(self.f.install,wake=self.wake)
+        rows = run.step(now)
+        self.assertEqual(len(rows),1)
+        self.assertIn('Y',rows[0]['checkpoint_id'])
+        self.assertEqual(run.step(now),[])
+        self.wake.assert_called_once()
+
+    def test_root_wait_visible_as_protection_only(self):
+        self.change('--wait-for',home=ROOT,condition='private-root-note')
+        self.finish(B)
+        view = self.view(B)
+        self.assertEqual(view['incoming'],[dict(home=ROOT,task='X',kind='wait',protected=True)])
+        cleanup = self.call('input-cleanup',B,'--task','X','--preserved-ref','proof.md',ok=False)
+        self.assertIn('incoming_dependency',str(cleanup))
+        self.assertNotIn('private-root-note',str([view,cleanup]))
+        self.change('--wait-for',home=ROOT,condition='private-root-note',remove=True)
+        self.write(B,lambda rows: rows.pop(0))
+
+    def test_upstream_cancellation_requests_review_once_without_clearing_wait(self):
+        self.change('--wait-for',condition='sample')
+        self.change('--wait-for',condition='approval')
+        self.write(B,lambda rows: rows[0].update(state='cancelled',result='Superseded'))
+        result = self.view()
+        self.assertEqual([issue['state'] for issue in result['issues']],['wait_source_cancelled'])
+        link, = result['links']
+        self.assertEqual(link['state'],'needs_review')
+        self.assertEqual(link['conditions'],['sample','approval'])
+        for _ in range(2):
+            MintRunner(self.f.install,wake=self.wake).step()
+        self.wake.assert_called_once()
+        self.assertIn('已取消',str(self.wake.call_args))
+        self.assertEqual([t['id'] for t in executable_tasks(read_todo(self.paths[A]))],['Y'])
+        self.write(B,lambda rows:rows.pop(0),ok=False)
+        self.change('--wait-for',condition='sample',remove=True)
+        self.assertEqual(self.view()['links'][0]['conditions'],['approval'])
+        self.write(B,lambda rows:rows.pop(0),ok=False)
+        self.change('--wait-for',condition='approval',remove=True)
+        self.write(B,lambda rows:rows.pop(0))
+
+    def test_unrelated_broken_todo_without_edges_does_not_block(self):
+        self.finish(B)
+        self.paths[ROOT].write_text('draft only',encoding='utf8')
+        self.write(B,lambda rows:rows.pop(0))
+        self.paths[ROOT].write_text('draft assign:'+B+'/Y',encoding='utf8')
+        result = self.write(B,lambda rows:rows.pop(0),ok=False)
+        self.assertIn('dependency_check_incomplete',str(result))
+
+    def test_input_locator_protected_through_last_main(self):
+        from paos_notice import create_notice,mark_notice_read,handle_notice
+        base = self.paths[B].parent
+        ident = create_notice(home_path=base,home_kind='project_agent',home_id=B,project_id='3002',
+                              source_kind='cat',source_ref='old-cat-event',summary='Original')['notice_id']
+        mark_notice_read(home_path=base,notice_id=ident,reader_home_kind='project_agent',
+                         reader_home_id=B,reader_project_id='3002')
+        handle_notice(home_path=base,notice_id=ident,resolution='Done',action_ref='proof.md')
+        path = base/'notices'/(ident+'.md')
+        refs = ['notice:'+ident, path.as_posix(), path.relative_to(self.f.vault).as_posix()+'#old']
+        self.write(B,lambda rows: rows[0].update(source_refs=refs))
+        self.change('--assign')
+        self.change('--assign',home=ROOT)
+        self.finish(B)
+        args = ('input-cleanup',B,'--notice-id',ident,'--preserved-ref','proof.md')
+        for home in (A,ROOT):
+            for ref in refs:
+                denied = self.write(B,lambda rows:rows[0]['source_refs'].remove(ref),ok=False)
+                self.assertIn('incoming_dependency',str(denied))
+            self.assertIn('active_dependency',str(self.call(*args,ok=False)))
+            self.assertTrue(path.exists())
+            self.finish(home)
+            self.change('--assign',home=home,remove=True)
+        self.write(B,lambda rows:rows[0]['source_refs'].clear())
+        self.call(*args)
+        self.assertFalse(path.exists())
+
+    def test_cross_project_cleanup_only_exposes_restricted_protection(self):
+        import json
+        other, who = self.f.root/'other','2001-s009'
+        self.f.make_home(other/'Workstations'/who,who,'2001')
+        record = dict(self.f.project,id='2001',homes=[who],coordinator_home_id=who,root_path=str(other))
+        (self.f.records/'2001.json').write_text(json.dumps(record),encoding='utf8')
+        path = other/'Workstations'/who/'TODO.md'
+        doc = read_todo(path)
+        doc['tasks'] = [dict(id='W',title='Remote title',state='doing')]
+        path.write_bytes(render(doc).encode())
+        (other/'out.md').write_text('Done',encoding='utf8')
+        self.change('--wait-for',who+'/W',condition='private-condition')
+        doc['tasks'][0].update(state='done',result='Finished',artifact_ref='out.md')
+        path.write_bytes(render(doc).encode())
+        self.assertEqual(self.view()['issues'][0]['state'],'out_of_scope')
+        remote = self.call('mail','task-status','2001',who,'W','--links')
+        self.assertEqual(remote['issues'],[dict(state='restricted_dependency',protected=True)])
+        denied = self.call('input-cleanup',who,'--task','W','--preserved-ref','out.md',ok=False)
+        self.assertIn('incoming_dependency',str(denied))
+        for hidden in [A,'private-condition']:
+            self.assertNotIn(hidden,str([denied,remote]))
+
+    def test_same_done_event_across_subscription_changes_and_restarts(self):
+        self.change('--wait-for',condition='x')
+        self.change('--wait-for',B+'/Y',condition='y')
+        notify = [dict(when='task_done',to=A,source_ref='proof.md')]
+        for i in (0,1):
+            self.write(B,lambda rows:rows[i].update(notify_after=notify if i==0 else []))
+            self.finish(B,i)
+            MintRunner(self.f.install,wake=self.wake).step()
+            self.assertEqual(self.wake.call_count,i+1)
+            self.write(B,lambda rows:rows[i].update(notify_after=notify if i else []))
+            MintRunner(self.f.install,wake=self.wake).step()
+            self.assertEqual(self.wake.call_count,i+1)
+
+    def test_one_delegation_cannot_attach_another_owner_task(self):
+        self.f.send('one-task','--task','X')
+        rejected = self.call('mail','track','3002',A,'one-task','--task','Y','--assign',ok=False)
+        self.assertEqual(rejected['error_code'],'assignment_conflict')
+
+    def register_other_project(self):
+        import json
+        root, who = self.f.root/'another', '2001-s009'
+        self.f.make_home(root/'Workstations'/who,who,'2001')
+        item = dict(self.f.project,id='2001',homes=[who],coordinator_home_id=who,root_path=str(root))
+        (self.f.records/'2001.json').write_text(json.dumps(item),encoding='utf8')
+        path = root/'Workstations'/who/'TODO.md'
+        doc = read_todo(path)
+        doc['tasks'] = [dict(id='W',title='Other responsibility',state='doing')]
+        path.write_bytes(render(doc).encode())
+        return who
+
+    def test_installation_rooter_can_consult_two_rosters_without_membership(self):
+        import json
+        other = self.register_other_project()
+        (self.f.root/'numbers.json').write_text(json.dumps({ROOT:'S035'}),encoding='utf8')
+        paths = [*self.f.records.glob('*.json'),self.paths[ROOT]]
+        before = {p:p.read_bytes() for p in paths}
+        for cmd,field in [('team','agents'),('peers','peers')]:
+            for project,expected,who in [('3002',[A,B],'S035'),('2001',[other],ROOT)]:
+                data = self.call(cmd,project,who,'--summary')
+                self.assertEqual(data['agent_id'],ROOT)
+                self.assertEqual([r['agent_id'] for r in data[field]],expected)
+                self.assertNotIn(ROOT,[r['agent_id'] for r in data[field]])
+                self.assertEqual(data['installation_support'][0]['agent_id'],ROOT)
+                self.assertNotIn('Other plan',str(data['installation_support']))
+            self.call(cmd,'3002',other,ok=False)
+            self.call(cmd,'3002',ROOT,'--root',str(self.f.root/'another'),ok=False)
+        self.call('inbox','3002','S035',ok=False)
+        self.assertEqual(before,{p:p.read_bytes() for p in paths})
+
+    def test_unconfigured_rooter_cannot_read_as_installation(self):
+        import json
+        raw=json.loads(self.f.install.read_text('utf8'))
+        for path in ['',str(self.f.root/'absent')]:
+            raw['rooter_home']=path
+            self.f.install.write_text(json.dumps(raw),encoding='utf8')
+            for cmd in ('team','peers'):
+                self.call(cmd,'3002',ROOT,ok=False)
+
+    def test_rooter_member_is_not_a_roster_or_global_grant(self):
+        import json
+        other=self.register_other_project()
+        (self.f.root/'numbers.json').write_text(json.dumps({ROOT:'S035'}),encoding='utf8')
+        self.change('--assign','S035/X')
+        self.change('--assign',other+'/W')
+        self.change('--assign',other+'/W',home=ROOT,task='Y')
+        self.view(ROOT,'Y',ok=False)
+        self.call('mail','task-status','2001','S035','X','--links',ok=False)
+        self.call('mail','task-status','2001',A,'X','--links',ok=False)
+        data = self.view()
+        member, = data['links']
+        self.assertEqual((member['home'],member['staff'],member['task'],member['state']),
+                         (ROOT,'S035','X','linked'))
+        self.assertEqual(data['issues'],[dict(state='out_of_scope')])
+        self.assertNotIn('Other plan',str(data))
+        self.assertNotIn(other,str(data))
+        inbound = self.view('S035','X')
+        self.assertEqual(inbound['incoming'][0]['home'],A)
+        self.assertNotIn('Other plan',str(inbound))
+        self.assertEqual(self.call('mail','task-status','2001','S035','Y','--links')['links'][0]['home'],other)
+        self.finish(A)
+        self.change('--assign','S035/X',remove=True)
+        self.view(ROOT,ok=False)
+
+    def test_tracking_rooter_alone_never_opens_private_task(self):
+        args=('agent','send','3002','--to',ROOT,'--sender-kind','agent','--sender-id',A,
+              '--subject','Question','--body','Read this','--message-id','support')
+        self.call(*args)
+        self.call('mail','track','3002',A,'support','--task','X')
+        self.call('mail','rooter-claim','support','--task','X')
+        self.assertFalse(self.view()['links'])
+        self.view(ROOT,ok=False)
+        self.call('mail','track','3002',A,'support','--task','X','--assign')
+        row, = self.view()['links']
+        self.assertEqual((row['home'],row['member']['id']),(ROOT,'X'))
+        self.assertNotIn('Other plan',str(row))
+
+    def test_rooter_tracking_member_alone_does_not_open_rooter_task(self):
+        self.call('agent','send','3002','--to',A,'--sender-kind','agent','--sender-id',ROOT,
+                  '--subject','FYI','--body','For review','--message-id','tracked-only')
+        self.call('mail','track','3002',ROOT,'tracked-only','--task','X')
+        self.call('mail','claim','3002',A,'tracked-only','--task','X')
+        self.view(ROOT,ok=False)
+        self.change('--wait-for',ROOT+'/X',condition='Need review')
+        self.assertEqual(self.view()['links'][0]['conditions'],['Need review'])
+        self.assertEqual(self.view(ROOT)['incoming'][0]['kind'],'wait')
+        self.change('--wait-for',ROOT+'/X',condition='Need review',remove=True)
+        self.view(ROOT,ok=False)

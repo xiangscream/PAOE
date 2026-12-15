@@ -56,6 +56,11 @@ external Runtime, and a successful transport receipt is **not** task completion.
    `paos_todo.py`. Search for `parse_todo`, `write_todo` and
    `update_todo_current`. This is a small parser + guarded file transaction,
    not a distributed database. The checkbox is the one task-state field.
+   For task relationships, follow `paos_task_links.py` from `change_link` to
+   `view` and `blockers`. The owner stores a forward reference. Reverse reads
+   use registered TODOs and the original Mail claim. `mail task-status --links`
+   supplies the project view. `paos_mint.py` uses the existing event ledger
+   to notify a waiting owner once per handoff, without clearing the condition.
 3. **Communication:** `paos_mail.py` and `paos_notice.py`. Compare immutable
    Mail (content) and handled Notice (input-processing fact). They intentionally
    do not encode whether the underlying work is done. Handled, read inputs can

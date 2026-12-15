@@ -17,12 +17,27 @@ def handoff_status(root, message_id, resolve_home, installation_file=None):
     for delivery in dispatch["deliveries"]:
         recipient = delivery["recipient_agent_id"]
         notice = None
-        if delivery["state"] == "delivered":
+        if delivery["state"] in {"delivered", "deleted"}:
             try:
-                notice = read_source_status(
+                status = read_source_status(
                     home_ref=resolve_home(recipient), source_kind="mail", source_ref=message_id,
                     installation_file=installation_file,
-                )["notice"]
+                )
+                if status.get("state") == "deleted":
+                    # Cleanup may have committed between dispatch and source reads.
+                    delivery["state"] = "deleted"
+                    receipt = status["deletion"]
+                    state = receipt["disposition"]
+                    if state == "consumed_deleted":
+                        state = "resolved" if receipt["was_read"] and receipt["was_handled"] else "unobserved"
+                    delivery["handoff"] = {
+                        "state": state,
+                        "claimed_by": receipt.get("claimed_by_home_id") or "",
+                        "task_id": receipt.get("claim_task_ref") or "",
+                        "preserved_ref": receipt["preserved_ref"],
+                    }
+                    continue
+                notice = status["notice"]
             except AttentionServiceProblem as problem:
                 if problem.code not in {"notice_missing", "attention_home_not_v4"}:
                     raise
@@ -65,14 +80,23 @@ def _confirm_sender(dispatch, home, resolve_home):
 
 
 def track_sent_mail(root, project_id, message_id, home, task_id, resolve_home,
-                    installation_file=None):
+                    installation_file=None, *, assign=False):
     dispatch = handoff_status(root, message_id, resolve_home, installation_file)
     _confirm_sender(dispatch, home, resolve_home)
     path, raw, todo, task = _task_snapshot(home, task_id)
     ref = f"sent-mail:{project_id}:{message_id}"
-    changed = ref not in task["source_refs"]
+    links = [ref]
+    if assign:
+        assignment = f"assign-mail:{project_id}:{message_id}"
+        if any(t["id"] != task_id and assignment in t["source_refs"] for t in todo["tasks"]):
+            raise MailProblem("assignment_conflict", "同一委托已归另一主线。共享已有责任请直接关联该任务。")
+        links.append(assignment)
+    added = [value for value in links if value not in task["source_refs"]]
+    changed = bool(added)
     if changed:
-        task["source_refs"].append(ref)
+        if assign and task["state"] in {"done", "cancelled"}:
+            raise MailProblem("assignment_closed", "已结束主线不能新增分工")
+        task["source_refs"].extend(added)
         body = render_todo(
             home_kind=todo["home_kind"], home_id=todo["home_id"], project_id=todo["project_id"],
             pinned=todo["pinned"], tasks=todo["tasks"], **todo["current"],
@@ -94,7 +118,7 @@ def sent_task_status(root, project_id, home, task_id, resolve_home, installation
         _confirm_sender(dispatch, home, resolve_home)
         dispatches.append(dispatch)
         for delivery in dispatch["deliveries"]:
-            if delivery["handoff"]["state"] != "resolved":
+            if delivery["handoff"]["state"] not in {"resolved", "withdrawn", "superseded"}:
                 waiting.append({
                     "message_id": dispatch["message_id"], "subject": dispatch["subject"],
                     "recipient": delivery["recipient_agent_id"], "state": delivery["handoff"]["state"],

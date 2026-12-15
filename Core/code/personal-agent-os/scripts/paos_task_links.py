@@ -1,0 +1,435 @@
+"""Typed forward links on the owner's TODO. Reverse views are derived, never stored."""
+import json
+from pathlib import Path
+
+from paos_agent_numbers import staff_number
+from paos_attention_service import AttentionServiceProblem, resolve_home_by_registry
+from paos_content import pack, read_changes_db, scoped_file
+from paos_home import HomeProblem
+from paos_installation import effective_data_root, load_installation_descriptor
+from paos_mail import MailProblem
+from paos_mail_tracking import handoff_status, _confirm_sender
+from paos_notice import NoticeProblem
+from paos_presence import latest_stage
+from paos_registry import ProjectRegistry, RegistryProblem
+from paos_stage import render, task_snapshot
+from paos_todo import TodoProblem, write_todo
+
+READ_ERRORS = (ValueError, OSError, TodoProblem, HomeProblem, MailProblem,
+               NoticeProblem, AttentionServiceProblem, RegistryProblem)
+PROTECTED = ("assign:", "assign-mail:", "wait-for:")
+CLOSED = {"done", "cancelled"}
+
+
+def split_target(locator):
+    home, sep, task = locator.partition("/")
+    if not sep or not home or not task or "/" in task:
+        raise ValueError("请用 HOME/TASK 定位任务")
+    return home, task
+
+
+def parse_wait(ref):
+    locator, _, raw = ref[9:].partition(" ")
+    info = json.loads(raw)
+    if not isinstance(info, dict) or not isinstance(info.get("condition"), str) or not info["condition"].strip():
+        raise ValueError("等待条件缺失")
+    return split_target(locator), info
+
+
+def waits(task):
+    for ref in task["source_refs"]:
+        if ref.startswith("wait-for:"):
+            yield parse_wait(ref)
+
+
+def wait_event(task, upstream, stages):
+    """Only a new formal handoff or completion is a signal, never an ordinary edit."""
+    if task["state"] in CLOSED:
+        return
+    for (who, key), info in waits(task):
+        if who not in upstream:
+            continue
+        peer = task_by_id(upstream[who], key)
+        if not peer:
+            continue
+        if peer["state"] == "cancelled":
+            yield who, key, "task_cancelled", "cancelled"
+            continue
+        if peer["state"] == "done":
+            yield who, key, "task_done", "done"
+            continue
+        for home, op in reversed(stages):
+            if home != who or stages[home, op]["task"] != key:
+                continue
+            if op == info.get("after"):
+                break
+            if "stage:" + op in peer["source_refs"]:
+                yield who, key, "stage_delivered", "stage:" + op
+                break
+
+
+def registered_docs(installation):
+    from paos_mint import registered_homes, home_todo
+
+    problems = []
+    homes = registered_homes(installation, problems.append)
+    docs = {}
+    for ident, home in homes.items():
+        try:
+            docs[ident] = home_todo(home)
+        except READ_ERRORS as error:
+            # A malformed legacy row cannot conceal a typed edge if the readable
+            # source has no relationship tokens. Never infer that from I/O failure.
+            path = Path(home["home_path"]) / "TODO.md"
+            try:
+                text = path.read_text("utf-8-sig")
+            except (OSError, UnicodeError):
+                text = None
+            if text is None or any(prefix in text for prefix in PROTECTED):
+                problems.append({"home": ident, "reason": "todo_unavailable",
+                                 "code": getattr(error, "code", "unreadable")})
+    return homes, docs, problems
+
+
+def task_by_id(doc, ident):
+    return next((t for t in doc["tasks"] if t["id"] == ident), None)
+
+
+def check_cycles(docs, start):
+    visiting, seen = set(), set()
+
+    def visit(node):
+        if node in visiting:
+            raise ValueError("循环等待：" + "/".join(node))
+        if node in seen:
+            return
+        task = task_by_id(docs[node[0]], node[1]) if node[0] in docs else None
+        if not task:
+            raise ValueError("等待目标不可读：" + "/".join(node))
+        visiting.add(node)
+        if task["state"] not in CLOSED:
+            for target, _ in waits(task):
+                visit(target)
+        visiting.remove(node)
+        seen.add(node)
+    visit(start)
+
+
+def lookup(installation, ident):
+    return resolve_home_by_registry(ident, installation_file=str(installation))
+
+
+def mail_record(installation, home, project, mid):
+    record = ProjectRegistry(installation).read_record(project)
+    root = Path(record["root_path"])
+    def resolve(ident):
+        return lookup(installation, ident)
+    dispatch = handoff_status(root, mid, resolve, installation)
+    _confirm_sender(dispatch, home, resolve)
+    return dispatch
+
+
+def change_link(installation, args):
+    home = lookup(installation, args.home)
+    path, before, doc, task = task_snapshot(home, args.task)
+    owner = home["home_id"]
+    remove = args.task_command == "unlink"
+    refs = task["source_refs"]
+    if args.reference:
+        if not remove:
+            scoped_file(Path(home["project_root"] or home["home_path"]), args.reference)
+        ref = "reference:" + args.reference
+    elif args.assignment_mail:
+        if not remove:
+            raise ValueError("已有委托用 mail track --assign 关联")
+        ref = "assign-mail:" + args.assignment_mail
+    else:
+        other, target = split_target(args.assign or args.wait_for)
+        try:
+            peer = lookup(installation, other)
+            other = peer["home_id"]
+        except READ_ERRORS:
+            if not remove:
+                raise
+        if not remove:
+            _, _, _, target_task = task_snapshot(peer, target)
+            if (other, target) == (owner, args.task):
+                raise ValueError("不能指向任务自身")
+        pointer = other + "/" + target
+        if args.assign:
+            ref = "assign:" + pointer
+        else:
+            condition = (args.condition or "").strip()
+            if not condition:
+                raise ValueError("请明确要核对的 --condition")
+            prefix = "wait-for:" + pointer + " "
+            ref = next((r for r in refs if r.startswith(prefix)
+                        and parse_wait(r)[1]["condition"] == condition), None)
+            if not ref and not remove:
+                if target_task["state"] in CLOSED:
+                    raise ValueError("目标已结束，请核对现有成果")
+                data = effective_data_root(load_installation_descriptor(installation))
+                with read_changes_db(data) as db:
+                    after = latest_stage(db, other, target_task) if db else ""
+                ref = prefix + pack({"condition": condition, "after": after})
+    if args.condition and not args.wait_for:
+        raise ValueError("--condition 仅用于等待关系")
+    changed = (ref in refs) == remove
+    if changed:
+        if remove:
+            if ref.startswith(("assign:", "assign-mail:")) and task["state"] not in CLOSED:
+                raise ValueError("主线未结束，保留分工")
+            refs.remove(ref)
+        else:
+            if task["state"] in CLOSED and not args.reference:
+                raise ValueError("已结束的任务不能新增分工或等待")
+            refs.append(ref)
+            if args.wait_for:
+                _, docs, _ = registered_docs(installation)
+                docs[owner] = doc
+                check_cycles(docs, (owner, args.task))
+        write_todo(path, render(doc), expected_fingerprint=before)
+    return {"ok": True, "owner": owner, "task": args.task, "changed": changed, "ref": ref}
+
+
+def relations(installation, home, task, *, tracked=False, project=None, issues=None):
+    """Produce task references and invitations. Tracking alone never pins a task."""
+    refs = task["source_refs"]
+    for target, info in waits(task):
+        yield target, "wait", info["condition"], None
+    for ref in refs:
+        kind, _, value = ref.partition(":")
+        if kind == "assign":
+            yield split_target(value), "assign", "", None
+        elif kind == "assign-mail" or (tracked and kind == "sent-mail" and "assign-mail:" + value not in refs):
+            pid, _, mid = value.partition(":")
+            if project and project != pid:
+                continue
+            try:
+                dispatch = mail_record(installation, home, pid, mid)
+            except READ_ERRORS as error:
+                if issues is None:
+                    raise
+                issues.append({"message_id": mid, "state": "unavailable",
+                               "reason": getattr(error, "code", "mail_missing")})
+                continue
+            for delivery in dispatch["deliveries"]:
+                who = delivery["recipient_agent_id"]
+                claim = delivery["handoff"]
+                # A retired receipt proves a past handoff, never a current task link.
+                ident = (claim.get("task_id") if delivery["state"] != "deleted"
+                         and claim.get("claimed_by") == who else "")
+                proof = {"message_id": mid, "project": pid, "delivery": delivery["state"],
+                         "handoff": claim, "subject": dispatch["subject"]}
+                yield (who, ident or ""), "assign" if kind == "assign-mail" else "tracked", mid, proof
+
+
+def incoming(installation, homes, docs, target, problems):
+    for owner, doc in docs.items():
+        for task in doc["tasks"]:
+            if not any(r.startswith(PROTECTED) for r in task["source_refs"]):
+                continue
+            try:
+                for peer, kind, detail, proof in relations(installation, homes[owner], task):
+                    if peer == target:
+                        yield {"home": owner, "task": task["id"], "kind": kind, "detail": detail,
+                               "project": doc["project_id"], "protected": True, "receipt": proof}
+            except READ_ERRORS as error:
+                problems.append({"home": owner, "task": task["id"], "error": str(error)})
+
+
+def public_dependency(edge):
+    return {key: edge[key] for key in ("home", "task", "kind", "protected")}
+
+
+def blockers(installation, home, tasks, *, cleaning_mail=""):
+    """Check actual inbound relationships even for completed member tasks."""
+    if not tasks or not installation:
+        return []
+    homes, docs, problems = registered_docs(installation)
+    blocked = []
+    for task in tasks:
+        ident = task["id"]
+        if not cleaning_mail and any(r.startswith(PROTECTED) for r in task["source_refs"]):
+            blocked.append({"task": ident, "reason": "outgoing_dependency"})
+        for edge in incoming(installation, homes, docs, (home["home_id"], ident), problems):
+            # A direct TODO link survives ordinary handoff cleanup. An explicit
+            # assignment by mail still needs that very message until released.
+            if cleaning_mail and edge["kind"] == "assign" and edge["detail"] != cleaning_mail:
+                continue
+            origin = public_dependency(edge)
+            if edge["project"] and home["project_id"] and edge["project"] != home["project_id"]:
+                origin = {"protected": True, "restricted": True}
+            blocked.append({"task": ident, "reason": "incoming_dependency", "from": origin})
+    if problems:
+        def location(problem):
+            who = problem.get("home")
+            if not who:
+                return "registry"
+            other = homes.get(who)
+            if home["project_id"] and (not other or other["project_id"] not in ("", home["project_id"])):
+                return "restricted"
+            return who
+        blocked.append({"reason": "dependency_check_incomplete",
+                        "check_homes": sorted({location(p) for p in problems}),
+                        "next": "恢复列出的工位登记、TODO 或关联原件后重新核对"})
+    return blocked
+
+
+def check_replacement(installation, home, previous, candidate):
+    """A full writer may not silently sever links or drop a retained row."""
+    old = {t["id"]: t for t in previous["tasks"]}
+    new = {t["id"]: t for t in candidate["tasks"]}
+    removed = []
+    for ident, task in old.items():
+        if ident not in new:
+            removed.append(task)
+            continue
+        lost = set(task["source_refs"]) - set(new[ident]["source_refs"])
+        if any(r.startswith(PROTECTED) for r in lost):
+            raise ValueError("先用 task unlink 明确解除关系")
+        if lost:
+            from paos_context import local_source
+            root = Path(home["project_root"] or home["home_path"])
+            inputs = Path(home["home_path"]).resolve()
+            for ref in lost:
+                path = local_source(root, ref)
+                if ref.startswith(("mail:", "notice:")) or (path and
+                        path.parent in {inputs / "mailbox", inputs / "notices"}):
+                    removed.append(task)
+                    break
+    if removed:
+        reasons = blockers(installation, home, removed)
+        if reasons:
+            raise TodoProblem("task_link_dependency", "仍有关联或无法核实，保留原任务", {"blockers": reasons})
+    for task in new.values():
+        marker = "accepted-task:" + task["id"]
+        if marker in task["acceptance_refs"]:
+            prior = old.get(task["id"])
+            if (not prior or marker not in prior["acceptance_refs"] or task["state"] != "done"
+                    or prior["artifact_ref"] != task["artifact_ref"]):
+                raise ValueError("验收依据限于原任务和成果。重新开工请先移除旧验收标记。")
+        added = set(task["source_refs"]) - set(old.get(task["id"], {}).get("source_refs", []))
+        if any(r.startswith(PROTECTED) for r in added):
+            raise ValueError("请用 task link 或 mail track --assign 登记关系")
+
+
+def summary(doc, task, allowed, data):
+    current = doc["current"]
+    focus = {ref for ref in current["context_refs"] if ref.startswith("task:")}
+    view = {k: task[k] for k in ("id", "title", "state", "waiting", "result", "artifact_ref")}
+    view["plan"] = view["doing"] = ""
+    if focus == {"task:" + task["id"]}:
+        view.update(plan=current["next_action"], doing=current["doing"])
+    view["focused"] = focus == {"task:" + task["id"]}
+    view["current_updated_at"] = current["updated_at"] if view["focused"] else ""
+    view["stages"] = [r[6:] for r in task["source_refs"] if r.startswith("stage:")]
+    # A plain done checkbox does not identify an acceptance. A stage must
+    # match both this TODO and a completed operation in the existing ledger.
+    view["delivery_state"] = "unconfirmed"
+    if task["state"] == "cancelled":
+        view["delivery_state"] = "cancelled"
+    elif task["state"] == "done" and "accepted-task:" + task["id"] in task["acceptance_refs"]:
+        view["delivery_state"] = "accepted"
+    elif view["stages"]:
+        with read_changes_db(data) as db:
+            if db and latest_stage(db, doc["home_id"], task):
+                view["delivery_state"] = "delivered"
+    view["conditions"] = []
+    for ref in task["source_refs"]:
+        if ref.startswith("wait-for:"):
+            try:
+                (who, _), info = parse_wait(ref)
+            except ValueError:
+                view["invalid_wait"] = True
+            else:
+                if who in allowed:
+                    view["conditions"].append(info["condition"])
+    return view
+
+
+def view(installation, project, owner, ident):
+    record = ProjectRegistry(installation).read_record(project)
+    data = effective_data_root(load_installation_descriptor(installation))
+    home = lookup(installation, owner)
+    owner = home["home_id"]
+    allowed = set(record["homes"])
+    if home["home_kind"] != "rooter" and owner not in allowed:
+        raise ValueError("目标不在当前项目")
+    homes, docs, problems = registered_docs(installation)
+    if owner not in docs or not (task := task_by_id(docs[owner], ident)):
+        raise ValueError("主线不可读或已退出")
+    edges, issues = {}, []
+    try:
+        for (who, key), kind, detail, proof in relations(
+                installation, home, task, tracked=True, project=project, issues=issues):
+            # Keep the project roster closed. A typed edge can include the
+            # installation Rooter; ordinary correspondence grants no task view.
+            rooter_edge = (owner in allowed and kind in {"assign", "wait"}
+                           and homes.get(who, {}).get("home_kind") == "rooter")
+            if who not in allowed and not rooter_edge:
+                issues.append({"state": "out_of_scope"})
+                continue
+            row = edges.setdefault((who, key, "" if key else detail), {
+                "home": who, "task": key, "project": project, "staff": staff_number(who, installation_path=installation),
+                "kinds": [], "messages": [], "conditions": [], "receipts": []})
+            if kind not in row["kinds"]:
+                row["kinds"].append(kind)
+            if kind == "wait":
+                row["conditions"].append(detail)
+            elif detail:
+                row["messages"].append(detail)
+                row["receipts"].append(proof)
+            if not key:
+                handoff = proof["handoff"]["state"]
+                row["state"] = ("retired" if proof["delivery"] == "deleted" else
+                                "invited" if handoff == "awaiting_claim" else "unverified")
+                continue
+            peer = task_by_id(docs[who], key) if who in docs else None
+            if peer and kind == "wait" and peer["state"] == "cancelled" and row.get("state") != "needs_review":
+                row["state"] = "needs_review"
+                issues.append({"home": who, "task": key, "state": "wait_source_cancelled",
+                               "next": "核对取消原因，调整原等待或改派"})
+            if not peer or (kind != "wait" and detail and "mail:" + detail not in peer["source_refs"]):
+                row.setdefault("state", "unverified")
+                issues.append({"home": who, "task": key, "state": "unverified", "source": detail})
+                continue
+            row["member"] = summary(docs[who], peer, allowed, data)
+            if row.get("state") != "needs_review":
+                row["state"] = "linked"
+        check_cycles(docs, (owner, ident))
+    except READ_ERRORS as error:
+        issues.append({"state": "unavailable", "reason": getattr(error, "code", "link_invalid")})
+    back = list(incoming(installation, homes, docs, (owner, ident), problems))
+    if owner not in allowed:
+        outgoing = any("assign" in row["kinds"] or "wait" in row["kinds"] for row in edges.values())
+        if not outgoing and not any(edge["home"] in allowed for edge in back):
+            raise ValueError("本项目没有关联该安装级任务的依据")
+    if problems:
+        issues.append({"state": "reverse_incomplete"})
+    visible = []
+    for incoming_link in back:
+        if incoming_link["home"] in allowed:
+            visible.append(incoming_link)
+        elif owner in allowed and incoming_link["home"] == "rooter-001":
+            visible.append(public_dependency(incoming_link))
+        else:
+            issues.append({"state": "restricted_dependency", "protected": True})
+    return {"ok": True, "project": project, "owner": owner,
+            "owner_project": home["project_id"], "staff": staff_number(owner, installation_path=installation),
+            "task": summary(docs[owner], task, allowed, data), "links": list(edges.values()),
+            "references": [r[10:] for r in task["source_refs"] if r.startswith("reference:")],
+            "incoming": visible, "issues": issues}
+
+
+def add_link_parsers(group):
+    for name in ("link", "unlink"):
+        cmd = group.add_parser(name)
+        cmd.add_argument("home")
+        cmd.add_argument("task")
+        relation = cmd.add_mutually_exclusive_group(required=True)
+        relation.add_argument("--assign", metavar="HOME/TASK")
+        relation.add_argument("--wait-for", metavar="HOME/TASK")
+        relation.add_argument("--reference", metavar="FILE")
+        relation.add_argument("--assignment-mail", metavar="PROJECT:MID")
+        cmd.add_argument("--condition")

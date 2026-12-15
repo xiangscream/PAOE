@@ -22,6 +22,7 @@ def executable_tasks(todo, task_id=''):
     active = [r.removeprefix('task:') for r in current['context_refs'] if r.startswith('task:')]
     focused = task_id or (active[0] if len(active) == 1 else '')
     available = [t for t in todo['tasks'] if t['state'] in {'doing', 'todo'}
-                 and not t['waiting'] and not (t['id'] == focused and current['waiting'])]
+                 and not t['waiting'] and not (t['id'] == focused and current['waiting'])
+                 and not any(r.startswith('wait-for:') for r in t.get('source_refs', []))]
     available.sort(key=lambda t: (t['state'] != 'doing', t['id'] != focused))
     return available

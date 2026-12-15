@@ -767,6 +767,7 @@ def write_home_todo(
     text: str,
     expected_fingerprint: str | None = None,
     closeout_data=None,
+    installation_file=None,
 ) -> dict[str, Any]:
     """Validate identity before atomically replacing the Home owner's TODO v4."""
     try:
@@ -827,7 +828,8 @@ def write_home_todo(
     path = todo_path(ref)
     try:
         hints = write_todo(path, text, expected_fingerprint=expected_fingerprint,
-                           closeout_data=closeout_data, start_home=ref if closeout_data is not None else None)
+                           closeout_data=closeout_data, start_home=ref if closeout_data is not None else None,
+                           installation_file=installation_file)
         todo = read_todo(path)
     except TodoProblem as problem:
         raise _map_problem(problem) from problem
@@ -938,7 +940,8 @@ def read_source_status(
                     "state": "deleted", "source_kind": source_kind, "source_ref": source_ref,
                     "deletion": {key: deletion.get(key) for key in (
                         "disposition", "preserved_ref", "deleted_at", "notice_missing", "mail_missing",
-                        "was_read", "was_handled", "decided_by", "decision_ref",
+                        "was_read", "was_handled", "claimed_by_home_id", "claim_task_ref",
+                        "decided_by", "decision_ref",
                         "executed_by", "executed_by_basis", "recipient_home_id")}}
         if deletion:
             return deleted_status(deletion)
