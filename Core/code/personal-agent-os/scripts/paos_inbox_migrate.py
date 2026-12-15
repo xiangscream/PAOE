@@ -16,15 +16,16 @@ from pathlib import Path
 import paos_inbox as inbox
 from paos_attention_service import resolve_home_by_registry
 from paos_data_paths import data_root, project_scope, rooter_scope
-from paos_mail import _atomic_create
+from paos_mail import _atomic_create, parse_mail_frontmatter
 from paos_notice import _parse_notice_text, export_input
 
 
 def inputs(home):
     """Ignore onboarding READMEs, receiver code, and retired historical trees."""
-    for area, names in (("mailbox", ("handled", "archived", "deleted")),
-                        ("notices", ("read", "claimed", "handled", "deleted",
-                                     "activation", "organization"))):
+    legacy = set()
+    for area, names in (("notices", ("read", "claimed", "handled", "deleted",
+                                     "activation", "organization")),
+                        ("mailbox", ("handled", "archived", "deleted"))):
         base = home / area
         originals = "*.md" if area == "mailbox" else "notice-*.md"
         patterns = [originals] + [
@@ -34,17 +35,28 @@ def inputs(home):
             for path in base.glob(pattern):
                 if path.is_symlink() or not path.resolve().is_relative_to(home):
                     raise ValueError(f"Unexpected input location: {path}")
-                if path.is_file():
-                    yield path.relative_to(home).as_posix(), path
+                if not path.is_file():
+                    continue
+                if pattern == "notice-*.md":
+                    item = _parse_notice_text(path.read_text(encoding="utf8"), path=path)
+                    if item["source_kind"] == "mail":
+                        legacy.add(item["source_ref"])
+                if pattern == "*.md":
+                    meta = parse_mail_frontmatter(path.read_text(encoding="utf-8-sig"))
+                    if not meta.get("message_id") and not legacy.intersection(
+                            (path.stem, path.name, "legacy-mail-file:" + path.name,
+                             "rooter-mail-file:" + path.name)):
+                        if path.name.lower() == "readme.md" and not meta.get("schema"):
+                            continue
+                        raise ValueError(f"Unidentified mailbox document, inspect before switching: {path}")
+                yield path.relative_to(home).as_posix(), path
 
 
 def snapshot(home):
     rows = {}
     for key, path in inputs(home):
         raw = path.read_bytes()
-        if key.startswith("notices/notice-"):
-            _parse_notice_text(raw.decode("utf8"), path=path)
-        elif key.endswith(".json"):
+        if key.endswith(".json"):
             json.loads(raw)
         rows[key] = (raw, path.stat().st_mtime_ns)
     return rows
@@ -94,9 +106,14 @@ def migrate(home: Path, db: Path, action="check"):
             location = os.path.relpath(db, home) if db.drive == home.drive else str(db)
             if not _atomic_create(marker, json.dumps({"schema": inbox.SCHEMA, "database": location})):
                 raise ValueError("Home selector changed during migration")
-        for key, path in inputs(home):
+        pending = list(inputs(home))
+        for key, path in pending:
             if key not in rows or path.read_bytes() != rows[key][0]:
                 raise ValueError(f"Legacy input changed. Preserve both: {path}")
+        # Keep the legacy source identities until the last body has exited.
+        for key, path in reversed(pending):
+            if path.read_bytes() != rows[key][0]:
+                raise ValueError(f"Input changed during switch: {path}")
             path.unlink()
         return dict(result, selected=True)
     if action != "rollback":

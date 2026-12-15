@@ -125,6 +125,25 @@ class RecipientMigration(local.MailClaimTests):
             self.assertEqual(len(inbox.children(self.home / "mailbox", "*.md")), 1)
 
 
+    def test_directory_guide_stays_and_unidentified_documents_block_cutover(self):
+        home = self.home
+        migrate(home, self.db, "rollback")
+        readme = home / "mailbox/README.md"
+        readme.write_text("# Home links", encoding="utf8")
+        draft = home / "mailbox/draft.md"
+        draft.write_text("review me", encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "Unidentified"):
+            migrate(home, self.db, "apply")
+        self.assertFalse((home / inbox.MARKER).exists())
+        draft.rename(home / "draft.md")
+        self.assertEqual(migrate(home, self.db, "apply")["mail"], 1)
+        self.assertEqual(readme.read_text(encoding="utf8"), "# Home links")
+        self.assertEqual([p.name for p in inbox.children(home / "mailbox", "*.md")],
+                         ["claim-source-001.md"])
+        migrate(home, self.db, "rollback")
+        self.assertEqual(readme.read_text(encoding="utf8"), "# Home links")
+
+
 class CrossHome(unittest.TestCase):
     def test_notify_and_rollback_post_switch_mail(self):
         fixture = cross.MailInstallationScopeTests()
