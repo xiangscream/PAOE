@@ -1,5 +1,7 @@
 # 任务完成后的输入清理
 
+已[切换收件库](../UPGRADE.md#0337-收件记录迁移)的工位通过 `paos mail read <project> <self> <MID>` 读原信，用 `paos attention source-status <project> <self> --source-kind mail --source-ref <MID>` 核对处理状态。旧文件路径可用于原任务定位。文件浏览器无法直接打开这些旧路径。新任务引用 `mail:<MID>`。独有原话、业务决定和成果归入已有主题页，画板关系沿 TODO 维护。普通交接无需另建笔记。
+
 真实责任进入本人 TODO，原信挂在该 Task 的 `source_refs`。成果及独有 Human 原话先回到项目或 EXM 的现有主题，普通交接载体不默认永久归档。很小的随手事项不用强建 Task。
 
 ## 在原完成入口一次交清
