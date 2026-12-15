@@ -7,7 +7,6 @@ in the read path creates a database, changes the selected store or sends mail.
 """
 from __future__ import annotations
 
-import paos_inbox as inbox
 import json
 import sqlite3
 import time
