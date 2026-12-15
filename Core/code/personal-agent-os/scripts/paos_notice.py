@@ -18,6 +18,7 @@ Work/Request state, or infer completion.
 
 from __future__ import annotations
 
+import paos_inbox as inbox
 import hashlib
 import json
 import os
@@ -216,9 +217,11 @@ def notice_archive_files(home_path: Path, notice_id: str) -> list[Path]:
     ]
     for sidecar in (".organization", ".activation"):
         directory = notice_dir(home_path) / sidecar / notice_id
-        if directory.is_dir():
+        if inbox.database(home_path) is not None:
+            paths.extend(sorted(inbox.children(directory, "*.json")))
+        elif directory.is_dir():
             paths.extend(sorted(path for path in directory.rglob("*") if path.is_file()))
-    return [path for path in paths if path.is_file()]
+    return [path for path in paths if inbox.exists(path)]
 
 
 def _read_organization_updates(
@@ -226,10 +229,10 @@ def _read_organization_updates(
     notice_id: str,
 ) -> list[dict[str, Any]]:
     directory = _organization_update_dir(home_path, notice_id)
-    if not directory.is_dir():
+    if inbox.database(home_path) is None and not directory.is_dir():
         return []
     updates: list[dict[str, Any]] = []
-    for path in sorted(directory.glob("*.json")):
+    for path in sorted(inbox.children(directory, "*.json")):
         record = _read_json_record(
             path,
             code="notice_organization_update_invalid",
@@ -270,7 +273,7 @@ def _activation_request_path(
 
 def _read_json_record(path: Path, *, code: str) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(inbox.text(path))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise NoticeProblem(
             code,
@@ -291,7 +294,7 @@ def _read_handled_record(
     notice_id: str,
 ) -> dict[str, Any] | None:
     path = _handled_record_path(home_path, notice_id)
-    if not path.is_file():
+    if not inbox.exists(path):
         return None
     record = _read_json_record(path, code="notice_handled_record_invalid")
     if (
@@ -311,7 +314,7 @@ def _read_notice_read_record(
     notice_id: str,
 ) -> dict[str, Any] | None:
     path = _read_record_path(home_path, notice_id)
-    if not path.is_file():
+    if not inbox.exists(path):
         return None
     record = _read_json_record(path, code="notice_read_record_invalid")
     if (
@@ -360,7 +363,7 @@ def _read_claim_record(
     notice_id: str,
 ) -> dict[str, Any] | None:
     path = _claim_record_path(home_path, notice_id)
-    if not path.is_file():
+    if not inbox.exists(path):
         return None
     record = _read_json_record(path, code="notice_claim_record_invalid")
     if (
@@ -382,10 +385,10 @@ def _read_activation_requests(
     notice_id: str,
 ) -> list[dict[str, Any]]:
     directory = _activation_request_dir(home_path, notice_id)
-    if not directory.is_dir():
+    if inbox.database(home_path) is None and not directory.is_dir():
         return []
     result: list[dict[str, Any]] = []
-    for path in sorted(directory.glob("*.json")):
+    for path in sorted(inbox.children(directory, "*.json")):
         record = _read_json_record(
             path,
             code="notice_activation_request_invalid",
@@ -410,6 +413,9 @@ def _read_activation_requests(
     return result
 
 def _atomic_create(path: Path, text: str) -> bool:
+    stored = inbox.put(path, text)
+    if stored is not None:
+        return stored
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
     try:
@@ -443,6 +449,8 @@ def _atomic_create(path: Path, text: str) -> bool:
 
 
 def _atomic_replace(path: Path, text: str) -> None:
+    if inbox.put(path, text, replace=True) is not None:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
     try:
@@ -487,7 +495,7 @@ def _notice_source_text(home_path: Path, record: dict[str, Any]) -> str:
         else:
             filename = ""
         if (filename.lower().endswith(".md") and LEGACY_MAIL_ID_RE.fullmatch(filename[:-3])
-                and (home_path / "mailbox" / filename).is_file()):
+                and inbox.exists(home_path / "mailbox" / filename)):
             return f"[打开本工位原信](../mailbox/{quote(filename, safe='')})"
     return "详情正文保留在 source_ref 指向的原来源；本 Notice 只保存 attention 事实。"
 
@@ -525,6 +533,15 @@ def _render_notice(home_path: Path, record: dict[str, Any]) -> str:
 
 
 def _parse_notice_text(text: str, *, path: Path) -> dict[str, Any]:
+    if text.startswith("{") and inbox.address(path):
+        record = json.loads(text)
+        identity = input_identity(**{key: record.get(key, "") for key in
+                                  ("home_kind", "home_id", "project_id", "source_kind", "source_ref")})
+        if (record.get("schema") != NOTICE_SCHEMA or record.get("notice_id") != path.stem
+                or notice_id_for(identity) != path.stem or record.get("state") != "pending"
+                or _sha256_text(record.get("summary", "")) != record.get("summary_sha256")):
+            raise NoticeProblem("notice_identity_mismatch", f"Invalid receipt: {path}", {"path": str(path)})
+        return {**record, "path": str(path)}
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         raise NoticeProblem(
@@ -611,12 +628,20 @@ def _parse_notice_text(text: str, *, path: Path) -> dict[str, Any]:
     return {**meta, "summary": summary, "path": str(path)}
 
 
+def export_input(path: Path, raw: bytes) -> bytes:
+    """Historical readers and pre-switch code expect the original Markdown wire format."""
+    if path.parent.name == "notices" and path.name.startswith("notice-") and raw.startswith(b"{"):
+        receipt = _parse_notice_text(raw.decode("utf8"), path=path)
+        return _render_notice(path.parent.parent, receipt).encode("utf8")
+    return raw
+
+
 def read_notice(home_path: Path, notice_id: str) -> dict[str, Any]:
     """Read immutable Notice identity plus independent atomic sidecars."""
     home_path = Path(home_path)
     path = notice_path(home_path, notice_id)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = inbox.text(path)
     except FileNotFoundError as exc:
         raise NoticeProblem(
             "notice_missing",
@@ -781,7 +806,11 @@ def create_notice(
         "activation_request_id": "", "activation_requested_at": "",
         "summary_sha256": _sha256_text(summary), "summary": summary,
     }
-    created = _atomic_create(path, _render_notice(home_path, record))
+    # Outside the vault the receipt is structured data, never a Markdown note.
+    if inbox.database(home_path) is None:
+        created = _atomic_create(path, _render_notice(home_path, record))
+    else:
+        created = _atomic_create(path, json.dumps(record, ensure_ascii=False))
     if not created:
         existing = read_notice(home_path, notice_id)
         mismatches = {
@@ -1318,7 +1347,11 @@ def _read_sidecar_index(directory: Path, blobs: dict[str, bytes] | None = None) 
 
 def list_notices(home_path: Path, blobs: dict[str, bytes] | None = None) -> dict[str, Any]:
     directory = notice_dir(home_path)
-    if not directory.is_dir():
+    if blobs is None:
+        snapshot = inbox.notice_snapshot(Path(home_path))
+        if snapshot is not None:
+            blobs = {k: v[0] for k, v in snapshot.items()}
+    if not directory.is_dir() and not blobs:
         return {
             "schema": NOTICE_LIST_SCHEMA,
             "home_path": str(home_path),
@@ -1335,7 +1368,9 @@ def list_notices(home_path: Path, blobs: dict[str, bytes] | None = None) -> dict
         }
     index = _read_sidecar_index(directory, blobs)
     items: list[dict[str, Any]] = []
-    for path in sorted(directory.glob("notice-*.md")):
+    paths = (directory.glob("notice-*.md") if blobs is None else
+             (directory / k for k in blobs if "/" not in k and k.startswith("notice-") and k.endswith(".md")))
+    for path in sorted(paths):
         notice_id = path.stem
         from paos_input_cleanup import read_deleted
         if read_deleted(home_path, "notice", notice_id):
@@ -1344,7 +1379,7 @@ def list_notices(home_path: Path, blobs: dict[str, bytes] | None = None) -> dict
             text = (
                 blobs[path.relative_to(directory).as_posix()].decode("utf-8")
                 if blobs is not None and path.relative_to(directory).as_posix() in blobs
-                else path.read_text(encoding="utf-8")
+                else inbox.text(path)
             )
         except (OSError, UnicodeError) as exc:
             raise NoticeProblem(

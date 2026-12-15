@@ -4,6 +4,20 @@ This page is a **code map**, not another operating guide. Its only job is to
 help a reader follow the actual program. The canonical Agent work instructions
 remain in the System Project-Template AGENTS public block.
 
+## Recipient input storage
+
+`paos_inbox.py` reads the Home selector and owns stored communication facts.
+The original source names remain stable CLI and TODO locators. Use
+`mail read` or `attention source-status` to resolve them. For an opted-in Home
+one SQLite store under installation Data replaces vault input files.
+`paos_mail.py` still owns delivery identity and immutable body checks.
+`paos_notice.py` projects independent receipt facts. The original dispatch,
+native reminder ledger and each owner's TODO keep their existing writers.
+
+`paos_inbox_migrate.py` stages and verifies a registered Home offline.
+Use check, apply and rollback with the same installation file and Home.
+The rollback includes new arrivals and subsequent receipt changes.
+
 ## The complete request path
 
 ```text

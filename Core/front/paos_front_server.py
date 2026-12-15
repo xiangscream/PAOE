@@ -26,6 +26,7 @@ STATIC = Path(__file__).resolve().parent
 DIST = STATIC / "dist"
 sys.path.insert(0, str(PACKAGE / "code" / "personal-agent-os" / "scripts"))
 
+import paos_inbox as inbox
 from paos_attention_service import AttentionServiceProblem, read_home_state, resolve_home_by_registry
 from paos_cat_activation import CatActivationProblem, CatClient
 from paos_cat_cli import execute_cat
@@ -163,14 +164,14 @@ class Board:
                 ref["home_id"], ref["home_kind"], ref["project_id"]):
             raise BoardProblem("todo_identity_mismatch", f"{home_id} 的 TODO 身份与登记不一致。")
         home = Path(ref["home_path"])
-        mails = sorted((home / "mailbox").glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        mail_total, mails = inbox.latest_mail(home, 6)
         current = todo["current"]
         row = {"ok": True, "id": home_id, "home_path": str(home), "project": ref["project_id"],
                **current, "tasks": todo["counts"], "task_items": todo["tasks"],
-               "pending_notices": state["notices"]["pending_count"], "mail_total": len(mails),
+               "pending_notices": state["notices"]["pending_count"], "mail_total": mail_total,
                "todo": (home / "TODO.md").read_text(encoding="utf-8"),
                "entry": (home / "ENTRY.md").read_text(encoding="utf-8") if (home / "ENTRY.md").is_file() else "",
-               "mails": [{"name": p.name, "preview": p.read_text(encoding="utf-8")[:600]} for p in mails[:6]],
+               "mails": [{"name": name, "preview": body[:600]} for name, body in mails],
                "docs": [p.name for p in home.glob("*.md") if p.name not in {"TODO.md", "ENTRY.md", "CONTACT.md", "STATUS.md"}]}
         if ref["home_kind"] == "project_agent":
             row.update(self._team_fields(ref["project_id"], home_id))

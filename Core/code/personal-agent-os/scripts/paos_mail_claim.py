@@ -6,6 +6,7 @@ auto-completed. Current.Waiting is cleared only on an exact Task/message match.
 """
 from __future__ import annotations
 
+import paos_inbox as inbox
 import hashlib
 import re
 from pathlib import Path
@@ -276,7 +277,7 @@ def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
                       guidance_data: Path, task_id: str = "", title: str = "") -> dict[str, Any]:
     home_path = Path(home["home_path"])
     mail_path = home_path / "mailbox" / f"{message_id}.md"
-    if not mail_path.is_file():
+    if not inbox.exists(mail_path):
         raise ValueError(f"Rooter Mail 不存在：{mail_path}")
     notice = _rooter_notice(home, message_id)
     if notice.get("state") == "handled":

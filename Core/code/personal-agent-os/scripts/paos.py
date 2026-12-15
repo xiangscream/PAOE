@@ -9,6 +9,7 @@ HTTP dashboard; only explicit CAT/native operations use external transports.
 from __future__ import annotations
 
 
+import paos_inbox as inbox
 import argparse
 import re
 import json
@@ -1721,7 +1722,7 @@ def execute_agent(
                 project,
                 recipients=list(args.to or []),
                 broadcast=bool(args.broadcast),
-                registry_lookup=resolve_home_by_registry,
+                registry_lookup=_registry_authoritative_or_none(getattr(args, "installation_file", None)),
             )
             invoked_members = {
                 str(item.get("id") or "")
@@ -1918,7 +1919,10 @@ def execute_agent(
                     if str(value or "").strip()
                 ]
                 selected = list(args.agents or []) or frozen
-                if _recipient_contract(root=root, recipients=selected) == "v4":
+                # request_mail_activation verifies the frozen set and resolves each
+                # recipient. Only local members have a TODO beneath the sender.
+                local = {row["id"] for row in project.get("sessions", [])}
+                if any(a not in local for a in selected) or _recipient_contract(root=root, recipients=selected) == "v4":
                     return {
                         "ok": True,
                         **attention_request_mail_activation(
@@ -2403,8 +2407,8 @@ def _verify_wake_source(registry, installation, home_id, kind, source_ref):
             attention_read_project_mail_input(root=Path(home["project_root"]), project=registry.read(home["project_id"]),
                                               agent_id=home_id, message_id=source_ref, recipient_aliases=aliases)
         if kind == "mail" and home["home_kind"] == "rooter":
-            if not re.fullmatch(r"[A-Za-z0-9._-]+", source_ref) or not (
-                    Path(home["home_path"]) / "mailbox" / (source_ref + ".md")).is_file():
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", source_ref) or not inbox.exists(
+                    Path(home["home_path"]) / "mailbox" / (source_ref + ".md")):
                 raise CliError("Rooter 工位的原信不可读。", error_code="wake_source_missing")
     except (AttentionServiceProblem, HomeProblem) as error:
         raise CliError(str(error), error_code=error.code, details=error.details) from error

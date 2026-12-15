@@ -6,6 +6,7 @@ section remains available for Home maintenance; explicit task IDs must resolve.
 
 from __future__ import annotations
 
+import paos_inbox as inbox
 import os
 import re
 from pathlib import Path
@@ -144,9 +145,15 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         path = Path(path)
         issues = omitted if optional else missing
         try:
-            with path.open("r", encoding="utf-8-sig") as f:
-                text = f.read()
-                stat = os.fstat(f.fileno())
+            if kind == "input" and inbox.address(path):
+                raw, stamp = inbox.read(path)
+                text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+                version = f"{stamp}:{len(raw)}"
+            else:
+                with path.open("r", encoding="utf-8-sig") as f:
+                    text = f.read()
+                    stat = os.fstat(f.fileno())
+                    version = f"{stat.st_mtime_ns}:{stat.st_size}"
         except FileNotFoundError:
             issues.append({"kind": kind, "path": str(path), "reason": "missing"})
             return ""
@@ -167,7 +174,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     "kind": kind,
                     "path": str(path),
                     "body": body,
-                    "version": f"{stat.st_mtime_ns}:{stat.st_size}",
+                    "version": version,
                     **({"section": section} if section else {}),
                 }
             )

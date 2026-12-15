@@ -6,6 +6,7 @@ unknown delivery result must not be retried blindly.
 """
 from __future__ import annotations
 
+import paos_inbox as inbox
 import hashlib
 import json
 import os
@@ -201,7 +202,7 @@ def ensure_activation(home_ref: dict[str, Any], message_id: str, purpose: str) -
     notice_id = str(notice.get("notice_id") or "")
     request_id = f"external-{purpose}-{message_id}"
     activation_dir = Path(str(home_ref["home_path"])) / "notices" / ".activation" / notice_id
-    if (activation_dir / f"{request_id}.json").is_file():
+    if inbox.exists(activation_dir / f"{request_id}.json"):
         return False, notice_id
     result = request_notice_activation(
         home_path=Path(str(home_ref["home_path"])),
@@ -283,15 +284,15 @@ def send_external(
     message_id = external_message_id(caller_id, home_ref, external_id)
     mail_path = _mail_path(home_ref, message_id)
     rate_token = None
-    if not mail_path.exists():
+    if not inbox.exists(mail_path):
         rate_token = _check_rate(grant["data_root"], caller_id, grant["rate"])
 
     from paos_attention_service import _deliver_external_mail_copy
 
     created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    if mail_path.is_file():
+    if inbox.exists(mail_path):
         try:
-            for line in mail_path.read_text(encoding="utf-8").splitlines()[:20]:
+            for line in inbox.text(mail_path).splitlines()[:20]:
                 if line.lower().startswith("created_at:"):
                     candidate = line.split(":", 1)[1].strip().strip('"')
                     if candidate:
@@ -313,9 +314,9 @@ def send_external(
         )
     except Exception as error:  # noqa: BLE001 - map shared conflict
         code = str(getattr(error, "code", "external_send_failed"))
-        if code == "attention_external_mail_conflict" and mail_path.is_file():
+        if code == "attention_external_mail_conflict" and inbox.exists(mail_path):
             try:
-                existing = mail_path.read_text(encoding="utf-8")
+                existing = inbox.text(mail_path)
             except OSError:
                 existing = ""
             winner_created_at = None
@@ -372,11 +373,11 @@ def notify_external(
         )
     message_id = external_message_id(caller_id, home_ref, external_id)
     mail_path = _mail_path(home_ref, message_id)
-    if not mail_path.is_file():
+    if not inbox.exists(mail_path):
         raise ExternalContactProblem("external_message_missing", "该调用方在此目标没有对应外部消息。")
     subject = external_id
     try:
-        for line in mail_path.read_text(encoding="utf-8").splitlines()[:30]:
+        for line in inbox.text(mail_path).splitlines()[:30]:
             if line.lower().startswith("subject:"):
                 subject = line.split(":", 1)[1].strip().strip('"') or external_id
                 break
@@ -390,7 +391,7 @@ def notify_external(
     if existing_notice:
         activation_dir = (Path(str(home_ref["home_path"])) / "notices" / ".activation"
                           / str(existing_notice.get("notice_id") or ""))
-        has_intent = (activation_dir / f"{request_id}.json").is_file()
+        has_intent = inbox.exists(activation_dir / f"{request_id}.json")
     rate_token = None
     if not has_intent:
         rate_token = _check_rate(grant["data_root"], caller_id, grant["rate"])
