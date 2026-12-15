@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -142,6 +143,21 @@ class RecipientMigration(local.MailClaimTests):
                          ["claim-source-001.md"])
         migrate(home, self.db, "rollback")
         self.assertEqual(readme.read_text(encoding="utf8"), "# Home links")
+
+
+class InstalledLauncher(unittest.TestCase):
+    def test_cli_loads_sibling_modules_when_run_by_absolute_path(self):
+        # The installed shim uses run_path. Calling the script directly would
+        # add its directory to sys.path and hide early imports in paos.py.
+        entry = local.SCRIPTS / "paos.py"
+        with tempfile.TemporaryDirectory() as cwd:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", "-c",
+                 "import runpy, sys; runpy.run_path(sys.argv.pop(1), run_name='__main__')",
+                 str(entry), "--help"],
+                cwd=cwd, text=True, encoding="utf8", capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage: paos", result.stdout)
 
 
 class CrossHome(unittest.TestCase):

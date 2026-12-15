@@ -9,7 +9,6 @@ HTTP dashboard; only explicit CAT/native operations use external transports.
 from __future__ import annotations
 
 
-import paos_inbox as inbox
 import argparse
 import re
 import json
@@ -26,6 +25,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import paos_inbox as inbox
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_library import search_library_resources, _validate_tool_catalog_file
 
