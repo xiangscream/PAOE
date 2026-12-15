@@ -1520,6 +1520,17 @@ def _validate_resolved_identity_subject(args: argparse.Namespace,
         project = registry.read(project_id)
     except (CliError, RegistryProblem):
         return
+    # The installation Rooter may consult a registered roster without joining it.
+    # This exception is only for reads of the registered project, never another path.
+    if args.command in {"team", "peers"} and home == "rooter-001":
+        route = _rooter_home_root(installation_path)
+        override = getattr(args, "root", None)
+        if override and Path(posix_windows_drive_locator(override)).expanduser().resolve() != Path(
+                posix_windows_drive_locator(project["root_path"])).expanduser().resolve():
+            raise CliError("Rooter 只读取项目登记目录。", error_code="project_root_mismatch")
+        if route and route[1].is_dir():
+            return
+        raise CliError("本安装没有可用的 Rooter 工位。", error_code=error_code)
     if home not in set(project.get("homes") or []):
         raise CliError(
             f"员工号/Home {label} 映射到未登记 Home {home}；不能当普通未绑定目标。",
@@ -1737,6 +1748,19 @@ def execute_agent(
             # Project 维持原 v3/legacy 合同判断。
             send_remind = bool(getattr(args, "remind", False))
             mail_sender_id = str(args.sender_id or "")
+            lead_task = getattr(args, "task", None)
+            if lead_task:
+                from paos_stage import task_snapshot
+                if args.sender_kind != "agent" or not mail_sender_id:
+                    raise ValueError("分工须由负责人的 Agent 工位发出")
+                lookup = _registry_authoritative_or_none(installation_path)
+                if lookup is None:
+                    raise ValueError("分工需要登记工位")
+                lead_home = lookup(mail_sender_id)
+                if lead_home["project_id"] and lead_home["project_id"] != args.project_id:
+                    raise ValueError("发件工位不在本项目")
+                if task_snapshot(lead_home, lead_task)[3]["state"] in {"done", "cancelled"}:
+                    raise ValueError("已结束主线不能新增分工")
             mail_subject = text_arg(args.subject, "mail subject", required=True)
             normal_delivered = set()
             if cross_present or _recipient_contract(root=root, recipients=local_recipients or frozen) == "v4":
@@ -1773,6 +1797,16 @@ def execute_agent(
                     ),
                 }
             message_id_used = str((send_result.get("mail") or {}).get("message_id") or "")
+            if lead_task:
+                from paos_task_links import READ_ERRORS
+                try:
+                    linked = track_sent_mail(root, args.project_id, message_id_used, lead_home, lead_task,
+                                             lookup, installation_path, assign=True)
+                except READ_ERRORS as error:
+                    return {**send_result, "ok": False, "error_code": "assignment_link_pending",
+                            "error": str(error), "message_id": message_id_used,
+                            "next_action": f"paos mail track {args.project_id} {mail_sender_id} {message_id_used} --task {lead_task} --assign"}
+                send_result["assignment"] = {k: v for k, v in linked.items() if k != "dispatch"}
             # **本次真实新投递集合**（S010 窄修 #2）：external_routes 中
             # `already_delivered` 是已收件的同 ID replay 件不进入再提醒集合。
             normal_delivered: set[str] = set()
@@ -1856,6 +1890,8 @@ def execute_agent(
             }
             argjson = bool(getattr(args, "json_output", False))
             fullresult = bool(getattr(args, "full_result", False))
+            if lead_task:
+                short_view["assignment"] = send_result["assignment"]
             if fullresult or argjson:
                 return send_result
             return {"ok": send_result.get("ok"), **short_view}
@@ -2137,6 +2173,7 @@ def execute_attention(
                             expected_fingerprint=getattr(
                                 args, "expected_fingerprint", None
                             ),
+                            installation_file=installation_path,
                             closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
                         )
                     ),
@@ -2287,6 +2324,7 @@ def execute_attention(
                             expected_fingerprint=getattr(
                                 args, "expected_fingerprint", None
                             ),
+                            installation_file=installation_path,
                             closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
                         )
                     ),
@@ -2953,8 +2991,11 @@ def execute_mail(
             home = lookup(args.agent_id)
             if args.mail_command == "track":
                 return {"ok": True, **track_sent_mail(
-                    root, args.project_id, args.message_id, home, args.task, lookup, installation_file,
+                    root, args.project_id, args.message_id, home, args.task, lookup, installation_file, assign=args.assign,
                 )}
+            if args.links:
+                from paos_task_links import view
+                return view(installation_file, args.project_id, home["home_id"], args.task)
             return {"ok": True, **sent_task_status(
                 root, args.project_id, home, args.task, lookup, installation_file,
             )}
@@ -3715,6 +3756,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     x.add_argument("--sender-id", help="Global staff number Sxxx or exact sender Home id")
     x.add_argument("--message-id", help="Stable idempotency key for the whole Agent message")
+    x.add_argument("--task", help="Link this Agent assignment to the sender's existing task")
     x.add_argument(
         "--remind",
         action="store_true",
@@ -3943,9 +3985,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("agent_id")
     x.add_argument("message_id")
     x.add_argument("--task", required=True, help="Existing Task ID")
+    x.add_argument("--assign", action="store_true", help="Retain this assignment until the lead releases it")
     x.add_argument("--root")
 
     x = mails.add_parser("task-status", help="Read outstanding Mail for the sender's Task")
+    x.add_argument("--links", action="store_true", help="Read project-scoped task links and their evidence")
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("task")

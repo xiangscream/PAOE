@@ -40,6 +40,8 @@ def add_team_parsers(sub):
     group = sub.add_parser("task", help="Accept a finished goal with its evidence").add_subparsers(
         dest="task_command", required=True
     )
+    from paos_task_links import add_link_parsers
+    add_link_parsers(group)
     accept = group.add_parser("accept")
     accept.add_argument("home")
     accept.add_argument("--task", required=True)
@@ -166,7 +168,10 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
         check_goal_originals(home, staff, doc, task, evidence, source_roots=source_roots)
     if not accepted:
         task.update(state="done", result=note, artifact_ref=args.artifact, waiting="")
-        task["acceptance_refs"] = with_refs(task["acceptance_refs"], [args.basis, *carried.values()])
+        # Record the explicit acceptance in the existing task, independently
+        # of free-form wording and ordinary done transitions.
+        task["acceptance_refs"] = with_refs(
+            task["acceptance_refs"], [args.basis, *carried.values(), "accepted-task:" + args.task])
     current_updated = finish_current(doc["current"], task, evidence)
     if not accepted or current_updated:
         candidate = render(doc)
@@ -229,6 +234,9 @@ def execute_team_actions(args, installation, identity, cat_client, text_arg):
     def resolve(h):
         return resolve_home_by_registry(h, installation_file=str(installation))
 
+    if args.command == "task" and args.task_command != "accept":
+        from paos_task_links import change_link
+        return change_link(installation, args)
     client = cat_client(args.cat_url, service="CAT")
     op = "accept" if args.command == "task" else args.plan_command
     if op == "receipt":

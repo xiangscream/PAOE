@@ -205,6 +205,14 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     if dependents:
         return {"source_ref": ref, "state": "active_dependency", "tasks": dependents}
 
+    if existing is None:
+        from paos_task_links import blockers
+        linked = [t for t in todo["tasks"] if any(references_input(s) for s in t["source_refs"])]
+        ordinary = kind == "mail" and disposition == "consumed_deleted"
+        reasons = blockers(installation_file, home, linked, cleaning_mail=ref if ordinary else "")
+        if reasons:
+            return {"source_ref": ref, "state": "active_dependency", "blockers": reasons}
+
     if missing_mail_initial and existing is None:
         # The same MID may have been retired while we checked active references.
         current_id, existing = _missing_mail_evidence(home, ref, installation_file)
@@ -253,6 +261,11 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                   "decision_ref": decision_ref, "preserved_ref": preserved_ref,
                   "deleted_at": datetime.now(timezone.utc).isoformat(),
                   "files": [p.relative_to(base).as_posix() for p in files]}
+        # A handling decision or custodian action is not proof of a claim.
+        # Preserve only the original claimant and task, in this same marker.
+        if notice and notice["claimed"]:
+            record["claimed_by_home_id"] = notice["claimed_by_home_id"]
+            record["claim_task_ref"] = notice["claim_task_ref"]
         if kind == 'notice' and paired_mid:
             _reject_existing_mail(base / 'mailbox', paired_mid)
             record['paired_message_id'] = paired_mid
@@ -290,6 +303,14 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
         raise ValueError(f"收尾 Task 不存在：{task_id}")
     if task["state"] not in {"done", "cancelled"}:
         raise ValueError("任务尚未结束，不能收尾删除输入")
+    # Mail groups are checked per input below, since unrelated mail may
+    # leave a retained task. Keep non-mail dependencies protected as a unit.
+    if not any(r.startswith("mail:") for r in task["source_refs"]):
+        from paos_task_links import blockers
+        reasons = blockers(installation_file, home, [task])
+        if reasons:
+            return {"task_id": task_id, "items": [{"state": "active_dependency", "blockers": reasons}],
+                    "complete": False}
     results, deleted_notices = [], set()
     anchors = sorted(dict.fromkeys(task["source_refs"]), key=lambda value: not value.startswith("mail:"))
     covered_notices = set()

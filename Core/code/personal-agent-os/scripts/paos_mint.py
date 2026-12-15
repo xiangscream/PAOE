@@ -102,13 +102,35 @@ def sleep_status(data, home, session):
     return {'presence': presence, 'node': node, 'attempt': attempt}
 
 
+def handoff_seen(db, home, key):
+    """Match the original event across subscriptions, including pre-link receipts."""
+    if not key.startswith("["):
+        return False
+    fields = json.loads(key)
+    if len(fields) != 4 or not isinstance(fields[2], dict):
+        return False
+    when = fields[2].get("when")
+    if when not in {"task_done", "task_cancelled", "stage_delivered"}:
+        return False
+    prefix = pack(fields[:2])[:-1] + ","
+    rows = db.execute("SELECT checkpoint_id FROM mint_runs WHERE target_home=? "
+                      "AND status IN ('submitted','uncertain') AND substr(checkpoint_id,1,?)=?",
+                      (home, len(prefix), prefix))
+    for row in rows:
+        prior = json.loads(row[0])
+        if (len(prior) == 4 and isinstance(prior[2], dict)
+                and prior[2].get("when") == when and prior[3] == fields[3]):
+            return True
+    return False
+
+
 def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
         if sleep_turn and db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
                                      (home, sleep_turn)).fetchone():
             return False
-        if prior_reminder(db, home, source) is not None:
+        if handoff_seen(db, home, key) or prior_reminder(db, home, source) is not None:
             return False
         keys = [key] + (['source:' + source] if source else [])
         attempt = 'check:' + pack([key, request_id]) if request_id else ''
@@ -289,7 +311,9 @@ class MintRunner:
             events = [json.loads(bytes(r[0]).decode('utf-8')) for r in db.execute(
                 "SELECT v.body FROM changes c JOIN versions v ON v.version=c.version WHERE c.kind='mint_cat'")]
             stages = {(r['home'], r['operation']): json.loads(r['request'])
-                      for r in db.execute('SELECT * FROM stages WHERE finished=1')}
+                      for r in db.execute('SELECT * FROM stages WHERE finished=1 ORDER BY rowid')}
+        self.stages = stages
+        explicit = set()
         for owner, doc in self.docs.items():
             for task in doc['tasks']:
                 for p in task['checkpoints']:
@@ -316,7 +340,20 @@ class MintRunner:
                                        'task_id': task['id'], 'error': str(error)})
                             continue
                         for event, request_source in matched:
+                            explicit.add((owner, task['id'], target['home_id'], event))
                             yield target['home_id'], pack([owner, task['id'], event_fields(item), event]), source, '', False, request_source
+        from paos_task_links import wait_event
+        for recipient, doc in self.docs.items():
+            for task in doc['tasks']:
+                try:
+                    for owner, ident, when, event in wait_event(task, self.docs, stages):
+                        if (owner, ident, recipient, event) in explicit:
+                            continue
+                        item = {'when': when, 'wait_task': task['id']}
+                        key = pack([owner, ident, item, event])
+                        yield recipient, key, owner + '/' + ident, '', False, ''
+                except ValueError as error:
+                    self.emit({'home': recipient, 'status': 'invalid_wait', 'error': str(error)})
 
     def step(self, now=None, monotonic=None, *, request_id='', only_home=None):
         now = now or datetime.now(timezone.utc)
@@ -341,6 +378,8 @@ class MintRunner:
                 signature = pack(['todo', task_id, task['state'], task['waiting'], event_fields(point),
                     sorted({r for r in task['source_refs'] if r.startswith('stage:')}),
                     doc['current']['waiting'] if 'task:' + task_id in doc['current']['context_refs'] else ''])
+                if any(r.startswith('wait-for:') for r in task['source_refs']):
+                    continue
                 transition = observe_transition(self.data, target, key, signature)
                 trigger = trigger or transition
             observed = (target, key, trigger)
@@ -387,19 +426,37 @@ class MintRunner:
                     record_without_submit(dict(accepted=False, state='source_unavailable', error=str(error)))
                     continue
                 live_source = next((t for t in source_doc['tasks'] if t['id'] == source_task), None)
-                live = next((value for value in live_source['notify_after'] if event_fields(value) == item),
-                            None) if live_source else None
+                if 'wait_task' in item:
+                    from paos_task_links import wait_event, task_by_id
+                    waiting = task_by_id(fresh, item['wait_task'])
+                    try:
+                        matched = waiting and (owner, source_task, item['when'], event) in wait_event(
+                            waiting, {owner: source_doc}, self.stages)
+                    except ValueError as error:
+                        self.emit({'home': target, 'status': 'invalid_wait', 'error': str(error)})
+                        continue
+                    if not matched:
+                        continue
+                    live = item
+                else:
+                    live = next((value for value in live_source['notify_after'] if event_fields(value) == item),
+                                None) if live_source else None
                 cancelled = (live is None
                              or (item['when'] == 'task_done' and live_source['state'] != 'done')
                              or (item['when'] == 'cat_checkpoint' and live_source['state'] in {'done', 'cancelled'}))
                 label = f"来源工位 {owner} / Task {source_task}，{item['when']}"
                 next_action = '实读上游交付，核对原等待条件'
+                if item['when'] == 'task_cancelled':
+                    label = '等待的上游已取消'
+                    next_action = '核对取消原因，调整等待或改派'
             paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
             if cancelled or paused or not eligible:
                 record_without_submit(dict(suppressed=True, accepted=False,
                     reason='cancelled' if cancelled else 'paused' if paused else 'no_executable_task'))
                 continue
             guidance = live if task_id else {'guide_ref': DELIVERY_GUIDE, **live}
+            if not task_id and 'wait_task' in item:
+                guidance = {'guide_ref': ''}
             rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
                                 label, request_source or source, next_action, guidance)
             if rendered is None:

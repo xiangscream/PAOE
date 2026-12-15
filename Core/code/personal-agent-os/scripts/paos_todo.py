@@ -460,7 +460,7 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
 
 def write_todo(path: Path, text: str, *, create_only: bool = False,
                expected_fingerprint: str | None = None, closeout_data=None,
-               accepted_task="", start_home=None) -> dict:
+               accepted_task="", start_home=None, installation_file=None) -> dict:
     """Validate and publish TODO before recording synchronous task guidance.
 
     Compare the caller's SHA-256 with the live file to detect a human edit
@@ -471,6 +471,9 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
         previous = read_todo(Path(path)) if Path(path).is_file() else None
         starts = []
         if previous is not None:
+            if installation_file and start_home:
+                from paos_task_links import check_replacement
+                check_replacement(installation_file, start_home, previous, candidate)
             old = {t['id']: t for t in previous['tasks']}
             changed = False
             for task in candidate['tasks']:
