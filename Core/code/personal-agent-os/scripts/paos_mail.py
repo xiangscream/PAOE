@@ -7,6 +7,7 @@ must mean the *same* content and recipients, even if team membership changes.
 
 from __future__ import annotations
 
+import paos_inbox as inbox
 import hashlib
 import json
 import os
@@ -91,6 +92,9 @@ def _validate_message_id(value: str, *, allow_legacy: bool = False) -> str:
 
 def _atomic_create(path: Path, text: str) -> bool:
     """Create immutable text once. Return False when it already exists."""
+    stored = inbox.put(path, text)
+    if stored is not None:
+        return stored
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
     try:
@@ -125,6 +129,8 @@ def _atomic_create(path: Path, text: str) -> bool:
 
 
 def _atomic_replace(path: Path, text: str) -> None:
+    if inbox.put(path, text, replace=True) is not None:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
     try:
@@ -294,10 +300,10 @@ def read_mail_archive_home(
     """Read the explicit archive marker from one exact Home."""
     message_id = _validate_message_id(message_id, allow_legacy=allow_legacy)
     path = _archive_path(Path(home_path), message_id)
-    if not path.is_file():
+    if not inbox.exists(path):
         return None
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = json.loads(inbox.text(path))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise MailProblem(
             "mail_archive_record_invalid",
@@ -337,7 +343,6 @@ def record_mail_archive_home(
             {"message_id": message_id},
         )
     path = _archive_path(Path(home_path), message_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "schema": ARCHIVE_SCHEMA,
         "message_id": message_id,
@@ -650,9 +655,9 @@ def send_mail(
             (expected_files.get(recipient_id) or {}).get("sha256")
             or _sha256_text(rendered)
         )
-        if destination.exists():
+        if inbox.exists(destination):
             try:
-                existing = destination.read_text(encoding="utf-8")
+                existing = inbox.text(destination)
             except (OSError, UnicodeError) as exc:
                 raise MailProblem(
                     "mail_delivery_conflict",
@@ -772,7 +777,7 @@ def dispatch_status(
         if read_deleted(path.parent.parent, "mail", message_id):
             states.append({"recipient_agent_id": str(recipient_id), "state": "deleted", "path": str(path)})
             continue
-        if not path.is_file():
+        if not inbox.exists(path):
             archived = read_mail_archive_home(
                 path.parent.parent, str(recipient_id), message_id
             )
@@ -793,7 +798,7 @@ def dispatch_status(
             actual_sha = ""
         else:
             try:
-                actual_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+                actual_sha = hashlib.sha256(inbox.read(path)[0]).hexdigest()
             except OSError:
                 state = "unreadable"
                 actual_sha = ""
@@ -856,11 +861,11 @@ def list_mail(root: Path, agent_id: str) -> dict[str, Any]:
         )
     items: list[dict[str, Any]] = []
     unhandled_count = 0
-    for path in sorted(mailbox.glob("*.md"), reverse=True):
+    for path in sorted(inbox.children(mailbox, "*.md"), reverse=True):
         if read_deleted(mailbox.parent, "mail", path.stem):
             continue
         try:
-            meta = parse_mail_frontmatter(path.read_text(encoding="utf-8"))
+            meta = parse_mail_frontmatter(inbox.text(path))
         except (OSError, UnicodeError) as exc:
             items.append(
                 {
@@ -932,7 +937,7 @@ def mail_archive_files(
         _mail_path(Path(root), agent_id, message_id),
         _handled_path(Path(root), agent_id, message_id),
     )
-    return [path for path in candidates if path.is_file()]
+    return [path for path in candidates if inbox.exists(path)]
 
 
 def read_mail(
@@ -944,14 +949,14 @@ def read_mail(
 ) -> dict[str, Any]:
     message_id = _validate_message_id(message_id, allow_legacy=allow_legacy)
     path = _mail_path(Path(root), agent_id, message_id)
-    if not path.is_file():
+    if not inbox.exists(path):
         raise MailProblem(
             "mail_message_missing",
             f"Mail message 不存在：{path}",
             {"agent_id": agent_id, "message_id": message_id, "path": str(path)},
         )
     try:
-        text = path.read_text(encoding="utf-8")
+        text = inbox.text(path)
     except (OSError, UnicodeError) as exc:
         raise MailProblem(
             "mail_message_unreadable",
@@ -985,10 +990,10 @@ def read_mail(
 def read_handling(root: Path, agent_id: str, message_id: str) -> dict[str, Any]:
     message_id = _validate_message_id(message_id)
     path = _handled_path(Path(root), agent_id, message_id)
-    if not path.is_file():
+    if not inbox.exists(path):
         return {"handled": False, "state": "unhandled", "reason": ""}
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = json.loads(inbox.text(path))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise MailProblem(
             "mail_handled_record_invalid",

@@ -11,6 +11,7 @@ conflicts before creating any missing directory (validate before mutation).
 
 from __future__ import annotations
 
+import paos_inbox as inbox
 import hashlib
 import os
 import re
@@ -1361,11 +1362,11 @@ def read_fixed_workstation(
 
     mailbox = workstation / "mailbox"
     messages = sorted(
-        path.name for path in mailbox.glob("*.md")
+        path.name for path in inbox.children(mailbox, "*.md")
     ) if mailbox.is_dir() else []
     notices = workstation / "notices"
     notice_files = sorted(
-        path.name for path in notices.glob("notice-*.md")
+        path.name for path in inbox.children(notices, "notice-*.md")
     ) if notices.is_dir() else []
     return {
         "workstation_path": str(workstation),

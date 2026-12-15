@@ -2,6 +2,23 @@
 
 第一次在一台电脑使用 PAOE，先判断它是否已经装好。已有安装直接从本机 CLI 进入。准备新机器或替换已有版本时，再进入下面对应的一节。
 
+## 0.3.37 收件记录迁移
+
+安装新版不会自动搬动旧信。安装维护人逐工位切换，先在副本演练。新工位也要在首次收件前执行同一切换。迁移期间，暂停所涉工位的发件、回件、观察器及其他写入，核对没有在途操作，备份工位及安装 Data。所有写入方须使用支持新格式的版本。
+
+在解包后的 System 根目录运行。下例中的工位号和安装文件换成本机已登记的值。
+
+```powershell
+$tool = 'Core/code/personal-agent-os/scripts/paos_inbox_migrate.py'
+$install = "$HOME/.paos/installation.json"
+python $tool --installation-file $install --home S001 check
+python $tool --installation-file $install --home S001 apply
+```
+
+`check` 只盘点。核对数量与归属后才运行 `apply`。每个工位使用安装 Data 下的一份收件库。工位里的 `.paos-inbox.json` 指向该库，迁机或备份请同时保留两者。在原地址迁移中断时保持停写，排除冲突后重复同一命令。不得删掉选择文件来恢复收件。
+
+核对原信、未读、认领、已办和退场状态，再恢复写入。需要回退时先停写，保持新版可用，运行 `python $tool --installation-file $install --home S001 rollback`。它会还原切换以来的新信和最新读态。确认原入口可读后再换回旧版。跨机变更目录前也先回退，在新机按实际登记重新切换。历史归档及原发件记录沿原位置保留。
+
 ## 已安装机器上的首次使用
 
 标准 Windows 安装在 PowerShell 运行以下两条命令。第一条给出本机实际的源码、数据、方法库和 Rooter 工位位置，第二条检查安装是否可读。

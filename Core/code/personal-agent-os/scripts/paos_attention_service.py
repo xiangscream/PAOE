@@ -8,6 +8,7 @@ Native wake and delivery outcomes belong to explicit transport adapters.
 
 from __future__ import annotations
 
+import paos_inbox as inbox
 import hashlib
 import json
 import os
@@ -332,7 +333,7 @@ def _deliver_external_mail_copy(
     mail_created = _atomic_create(mail_path, mail_text)
     mail_state = "delivered"
     if not mail_created:
-        existing_text = mail_path.read_text(encoding="utf-8")
+        existing_text = inbox.text(mail_path)
         if existing_text != mail_text:
             raise AttentionServiceProblem(
                 "attention_external_mail_conflict",
@@ -489,6 +490,20 @@ def _home_read_todo_fingerprint(path: Path) -> str | None:
 
 def _home_read_notice_tree(path: Path, *, collect: dict[str, bytes] | None = None, fingerprint_only: bool = False) -> dict[str, Any]:
     directory = Path(path)
+    snapshot = inbox.notice_snapshot(directory.parent)
+    if snapshot is not None:
+        digest = hashlib.sha256()
+        latest = None
+        for key, (raw, timestamp) in snapshot.items():
+            digest.update(key.encode() + b"\0" + raw + b"\0")
+            if collect is not None:
+                collect[key] = raw
+            latest = max(latest or 0, timestamp)
+        return {"available": True, "status_basis": "recipient_store",
+                "path": str(inbox.database(directory.parent)), "file_count": len(snapshot),
+                "fingerprint_sha256": digest.hexdigest(), "error": None,
+                "filesystem_updated_at": datetime.fromtimestamp(latest / 1e9, tz=timezone.utc).isoformat()
+                if latest else None}
     if not directory.is_dir():
         return {
             "available": False,
@@ -1224,7 +1239,7 @@ def _rooter_mail_item(home_path: Path, lookup: str) -> tuple[Path, str]:
     mailbox = Path(home_path) / "mailbox"
     candidates = [mailbox / raw, mailbox / f"{raw}.md"]
     for path in candidates:
-        if path.is_file():
+        if inbox.exists(path):
             return path, path.stem
     raise AttentionServiceProblem(
         "attention_mail_missing",
@@ -1240,9 +1255,9 @@ def _history_mail_lookup(home_path: Path, lookup: str) -> str:
     """Resolve full filename or stem against the archived mailbox."""
     raw = str(lookup or "").strip()
     mailbox = Path(home_path) / "mailbox"
-    if raw and raw.lower().endswith(".md") and (mailbox / raw).is_file():
+    if raw and raw.lower().endswith(".md") and inbox.exists(mailbox / raw):
         return Path(raw).stem
-    if raw and (mailbox / f"{raw}.md").is_file():
+    if raw and inbox.exists(mailbox / f"{raw}.md"):
         return raw
     return _mail_lookup_token(raw)
 
@@ -1295,7 +1310,7 @@ def _read_mail_item_file(
 ) -> dict[str, Any]:
     path = Path(str(item.get("path") or ""))
     try:
-        text = path.read_text(encoding="utf-8")
+        text = inbox.text(path)
     except (OSError, UnicodeError) as exc:
         raise AttentionServiceProblem(
             "attention_mail_unreadable",
@@ -1650,7 +1665,12 @@ def _history_root(project_root: Path, value: str | Path) -> Path:
 
 
 def _file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(_archive_bytes(path)).hexdigest()
+
+
+def _archive_bytes(path: Path) -> bytes:
+    from paos_notice import export_input
+    return export_input(path, inbox.read(path)[0])
 
 
 def _history_root_home(home_path: Path, value: str | Path) -> Path:
@@ -1705,7 +1725,7 @@ def _history_plan(
                 {"agent_id": home_id, "path": str(source)},
             )
         destination = history_root / relative
-        if source.is_file() and destination.is_file():
+        if inbox.exists(source) and destination.is_file():
             if _file_sha256(source) != _file_sha256(destination):
                 raise AttentionServiceProblem(
                     "attention_history_conflict",
@@ -1713,7 +1733,7 @@ def _history_plan(
                     {"source": str(source), "destination": str(destination)},
                 )
             state = "cleanup_verified_copy"
-        elif source.is_file():
+        elif inbox.exists(source):
             state = "move"
         elif destination.is_file():
             state = "already_moved"
@@ -1760,7 +1780,7 @@ def _history_plan_home(
                 {"agent_id": home_id, "path": str(source)},
             )
         destination = history_root / "Workstations" / home_id / relative
-        if source.is_file() and destination.is_file():
+        if inbox.exists(source) and destination.is_file():
             if _file_sha256(source) != _file_sha256(destination):
                 raise AttentionServiceProblem(
                     "attention_history_conflict",
@@ -1768,7 +1788,7 @@ def _history_plan_home(
                     {"source": str(source), "destination": str(destination)},
                 )
             state = "cleanup_verified_copy"
-        elif source.is_file():
+        elif inbox.exists(source):
             state = "move"
         elif destination.is_file():
             state = "already_moved"
@@ -1804,7 +1824,10 @@ def _move_history_file(source: Path, destination: Path) -> str:
             f".{destination.name}.part-{uuid.uuid4().hex}"
         )
         try:
-            shutil.copy2(source, temporary)
+            if inbox.address(source):
+                temporary.write_bytes(_archive_bytes(source))
+            else:
+                shutil.copy2(source, temporary)
             if _file_sha256(temporary) != source_sha:
                 raise AttentionServiceProblem(
                     "attention_history_copy_mismatch",
@@ -1816,7 +1839,7 @@ def _move_history_file(source: Path, destination: Path) -> str:
             if temporary.exists():
                 temporary.unlink()
     try:
-        source.unlink()
+        inbox.remove(source)
     except OSError as exc:
         raise AttentionServiceProblem(
             "attention_history_source_unlink_failed",
@@ -1841,7 +1864,7 @@ def _execute_archive_plan(
             if item["state"] == "already_moved":
                 state = "already_moved"
             elif item["state"] == "cleanup_verified_copy":
-                item["source"].unlink()
+                inbox.remove(item["source"])
                 state = "cleanup_verified_copy"
             else:
                 state = _move_history_file(item["source"], item["destination"])
@@ -2105,7 +2128,7 @@ def archive_rooter_input(
     if message_id:
         mail_path, archive_id = _rooter_mail_item(home_path, message_id)
         try:
-            meta = parse_mail_frontmatter(mail_path.read_text(encoding="utf-8"))
+            meta = parse_mail_frontmatter(inbox.text(mail_path))
         except (OSError, UnicodeError) as exc:
             raise AttentionServiceProblem(
                 "attention_mail_unreadable",
@@ -2141,7 +2164,7 @@ def archive_rooter_input(
         # exists above; ordinary Project recipient validation is unchanged.
         sources.append(mail_path)
         handled = home_path / "mailbox" / ".handled" / f"{archive_id}.json"
-        if handled.is_file():
+        if inbox.exists(handled):
             sources.append(handled)
     else:
         selected_notice = read_notice(home_path, notice_id)
@@ -2536,7 +2559,7 @@ def request_mail_activation(
                 ) from problem
         home_path = Path(str(ref["home_path"]))
         mail_path = home_path / "mailbox" / f"{message_id}.md"
-        if not mail_path.is_file():
+        if not inbox.exists(mail_path):
             results.append(
                 {
                     "agent_id": agent_id,
@@ -2546,7 +2569,7 @@ def request_mail_activation(
             )
             continue
         try:
-            mail_text = mail_path.read_text(encoding="utf-8")
+            mail_text = inbox.text(mail_path)
         except (OSError, UnicodeError) as problem:
             raise AttentionServiceProblem(
                 "attention_source_mail_unreadable",
@@ -2706,7 +2729,7 @@ def _takeover_mail_source(home_ref: dict[str, Any], source_ref: str,
                 else f"{source_ref}.md"
             )
             path = home_path / "mailbox" / filename
-            if not path.is_file():
+            if not inbox.exists(path):
                 raise MailProblem(
                     "mail_message_missing",
                     f"Mail message 不存在：{path}",
