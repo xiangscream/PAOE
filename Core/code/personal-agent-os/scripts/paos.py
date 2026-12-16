@@ -3127,6 +3127,8 @@ def execute(
 
     if args.command == 'mint':
         from paos_mint import execute as execute_mint
+        if args.mint_command == "sleep-mail":
+            args.body = text_arg(args.body, "mail body", required=True)
         return execute_mint(args, resolved_installation_path)
 
 

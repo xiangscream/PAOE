@@ -477,6 +477,8 @@ def send_mail(
     message_id: str = "",
     registry_lookup: Callable[[str], Any] | None = None,
     installation_path: str | Path | None = None,
+    sleep_turn: str = "",
+    reserve_only: bool = False,
 ) -> dict[str, Any]:
     """Persist a stable dispatch envelope, then deliver immutable MD copies.
 
@@ -605,6 +607,8 @@ def send_mail(
             "recipients": frozen_recipients,
             "expected_files": expected_files,
         }
+        if sleep_turn:
+            dispatch["sleep_turn"] = sleep_turn
         dispatch_text = json.dumps(dispatch, ensure_ascii=False, indent=2) + "\n"
         if not _atomic_create(dispatch_path, dispatch_text):
             # A concurrent sender won the same ID. Re-read and verify it.
@@ -621,6 +625,13 @@ def send_mail(
             frozen_recipients = list(dispatch.get("recipients") or [])
             audience = str(dispatch.get("audience") or audience)
 
+    # The same create-once envelope arbitrates immediate and deferred sends,
+    # including concurrent creators. A reservation never touches the inbox.
+    if (dispatch.get("sleep_turn", "") != sleep_turn or
+            (sleep_turn and dispatch["recipients"] != list(recipients))):
+        raise MailProblem("mail_message_id_conflict", "原消息号已用于另一投递或回合")
+    if reserve_only:
+        return dispatch
     deliveries: list[dict[str, Any]] = []
     created_at = str(dispatch.get("created_at") or "")
     expected_files = dispatch.get("expected_files") or {}
