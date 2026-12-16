@@ -7,6 +7,7 @@ import test_history_archive as fixture
 import paos_sleep_mail as sleep
 from paos_data_paths import contact_store_path
 from paos_inbox_migrate import migrate
+from paos_inbox import children
 from paos_mint import MintRunner
 from paos_notice import list_notices
 from paos_presence import report
@@ -54,25 +55,43 @@ class SleepMailTests(unittest.TestCase):
         for sender, recipient, mid in [(self.a,self.b,'deferred'), (self.b,self.a,'reverse')]:
             self.assertEqual(self.register(sender,recipient,mid)['state'],'waiting')
             self.assertFalse(self.step())
+            self.assertEqual(children(self.homes[recipient]/'mailbox', '*.md'), [])
             self.assertEqual(list_notices(self.homes[recipient])['count'],0)
             self.report(recipient,'sleeping',1)
             self.assertEqual(self.step()[0]['status'],'sleep_mail_delivered')
             self.assertEqual(self.register(sender,recipient,mid)['state'],'delivered')
             self.assertFalse(self.step())
+            self.assertEqual(len(children(self.homes[recipient]/'mailbox', '*.md')), 1)
             notice, = list_notices(self.homes[recipient])['items']
             self.assertEqual(notice['source_ref'],mid)
             self.assertFalse(notice['activation_requests'])
 
     def test_cancel_conflict_and_immediate_collision(self):
         self.register()
-        self.register(text='改变',ok=False)
-        self.f.call('agent','send','3002','--sender-kind','agent','--sender-id',self.a,
+        self.assertFalse(self.register(text='改变',ok=False)['ok'])
+        code, _ = self.f.call('agent','send','3002','--sender-kind','agent','--sender-id',self.a,
                     '--to',self.b,'--message-id','deferred','--subject','主题','--body','正文',ok=False)
+        self.assertNotEqual(code, 0)
+        self.assertNotEqual(self.f.call('mint','sleep-mail-cancel','3002',self.b,'deferred',ok=False)[0], 0)
         self.report(self.b,'sleeping',1)
         self.assertEqual(self.status('cancel')['state'],'cancelled')
         self.assertFalse(self.step())
         self.assertEqual(self.register()['state'],'cancelled')
         self.assertEqual(list_notices(self.f.rooter)['count'],0)
+
+    def test_same_sleep_can_resume_work_and_receive_without_extra_wake(self):
+        todo = self.homes[self.a] / 'TODO.md'
+        todo.write_text(todo.read_text('utf8').rstrip() + '\n\n- [/] **T1** · 继续原任务\n', 'utf8')
+        self.register(self.b, self.a)
+        self.report(self.a, 'sleeping', 1)
+        self.wake.return_value = {'accepted': True, 'completed': False}
+        rows = MintRunner(self.f.install, wake=self.wake).step()
+        self.assertCountEqual([r['status'] for r in rows], ['sleep_mail_delivered', 'submitted'])
+        self.assertEqual(MintRunner(self.f.install, wake=self.wake).step(), [])
+        self.wake.assert_called_once()
+        notice, = list_notices(self.homes[self.a])['items']
+        self.assertEqual(notice['source_ref'], 'deferred')
+        self.assertFalse(notice['activation_requests'])
 
     def test_late_report_and_reactivation(self):
         self.register()
@@ -104,7 +123,7 @@ class SleepMailTests(unittest.TestCase):
             raise OSError('after commit')
         with patch.object(sleep,'send_mail_source',side_effect=interrupt):
             self.assertEqual(self.step()[0]['status'],'sleep_mail_error')
-        self.status('cancel',ok=False)
+        self.assertFalse(self.status('cancel',ok=False)['ok'])
         self.report(self.b,'active')
         with patch.object(sleep,'send_mail_source',side_effect=AssertionError):
             self.assertEqual(self.step()[0]['state'],'delivered')
