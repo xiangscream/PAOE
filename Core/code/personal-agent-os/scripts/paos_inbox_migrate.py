@@ -1,4 +1,6 @@
-"""Offline, per-Home inbox switch. Run with writers paused and a backup.
+"""Prepare new inboxes and switch existing Homes offline.
+
+Existing recipients need paused writers and a backup for migration.
 
 check only inspects. apply commits the full snapshot before publishing the
 selector. A retry removes matching old inputs only. rollback exports current
@@ -10,6 +12,7 @@ import argparse
 import json
 import os
 import sqlite3
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -71,17 +74,51 @@ def stored(home, db):
 def stage(home, db, rows):
     db.parent.mkdir(parents=True, exist_ok=True)
     if not db.exists():
-        temporary = db.with_suffix(".staging")
-        if temporary.exists():
-            temporary.unlink()
-        with closing(sqlite3.connect(temporary)) as conn, conn:
-            conn.executescript(inbox.TABLES)
-            conn.execute("INSERT INTO owner VALUES(?,?)", (str(home), inbox.SCHEMA))
-            conn.executemany("INSERT INTO facts VALUES(?,?,?)",
-                             ((k, *v) for k, v in rows.items()))
-        temporary.rename(db)
+        # Concurrent initializations must not remove another staging file
+        # or replace a database published by the other writer.
+        with tempfile.TemporaryDirectory(dir=db.parent) as tmp:
+            temporary = Path(tmp) / db.name
+            with closing(sqlite3.connect(temporary)) as conn, conn:
+                conn.executescript(inbox.TABLES)
+                conn.execute("INSERT INTO owner VALUES(?,?)", (str(home), inbox.SCHEMA))
+                conn.executemany("INSERT INTO facts VALUES(?,?,?)",
+                                 ((k, *v) for k, v in rows.items()))
+            try:
+                if os.name == "nt":
+                    temporary.rename(db)
+                else:
+                    os.link(temporary, db)
+            except FileExistsError:
+                # Verify the winning writer's owner and bytes below.
+                pass
     if stored(home, db) != rows:
         raise ValueError("Staged inbox differs from source. Keep both and check the backup.")
+
+
+def publish_selector(directory, home, db):
+    """Store the final address even when the Home itself is still staged."""
+    location = os.path.relpath(db, home) if db.drive == home.drive else str(db)
+    if not _atomic_create(directory / inbox.MARKER,
+                          json.dumps({"schema": inbox.SCHEMA, "database": location})):
+        raise ValueError("Home selector changed during setup")
+
+
+def prepare_new(directory, home, project, installation):
+    """Prepare empty storage before a newly registered recipient becomes visible.
+
+    An interrupted publication may leave an empty database. Reuse it only
+    after checking its final owner and contents. Never import old mail here.
+    """
+    home = home.resolve()
+    vault = Path(project["root_path"]).resolve()
+    if home != vault / "Workstations" / home.name:
+        raise ValueError("Recipient must be in the registered project")
+    db = (data_root(installation) / "mail" / project_scope(project["id"])
+          / "inbox" / (home.name + ".sqlite3")).resolve()
+    if db.is_relative_to(vault):
+        raise ValueError("Inbox Data must be outside the project vault")
+    stage(home, db, {})
+    publish_selector(directory, home, db)
 
 
 def migrate(home: Path, db: Path, action="check"):
@@ -103,9 +140,7 @@ def migrate(home: Path, db: Path, action="check"):
             stage(home, db, rows)
             if snapshot(home) != rows:
                 raise ValueError("Input changed while staging. Pause writers and recheck.")
-            location = os.path.relpath(db, home) if db.drive == home.drive else str(db)
-            if not _atomic_create(marker, json.dumps({"schema": inbox.SCHEMA, "database": location})):
-                raise ValueError("Home selector changed during migration")
+            publish_selector(home, home, db)
         pending = list(inputs(home))
         for key, path in pending:
             if key not in rows or path.read_bytes() != rows[key][0]:

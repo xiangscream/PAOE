@@ -721,6 +721,61 @@ class HeadlessTests(unittest.TestCase):
             self.call('cat','list')
             http.assert_called_once_with('GET','/api/rooms')
 
+    def test_registered_staff_first_mail_and_retry(self):
+        (self.root / 'numbers.json').write_text('{}', encoding='utf8')
+        import paos_inbox as inbox
+        self.call('project', 'home-add', '3002', 'S841', '--expected-fingerprint',
+                  hashlib.sha256(self.record.read_bytes()).hexdigest())
+        home = self.vault / 'Workstations/S841'
+        db = self.data / 'mail/project-3002/inbox/S841.sqlite3'
+        args = ('workstation', 'init', '3002', 'S841')
+        # The first attempt leaves a complete empty store but no published Home.
+        with patch('paos_inbox_migrate._atomic_create', side_effect=PermissionError('busy')):
+            rc, error = self.call(*args, ok=False)
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(home.exists())
+        self.assertTrue(db.is_file())
+        self.call(*args)
+        self.assertEqual(inbox.database(home), db)
+        self.call('agent', 'send', '3002', '--to', 'S841', '--subject', 'first',
+                  '--message-id', 'first-contact', '--body', 'original')
+        self.assertFalse(list((home / 'mailbox').glob('*.md')))
+        self.assertFalse(list((home / 'notices').glob('*.md')))
+        self.assertIn('original', self.call('mail', 'read', '3002', 'S841', 'first-contact')[1]['markdown'])
+        notice = self.call('attention', 'source-status', '3002', 'S841',
+                           '--source-kind', 'mail', '--source-ref', 'first-contact')[1]['notice']
+        self.assertEqual(notice['source_ref'], 'first-contact')
+        (home / 'ENTRY.md').write_text('handwritten', encoding='utf8')
+        originals = [home / name for name in ('ENTRY.md', 'TODO.md', inbox.MARKER)] + [db]
+        before = [p.read_bytes() for p in originals]
+        self.call(*args)
+        self.assertEqual(before, [p.read_bytes() for p in originals])
+
+    def test_first_station_in_registered_project_with_reserved_folder(self):
+        import paos_inbox as inbox
+        (self.root / 'numbers.json').write_text('{}', encoding='utf8')
+        vault = self.root / 'second'
+        home = vault / 'Workstations/S842'
+        home.mkdir(parents=True)
+        self.call('project', 'register', '3003', '--root', str(vault), '--coordinator', 'S842')
+        self.call('workstation', 'init', '3003', 'S842')
+        self.assertEqual(inbox.database(home), self.data / 'mail/project-3003/inbox/S842.sqlite3')
+        self.call('agent', 'send', '3003', '--to', 'S842', '--message-id', 'first-in-project',
+                  '--subject', 'subject', '--body', 'first')
+        self.assertFalse(list((home / 'mailbox').glob('*.md')))
+        self.assertFalse(list((home / 'notices').glob('*.md')))
+        self.assertIn('first', self.call('mail', 'read', '3003', 'S842', 'first-in-project')[1]['markdown'])
+
+    def test_init_does_not_switch_legacy_mail(self):
+        (self.root / 'numbers.json').write_text('{}', encoding='utf8')
+        import paos_inbox as inbox
+        home = self.vault / 'Workstations/3002-s001'
+        original = home / 'mailbox/existing.md'
+        original.write_bytes(b'old mail')
+        self.call('workstation', 'init', '3002', '3002-s001')
+        self.assertIsNone(inbox.database(home))
+        self.assertEqual(original.read_bytes(), b'old mail')
+
     def test_minimal_registered_home_can_be_initialized(self):
         self.project['homes'].append('3002-s003');self.save_project()
         config=json.loads(self.install.read_text(encoding='utf-8'));config['agent_numbers_config']=''
@@ -777,8 +832,10 @@ class HeadlessTests(unittest.TestCase):
         self.assertEqual(parse_todo((home/'TODO.md').read_text(encoding='utf-8'))['home_id'],'3002-s003')
         self.call('agent','send','3002','--to','3002-s003','--subject','新成员接续',
                   '--body','实读本人Home','--message-id','new-home-intake')
-        self.assertTrue((home/'mailbox/new-home-intake.md').is_file())
-        self.assertEqual(len(list((home/'notices').glob('notice-*.md'))),1)
+        self.assertFalse((home/'mailbox/new-home-intake.md').exists())
+        self.assertFalse(list((home/'notices').glob('notice-*.md')))
+        report = self.call('mail', 'read', '3002', '3002-s003', 'new-home-intake')[1]
+        self.assertIn('实读本人Home', report['markdown'])
         current=self.record.read_bytes()
         result=self.call('project','home-add','3002','3002-s003',
                          '--expected-fingerprint',hashlib.sha256(current).hexdigest())[1]

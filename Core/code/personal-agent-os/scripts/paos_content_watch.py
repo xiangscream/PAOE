@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+import errno
 import os
 import time
 
@@ -77,17 +78,28 @@ class ContentScope:
                 return True
         return False
 
-    def originals(self, selected):
+    def originals(self, selected, *, defer=None):
         selected = Path(selected)
-        if selected.is_file():
-            if self.allows(selected):
-                yield selected.resolve()
-            return
+        if selected not in self.watch_roots:
+            try:
+                if selected.is_file():
+                    if self.allows(selected):
+                        yield selected.resolve()
+                    return
+            except OSError as exc:
+                if defer and defer(selected, exc):
+                    return
+                raise
         # A file-only tool catalog subscription must not walk its containing Home.
         if selected not in self.roots and not self.allows(selected):
             for file in self.files:
-                if file.is_relative_to(selected) and file.is_file():
-                    yield file
+                if file.is_relative_to(selected):
+                    try:
+                        if file.is_file():
+                            yield file
+                    except OSError as exc:
+                        if not defer or not defer(file, exc):
+                            raise
             return
         def fail(error):
             raise error
@@ -96,8 +108,12 @@ class ContentScope:
             dirs[:] = [d for d in dirs if self.allows(base / d)]
             for name in files:
                 file = base / name
-                if self.allows(file):
-                    yield file.resolve()
+                try:
+                    if self.allows(file):
+                        yield file.resolve()
+                except OSError as exc:
+                    if not defer or not defer(file, exc):
+                        raise
 
 
 class WatcherAlreadyRunning(RuntimeError):
@@ -131,6 +147,7 @@ class ContentWatcher:
         self.scope, self.subscription, self.emit = scope, subscription, emit
         self.settle_seconds = settle_seconds
         self.streams, self.pending, self.retry_at = {}, {}, {}
+        self.read_delays = {}
         self.identities = {}
         self.next_health = 0.0
         self.rules = rules
@@ -140,14 +157,31 @@ class ContentWatcher:
         self.rules_ok = True
         self.content_roots = set(scope.watch_roots)
 
+    def defer_read(self, file, exc):
+        winerror = getattr(exc, "winerror", None)
+        if winerror not in (32, 33) and exc.errno != errno.EACCES:
+            return False
+        now = time.monotonic()
+        if file in self.read_delays and self.pending.get(file, 0) > now:
+            return True
+        delay = min(60, self.read_delays.get(file, 0) * 2 or 1)
+        self.read_delays[file] = delay
+        self.pending[file] = now + delay
+        self.emit({"event": "read_deferred", "path": str(file), "errno": exc.errno,
+                   "winerror": winerror, "retry_seconds": delay})
+        return True
+
     def reconcile(self, paths):
         seen = set()
         for selected in paths:
             try:
-                for file in self.scope.originals(selected):
+                for file in self.scope.originals(selected, defer=self.defer_read):
                     if file in seen:
                         continue
                     seen.add(file)
+                    # A directory rescan must also respect a file's retry deadline.
+                    if file in self.read_delays and self.pending.get(file, 0) > time.monotonic():
+                        continue
                     try:
                         before = file.stat()
                         version, body = snapshot_original(file)
@@ -155,18 +189,19 @@ class ContentWatcher:
                     except FileNotFoundError:
                         continue  # Atomic replacement/removal; final path event follows.
                     except OSError as exc:
-                        if getattr(exc, "winerror", None) not in (32, 33):
-                            if self.rules is not None and self.rules.accepts(file):
-                                self.rules_due = time.monotonic()
-                                continue  # The per-target rules pass reports the read failure.
-                            raise
-                        self.pending[file] = time.monotonic() + self.settle_seconds
-                        continue  # Editor holds a sharing lock; keep the original pending.
+                        if self.defer_read(file, exc):
+                            continue
+                        if self.rules is not None and self.rules.accepts(file):
+                            self.rules_due = time.monotonic()
+                            continue
+                        raise
                     if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
                         self.pending[file] = time.monotonic() + self.settle_seconds
                         continue
                     with changes_db(self.scope.data) as db:
                         record_version(db, str(file), version, "original", "watcher", body=body)
+                    if self.read_delays.pop(file, None):
+                        self.emit({"event": "read_recovered", "path": str(file)})
             except FileNotFoundError:
                 continue  # Removed directory; any replacement is subscribed already.
 
@@ -272,8 +307,13 @@ class ContentWatcher:
                         self.mint.changed(path)
                     if self.rules is not None and self.rules.accepts(path):
                         self.rules_due = now + self.settle_seconds
-                    if root in self.content_roots and self.scope.allows(path):
-                        self.pending[path] = now + self.settle_seconds
+                    if root in self.content_roots and path not in self.read_delays:
+                        try:
+                            if self.scope.allows(path):
+                                self.pending[path] = now + self.settle_seconds
+                        except OSError as exc:
+                            if path == root or not self.defer_read(path, exc):
+                                raise
                 if now >= self.next_health and root.stat().st_ino != self.identities[root]:
                     raise OSError("Registered directory was replaced")
             except Overflow:
@@ -302,6 +342,9 @@ class ContentWatcher:
         for path in due:
             del self.pending[path]
         self.reconcile(due)
+        for path in due:
+            if path not in self.pending:
+                self.read_delays.pop(path, None)
         if self.mint is not None:
             if self.mint.dirty:
                 self.refresh_rules(now)
