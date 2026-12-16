@@ -1,0 +1,70 @@
+"""Exercise the exact System ZIP in a disposable directory, without live Homes."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+import release
+
+
+# Pin required behaviours by name. Discovery alone can silently lose a test
+# when a file disappears. A skip cannot satisfy a release promise.
+REQUIRED = (
+    "test_watch_file_busy.BusyOriginalTests.test_start",
+    "test_watch_file_busy.BusyOriginalTests.test_increment",
+    "test_watch_file_busy.BusyOriginalTests.test_metadata_failure_is_per_file_on_scan_and_event",
+    "test_phase_context.ContextReadTests.test_terminal_current_anchor_does_not_load_history_automatically",
+    "test_phase_context.ContextReadTests.test_terminal_anchor_does_not_obscure_one_waiting_task",
+    "test_headless.HeadlessTests.test_registered_staff_first_mail_and_retry",
+    "test_headless.HeadlessTests.test_first_station_in_registered_project_with_reserved_folder",
+    "test_headless.HeadlessTests.test_init_does_not_switch_legacy_mail",
+    "test_system_release.SystemReleaseTests.test_fresh_install_has_no_fake_home_and_reinit_preserves_bytes",
+    "test_system_release.SystemReleaseTests.test_existing_registry_homes_libraries_and_stop_survive_repointing",
+)
+
+
+def required_checks(root):
+    """Import tests from the unpacked distribution only, never the checkout."""
+    os.chdir(root)
+    sys.path[:] = [str(root / "tests"), str(root / "Core/tests"), *sys.path[1:]]
+    suite = unittest.defaultTestLoader.loadTestsFromNames(REQUIRED)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if (not result.wasSuccessful() or result.skipped or result.expectedFailures
+            or result.testsRun != len(REQUIRED)):
+        raise SystemExit("Required distribution checks missing, skipped or failed")
+
+
+def check(path, commit):
+    info = release.verify(path)
+    if info["system_commit"] != commit or path.stem != "PAOE-System-" + info["version"]:
+        raise ValueError("Wrong commit or filename")
+    expected = info["sha256"] + "  " + path.name
+    if path.with_suffix(".zip.sha256").read_text("ascii").strip() != expected:
+        raise ValueError("Checksum file mismatch")
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch) / path.stem
+        with zipfile.ZipFile(path) as archive:
+            if archive.read(path.stem + "/FILES.json") != path.with_name("FILES.json").read_bytes():
+                raise ValueError("Sidecar manifest mismatch")
+            archive.extractall(scratch)
+        python = [sys.executable, "-B", "-X", "utf8"]
+        subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
+                       cwd=root, check=True)
+        subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],
+                       cwd=root, check=True)
+    print("Verified distribution", info, flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--required"]:
+        required_checks(Path(__file__).resolve().parent)
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("archive", type=Path)
+        parser.add_argument("--commit", required=True)
+        args = parser.parse_args()
+        check(args.archive.resolve(), args.commit)

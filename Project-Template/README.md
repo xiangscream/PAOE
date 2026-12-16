@@ -63,6 +63,7 @@
    ```powershell
    paos workstation init '<project-id>' '<本人Sxxx>' --root '<项目根绝对路径>' --objective '<本人目标>'
    ```
+   从 0.3.40 起，初始化新工位时先在安装 Data 建好收件库，再开放收件。初始化失败时先排除原因并重试。已有工位重入不切换收件方式，旧工位按[升级说明](../UPGRADE.md#0337-收件记录迁移)检查和迁移。
 4. **补齐入职套件**：
    将 `notices/` 目录（`README.md`、`codex.py`、`opencode.py`、`dsh.py`、`wake_entry.py`）复制进新工位，并在本人 TODO 合并 `ONBOARD` 任务。
 5. **入职验证**：
