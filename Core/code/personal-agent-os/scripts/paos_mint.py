@@ -363,6 +363,10 @@ class MintRunner:
         if self.dirty:
             self.refresh()
         groups, rows, targets = {}, [], {}
+        from paos_sleep_mail import run_pending
+        for item in run_pending(self.installation, self.data, self.paused, only_home):
+            self.emit(item)
+            rows.append(item)
         for target, key, source, task_id, cancelled, request_source in self.candidates(now):
             if only_home is not None and target != only_home:
                 continue
@@ -578,6 +582,15 @@ class MintRunner:
 def add_parser(sub):
     parser = sub.add_parser('mint', help='Explicit TODO/CAT checkpoints through the existing wake channel')
     commands = parser.add_subparsers(dest='mint_command', required=True)
+    for name in ('sleep-mail', 'sleep-mail-status', 'sleep-mail-cancel'):
+        cmd = commands.add_parser(name, help='One silent Mail on the current bound turn, keyed by project and MID')
+        cmd.add_argument('project')
+        cmd.add_argument('sender', help='Registered sender Home, including rooter-001')
+        cmd.add_argument('mid', help='Stable Mail message ID')
+        if name == 'sleep-mail':
+            cmd.add_argument('--to', required=True, help='One bound Home with a reported turn')
+            cmd.add_argument('--subject', required=True)
+            cmd.add_argument('--body', required=True, help='Text, @UTF-8-file or - for stdin')
     for name in ('arm', 'plan', 'cancel'):
         cmd = commands.add_parser(name)
         cmd.add_argument('home')
@@ -633,6 +646,9 @@ def add_parser(sub):
 
 
 def execute(args, installation):
+    if args.mint_command.startswith('sleep-mail'):
+        from paos_sleep_mail import command
+        return command(args, installation)
     if args.mint_command == 'closeout-status':
         from paos_mint_closeout import read_events
         home = resolve_home_by_registry(args.home, installation_file=str(installation))

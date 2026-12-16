@@ -2340,6 +2340,7 @@ def send_mail_source(
     message_id: str = "",
     request_activation: bool,
     installation_path: str | Path | None = None,
+    sleep_turn: str = "",
 ) -> dict[str, Any]:
     """Persist Mail, then Notice; optionally persist one activation intent.
 
@@ -2363,6 +2364,7 @@ def send_mail_source(
             message_id=message_id,
             registry_lookup=lookup,
             installation_path=installation_path,
+            sleep_turn=sleep_turn,
         )
         request_id = ""
         if request_activation:

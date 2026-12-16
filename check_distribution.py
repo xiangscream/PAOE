@@ -14,6 +14,11 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_sleep_mail.SleepMailTests.test_both_directions_without_todo_or_wake",
+    "test_sleep_mail.SleepMailTests.test_same_sleep_can_resume_work_and_receive_without_extra_wake",
+    "test_sleep_mail.SleepMailTests.test_cancellation_races_reservation",
+    "test_sleep_mail.SleepMailTests.test_interrupted_after_write_reconciles_after_reactivation",
+    "test_sleep_mail.SleepMailTests.test_reactivation_between_reservation_and_submission",
     "test_watch_file_busy.BusyOriginalTests.test_start",
     "test_watch_file_busy.BusyOriginalTests.test_increment",
     "test_watch_file_busy.BusyOriginalTests.test_metadata_failure_is_per_file_on_scan_and_event",

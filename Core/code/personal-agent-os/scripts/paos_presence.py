@@ -120,10 +120,15 @@ def register_node(data, home, task, ident, artifact, source=''):
                    (home, task['id'], ident, str(artifact), stage, source))
 
 
+def sleeping_generation(presence):
+    """The reported event has no inherent action or TODO eligibility."""
+    return presence['generation'] if presence and presence['state'] == 'sleeping' else None
+
+
 def runnable_nodes(data, home, session, todo, now):
     """Yield the runnable responsibilities in the current reported sleep turn."""
     presence = read(data, home, session)
-    if not presence or presence['state'] != 'sleeping':
+    if sleeping_generation(presence) is None:
         return
     with changes_db(data) as db:
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_business_nodes'").fetchone()
