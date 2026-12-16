@@ -2,6 +2,12 @@
 
 铸币程序读取原TODO中的安排，由现有 `content watch` 托管，经已有Contact向原会话提醒一次。Task与成果仍由本人维护；程序不替人判业务完成、不拉起离线App，也不依赖各Harness的Stop续工Hook。
 
+## 本轮休眠后静默收信
+
+发件人用 `paos mint sleep-mail 3002 rooter-001 note-001 --to S052 --subject "供下次阅读" --body "请查看已确认的修改。"` 登记一次。反向联系时交换两个工位。消息号由发件人指定，不复用旧信号。
+
+用 `paos mint sleep-mail-status 3002 rooter-001 note-001` 回查。等待期间可用 `sleep-mail-cancel` 替换子命令取消。已提交时先查原号。收件人须已登记本轮状态。已休眠则下次检查即可投递。活跃时等待同一回合休眠。错过回合或换绑后失效。暂停时不入箱。投递不唤醒，不依赖可执行任务。已投只表示入箱。
+
 ## 会话状态与休眠接续
 
 本人开工时登记原Contact绑定的会话，保留回执的generation；正常结束前先保存成果和TODO，再用同一generation登记休眠：
