@@ -14,7 +14,9 @@ one SQLite store under installation Data replaces vault input files.
 `paos_notice.py` projects independent receipt facts. The original dispatch,
 native reminder ledger and each owner's TODO keep their existing writers.
 
-`paos_inbox_migrate.py` stages and verifies a registered Home offline.
+`paos_workstation.py` uses `paos_inbox_migrate.prepare_new` before publishing
+a new recipient. The selector resolves against the final Home, not its staging path.
+Existing Homes keep their storage until an explicit offline migration.
 Use check, apply and rollback with the same installation file and Home.
 The rollback includes new arrivals and subsequent receipt changes.
 

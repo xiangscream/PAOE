@@ -1209,6 +1209,7 @@ def ensure_fixed_workstation(
         skill_root=skill_library,
         tool_catalog=tool_index_ref,
     )
+    from paos_inbox_migrate import prepare_new
     created: list[str] = []
     if not workstation.exists():
         stage = workstation.parent / f".{agent_id}.staging-{uuid.uuid4().hex}"
@@ -1218,6 +1219,9 @@ def ensure_fixed_workstation(
             (stage / "TODO.md").write_text(todo_text, encoding="utf-8")
             (stage / "mailbox").mkdir()
             (stage / "notices").mkdir()
+            # Publish mailbox and selector in one directory rename. An earlier
+            # send can only observe a missing workstation, never a file inbox.
+            prepare_new(stage, workstation, project, installation_file)
             try:
                 os.rename(stage, workstation)
                 created.extend(
@@ -1227,6 +1231,7 @@ def ensure_fixed_workstation(
                         str(workstation / "TODO.md"),
                         str(workstation / "mailbox"),
                         str(workstation / "notices"),
+                        str(workstation / inbox.MARKER),
                     ]
                 )
             except FileExistsError:
@@ -1249,6 +1254,13 @@ def ensure_fixed_workstation(
         )
 
     _validate_existing_workstation_home(workstation)
+    # A pre-created directory can also receive its first TODO through init.
+    # Existing Homes and their chosen storage remain on the migration path.
+    if not (workstation / "TODO.md").exists() and not (workstation / inbox.MARKER).exists():
+        from paos_inbox_migrate import inputs
+        if next(inputs(workstation), None) is None:
+            prepare_new(workstation, workstation, project, installation_file)
+            created.append(str(workstation / inbox.MARKER))
     if _publish_text_if_absent(workstation / "ENTRY.md", entry_text):
         created.append(str(workstation / "ENTRY.md"))
     if _publish_text_if_absent(workstation / "TODO.md", todo_text):
