@@ -60,6 +60,223 @@ class LinkTests(unittest.TestCase):
     def finish(self, home, index=0):
         self.write(home, lambda rows: rows[index].update(state='done', result='Finished', artifact_ref='proof.md'))
 
+    def lines(self, body):
+        index = self.f.vault / "INDEX.md"
+        index.write_text(body, encoding="utf8")
+        with patch("paos_task_links.mail_record", side_effect=AssertionError("must not read mail")), \
+             patch("paos_task_links.registered_docs", side_effect=AssertionError("must not scan other projects")):
+            return self.call("task", "lines", "3002")
+
+    def test_lines_multiple_focus_waits_and_no_mail(self):
+        self.f.send("unclaimed", "--task", "X")
+        self.change("--assign", B+"/Y")
+        self.change("--wait-for", B+"/Y", condition="Return proof")
+        self.change("--wait-for", B+"/X", condition="Next stage")
+        docs = {who: p.read_bytes() for who,p in self.paths.items()}
+        body = f"## 当前主线\n- **{A}/X** · First\n- **{B}/X** · Second\n- **{A}/X** · Again"
+        first, second = self.lines(body)["lines"]
+        self.assertEqual(first["owner"], A)
+        self.assertEqual(second["owner"], B)
+        self.assertEqual(first["task"]["plan"], "")
+        linked, waiting = first["links"]
+        self.assertEqual(linked["kinds"],["assign","wait"])
+        self.assertEqual(linked["member"]["plan"],"Other plan")
+        self.assertEqual(linked["conditions"], ["Return proof"])
+        self.assertEqual(waiting["kinds"],["wait"])
+        self.assertEqual(waiting["member"]["doing"],"")
+        self.assertNotIn("unclaimed",str(first))
+        self.assertEqual(docs,{who:p.read_bytes() for who,p in self.paths.items()})
+
+    def test_lines_index_scoped_rooter_and_removed_pointer(self):
+        import json
+        (self.f.root/'numbers.json').write_text(json.dumps({ROOT:'S035'}),encoding='utf8')
+        outside = self.register_other_project()
+        index = f"## 当前主线\n- **S035/X** · Pilot\n- **{outside}/W** · Wrong"
+        self.change("--assign",outside+"/W",home=ROOT)
+        self.assertEqual(self.lines(index)["lines"],[])
+        self.change("--assign",A+"/Y",home=ROOT)
+        line, = self.lines(index)["lines"]
+        self.assertEqual(line["locator"],"S035/X")
+        self.assertEqual(line["owner"],ROOT)
+        self.assertNotIn(outside,str(line))
+        self.assertEqual(len(line["links"]),1)
+        self.finish(ROOT)
+        self.assertEqual(self.lines(index)["lines"],[])
+        self.assertEqual(self.lines(f"## 当前主线\n## 历史\n- **{A}/X** · Past")["lines"],[])
+
+    def test_lines_bad_one_does_not_hide_another(self):
+        self.change("--assign", B+"/X")
+        self.paths[B].write_text("not a TODO",encoding="utf8")
+        body = f"## 当前主线\n- **bad**\n- **{A}/X** · Good\n~~~\n- **{B}/X** · Example\n~~~"
+        result = self.lines(body)
+        self.assertEqual(len(result["issues"]),1)
+        line, = result["lines"]
+        self.assertEqual(line["links"][0]["state"],"unverified")
+        self.assertNotIn("member",line["links"][0])
+
+    def transfer(self, who, mid, key="Y", text="核对原件后给出逐页建议", *, ok=True):
+        return self.call("input-cleanup", who, "--message-id", mid, "--preserved-ref", "task:"+key,
+                         "--disposition", "transferred", "--takeaway", text, ok=ok)
+
+    def test_compact_scoped_to_one_mid(self):
+        from paos_task_links import mail_record
+        for mid in ("current", "separate"):
+            self.f.send(mid)
+            self.call("mail","track","3002",A,mid,"--task","X")
+        notice = self.call("mail","read","3002",B,"current")["notice"]
+        self.call("attention","read","3002",B,notice["notice_id"])
+        self.call("input-cleanup",B,"--message-id","current","--disposition","read_only")
+        with patch("paos_task_links.mail_record", wraps=mail_record) as track:
+            r = self.call("task","compact",A,"X","--mail","3002:current","--apply")
+        self.assertEqual(track.call_count,1)
+        self.assertEqual(r["remove"],["sent-mail:3002:current"])
+        self.assertIn("sent-mail:3002:separate",self.paths[A].read_text("utf8"))
+
+    def test_transfer_one_job_and_read_only_fyi(self):
+        from paos_inbox_migrate import migrate
+        from paos_inbox import connect
+        db = self.f.root/'inbox.sqlite3'
+        migrate(self.paths[B].parent, db, "apply")
+        self.f.send("brief-job")
+        self.call("mail","track","3002",A,"brief-job","--task","X")
+        self.transfer(B,"brief-job",ok=False)
+        self.call("mail","claim","3002",B,"brief-job","--task","Y")
+        self.transfer(B,"brief-job","X",ok=False)
+        self.transfer(B,"brief-job",text=" ",ok=False)
+        self.assertEqual(self.transfer(B,"brief-job")["state"],"deleted")
+        self.assertTrue(self.transfer(B,"brief-job")["replayed"])
+        self.assertEqual(self.compact()["remove"],["sent-mail:3002:brief-job"])
+        self.assertEqual(self.call("mail","status","3002","brief-job")["deliveries"][0]["handoff"]["state"],"transferred")
+        doc = read_todo(self.paths[B])
+        self.assertEqual(doc["tasks"][1]["state"],"doing")
+        self.assertEqual(doc["tasks"][1]["source_refs"],["交接要点 · 核对原件后给出逐页建议"])
+        with connect(self.paths[B].parent, db) as conn:
+            raw, = [r[0] for r in conn.execute("SELECT content FROM facts")]
+        self.assertNotIn("原件已保存".encode(), raw)
+        self.assertNotIn("逐页建议".encode(), raw)
+        self.assertEqual(self.view(B,"Y")["task"]["plan"],"Other plan")
+        self.f.send("read-note")
+        fyi=("input-cleanup",B,"--message-id","read-note","--preserved-ref","仅供知悉","--disposition","read_only")
+        self.call(*fyi,ok=False)
+        self.call("attention","read","3002",B,self.call("mail","read","3002",B,"read-note")["notice"]["notice_id"])
+        self.call(*fyi)
+        receipt=self.call("mail","status","3002","read-note")["deliveries"][0]["handoff"]
+        self.assertEqual(receipt["state"],"read_only")
+        self.assertFalse(receipt["task_id"])
+
+    def test_transfer_keeps_sole_source_on_failed_todo_write_or_other_dependency(self):
+        self.f.send("protected")
+        self.call("mail","claim","3002",B,"protected","--task","Y")
+        before = self.paths[B].read_bytes()
+        with patch("paos_todo.write_todo",side_effect=ValueError("write failed")):
+            self.transfer(B,"protected",ok=False)
+        self.assertEqual(self.paths[B].read_bytes(),before)
+        self.write(B,lambda rows: rows[0]["source_refs"].append("mail:protected"))
+        self.transfer(B,"protected",ok=False)
+        self.assertEqual(self.call("mail","status","3002","protected")["deliveries"][0]["state"],"delivered")
+
+    def test_transfer_unfinished_team_keeps_proof_until_all_direct(self):
+        self.call("agent","send","3002","--to",A,"--to",B,"--sender-kind","agent",
+                  "--sender-id",ROOT,"--message-id","group-job","--subject","Group","--body","Two","--task","X")
+        self.call("mail","claim","3002",B,"group-job","--task","Y")
+        self.transfer(B,"group-job",ok=False)
+        self.change("--assign", B+"/Y", home=ROOT)
+        self.transfer(B,"group-job")
+        self.assertFalse(self.compact(owner=ROOT)["applied"])
+        first = self.call("mail","status","3002","group-job")["deliveries"]
+        self.assertEqual({r["recipient_agent_id"]:r["state"] for r in first},{A:"delivered", B:"deleted"})
+        self.call("attention","read","3002",A,self.call("mail","read","3002",A,"group-job")["notice"]["notice_id"])
+        self.call("input-cleanup",A,"--message-id","group-job","--disposition","read_only",ok=False)
+        self.call("mail","claim","3002",A,"group-job","--task","Y")
+        self.assertFalse(self.compact(owner=ROOT)["applied"])
+        self.transfer(A,"group-job",ok=False)
+        self.call("agent","send","3002","--to",A,"--to",B,"--sender-kind","agent",
+                  "--sender-id",ROOT,"--message-id","group-job","--subject","Group","--body","Two","--task","X")
+        self.assertFalse(self.compact(owner=ROOT)["applied"])
+        self.change("--assign", A+"/Y", home=ROOT)
+        self.transfer(A,"group-job")
+        self.assertEqual(self.compact(owner=ROOT)["remove"],
+                         ["assign-mail:3002:group-job","sent-mail:3002:group-job"])
+        self.call("agent","send","3002","--to",A,"--to",B,"--sender-kind","agent",
+                  "--sender-id",ROOT,"--message-id","group-job","--subject","Group","--body","Two","--task","X")
+        self.assertFalse(any(s.startswith(("assign-mail:","sent-mail:")) for s in
+                             read_todo(self.paths[ROOT])["tasks"][0]["source_refs"]))
+        links = self.view(ROOT)["links"]
+        self.assertEqual({r["home"] for r in links},{A,B})
+        self.assertTrue(all(r["member"]["plan"]=="Other plan" for r in links))
+        self.assertEqual(self.view(ROOT)["task"]["state"],"doing")
+        self.call("task","accept",A,"--task","Y","--artifact","proof.md","--basis","proof.md","--remaining","None")
+        member=next(r["member"] for r in self.view(ROOT)["links"] if r["home"]==A)
+        self.assertEqual((member["artifact_ref"],member["delivery_state"]),("proof.md","accepted"))
+        self.assertEqual(self.view(ROOT)["task"]["state"],"doing")
+
+    def compact(self, apply=True, owner=A):
+        return self.call('task', 'compact', owner, 'X', *(['--apply'] if apply else []))
+
+    def test_compact_replaces_claim_without_changing_inbox_or_losing_task(self):
+        self.f.send('job', '--task', 'X')
+        self.assertFalse(self.compact()['applied'])
+        self.call('mail','claim','3002',B,'job','--task','Y')
+        before = {k: p.read_bytes() for k,p in self.paths.items()}
+        self.assertFalse(self.compact(False)['applied'])
+        self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})
+        self.assertFalse(self.compact()['applied'])  # no equivalent pointer yet
+        self.change('--assign', B+'/Y')
+        result = self.compact()
+        self.assertEqual(result['remove'], ['assign-mail:3002:job'])
+        self.assertEqual(self.paths[B].read_bytes(),before[B])
+        self.assertIn('sent-mail:3002:job', self.paths[A].read_text('utf8'))
+        self.assertFalse(self.compact()['applied'])
+        self.finish(B,1)
+        self.call('input-cleanup', B, '--task','Y','--preserved-ref','proof.md')
+        status = self.call('mail','status','3002','job')
+        self.assertEqual(status['deliveries'][0]['state'],'deleted')
+        self.assertEqual(self.compact()['remove'], ['sent-mail:3002:job'])
+        self.assertEqual(self.view()['links'][0]['task'], 'Y')
+        self.assertEqual(self.call('mail','status','3002','job'),status)
+        self.assertFalse(self.compact()['applied'])
+        self.write(B, lambda rows: rows.pop(1), ok=False)
+
+    def test_compact_multicast_waits_for_all_and_preserves_ordinary_tracking(self):
+        self.call('agent','send','3002','--to',A,'--to',B,'--sender-kind','agent',
+                  '--sender-id',ROOT,'--message-id','two','--subject','Task','--body','Two','--task','X')
+        self.call('mail','claim','3002',B,'two','--task','X')
+        self.change('--assign', B+'/X',home=ROOT)
+        self.assertFalse(self.compact(owner=ROOT)['applied'])
+        self.call('mail','claim','3002',A,'two','--task','Y')
+        self.assertFalse(self.compact(owner=ROOT)['applied'])
+        self.change('--assign', A+'/Y',home=ROOT)
+        self.assertEqual(self.compact(owner=ROOT)['remove'],['assign-mail:3002:two'])
+        self.assertEqual(len(self.view(ROOT)['links']),2)
+        self.assertFalse(self.compact(owner=ROOT)['applied'])
+
+    def test_compact_plain_mail_never_assigns_or_writes_a_receipt(self):
+        self.f.send('plain')
+        self.call('mail','track','3002',A,'plain','--task','X')
+        self.call('mail','claim','3002',B,'plain','--task','Y')
+        self.assertFalse(self.compact()['applied'])
+        self.call('attention','handle','3002',B,
+                  self.call('mail','read','3002',B,'plain')['notice']['notice_id'],
+                  '--resolution','Returned','--action-ref','Y')
+        with patch('paos_task_links.mail_record', side_effect=OSError('unavailable')):
+            self.assertFalse(self.compact()['applied'])
+        self.assertEqual(self.compact()['remove'], ['sent-mail:3002:plain'])
+        self.assertFalse(self.view()['links'])
+        self.assertEqual(self.call('mail','status','3002','plain')['deliveries'][0]['state'],'delivered')
+
+    def test_accept_compacts_only_resolved_outgoing_references(self):
+        for mid in ("done-job", "still-open"):
+            self.f.send(mid)
+            self.call("mail", "track", "3002", A, mid, "--task", "X")
+        notice = self.call("mail", "read", "3002", B, "done-job")["notice"]
+        self.call("attention", "handle", "3002", B, notice["notice_id"],
+                  "--resolution", "Returned", "--action-ref", "Y")
+        other = self.paths[B].read_bytes()
+        self.call("task", "accept", A, "--task", "X", "--artifact", "proof.md",
+                  "--basis", "proof.md", "--remaining", "Waiting separately on Y")
+        self.assertEqual(read_todo(self.paths[A])["tasks"][0]["source_refs"], ["sent-mail:3002:still-open"])
+        self.assertEqual(self.paths[B].read_bytes(), other)
+
     def test_assignment_claim_and_tracking_have_separate_meanings(self):
         self.f.send('tracked')
         self.call('mail', 'track', '3002', A, 'tracked', '--task','X')

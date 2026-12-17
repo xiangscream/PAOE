@@ -153,6 +153,17 @@ class TemplateSyncTests(unittest.TestCase):
         self.assertEqual(code,1,out);self.assertIn('stale',out);self.assertIn('聚合已过期',out)
         self.assertEqual(before,self.snapshot())
 
+    def test_history_heading_supports_obsidian_text_and_slug(self):
+        guide = self.system / 'Guide'
+        (guide / 'HISTORY.md').write_text('## 裁决 · 版本 2\n', encoding='utf-8')
+        page = guide / 'INDEX.md'
+        page.write_text('[原文](HISTORY.md#裁决%20·%20版本%202)\n'
+                        '[slug](HISTORY.md#裁决--版本-2)\n'
+                        '[失效](HISTORY.md#裁决%20·%20版本%201)\n', encoding='utf-8')
+        errors, _ = checks.inspect_markdown(page)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('裁决 · 版本 1', errors[0])
+
     def test_links_anchors_retired_locators_and_reverse_links(self):
         target=self.system/'Guide/目标.md';target.write_text('# 目标\n## 同名\n## 同名\n','utf-8')
         source=self.system/'Guide/ref.md';source.write_text('[ok](目标.md#同名-1)\n[bad](目标.md#不存在)\n[missing](gone.md)\nold/place\n```text\nold/place\n[x](fake.md)\n```\n','utf-8')

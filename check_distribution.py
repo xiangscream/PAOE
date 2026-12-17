@@ -14,6 +14,13 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_task_links.LinkTests.test_lines_multiple_focus_waits_and_no_mail",
+    "test_task_links.LinkTests.test_lines_index_scoped_rooter_and_removed_pointer",
+    "test_task_links.LinkTests.test_transfer_one_job_and_read_only_fyi",
+    "test_task_links.LinkTests.test_transfer_keeps_sole_source_on_failed_todo_write_or_other_dependency",
+    "test_task_links.LinkTests.test_transfer_unfinished_team_keeps_proof_until_all_direct",
+    "test_task_links.LinkTests.test_compact_scoped_to_one_mid",
+    "test_template_sync.TemplateSyncTests.test_history_heading_supports_obsidian_text_and_slug",
     "test_sleep_mail.SleepMailTests.test_both_directions_without_todo_or_wake",
     "test_sleep_mail.SleepMailTests.test_same_sleep_can_resume_work_and_receive_without_extra_wake",
     "test_sleep_mail.SleepMailTests.test_cancellation_races_reservation",
