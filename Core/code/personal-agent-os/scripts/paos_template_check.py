@@ -38,6 +38,8 @@ def anchors(text: str) -> set[str]:
     result, seen = set(), Counter()
     for heading in re.findall(r'^#{1,6}\s+(.+?)\s*#*$', prose(text), re.M):
         heading = re.sub(r'\[([^]]+)\]\([^)]+\)', r'\1', heading)
+        # Obsidian links use the decoded heading verbatim, including spaces and punctuation.
+        result.add(heading)
         slug = re.sub(r'[^\w\- ]', '', heading.lower()).replace(' ', '-')
         number = seen[slug]; seen[slug] += 1
         result.add(slug + (f'-{number}' if number else ''))
