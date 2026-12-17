@@ -85,6 +85,11 @@ def track_sent_mail(root, project_id, message_id, home, task_id, resolve_home,
     _confirm_sender(dispatch, home, resolve_home)
     path, raw, todo, task = _task_snapshot(home, task_id)
     ref = f"sent-mail:{project_id}:{message_id}"
+    # Same-ID replay after transfer cannot create a fresh invitation or pin a
+    # retired envelope again. Leave existing tracking intact for partial receipts.
+    if any(d["handoff"]["state"] in {"transferred", "read_only"} for d in dispatch["deliveries"]):
+        return {"task_id": task_id, "source_ref": ref, "linked": ref in task["source_refs"],
+                "changed": False, "dispatch": dispatch}
     links = [ref]
     if assign:
         assignment = f"assign-mail:{project_id}:{message_id}"
@@ -118,7 +123,7 @@ def sent_task_status(root, project_id, home, task_id, resolve_home, installation
         _confirm_sender(dispatch, home, resolve_home)
         dispatches.append(dispatch)
         for delivery in dispatch["deliveries"]:
-            if delivery["handoff"]["state"] not in {"resolved", "withdrawn", "superseded"}:
+            if delivery["handoff"]["state"] not in {"resolved", "withdrawn", "superseded", "transferred", "read_only"}:
                 waiting.append({
                     "message_id": dispatch["message_id"], "subject": dispatch["subject"],
                     "recipient": delivery["recipient_agent_id"], "state": delivery["handoff"]["state"],

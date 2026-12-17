@@ -129,7 +129,74 @@ def mail_record(installation, home, project, mid):
     return dispatch
 
 
+def compact_mail(installation, home, task_id, *, apply=False, finished=False):
+    """Drop finished tracking on this TODO only. Mail status remains available by MID.
+
+    An assignment by mail protects its source until every claim already has
+    an equivalent direct HOME/TASK link on this very task. Plain tracking never
+    assigns work. Unknown, partial and inconsistent receipts stay visible.
+    """
+    path, before, doc, task = task_snapshot(home, task_id)
+    if finished and task["state"] not in CLOSED:
+        raise ValueError("任务已重新打开，请核对本人 TODO")
+    refs = task["source_refs"]
+    remove, kept = [], []
+    for ref in refs:
+        if not ref.startswith("sent-mail:"):
+            continue
+        project, sep, mid = ref[10:].partition(":")
+        if not sep or not project or not mid:
+            kept.append({"ref": ref, "reason": "invalid_locator"})
+            continue
+        assignment = f"assign-mail:{project}:{mid}"
+        try:
+            dispatch = mail_record(installation, home, project, mid)
+            rows = dispatch["deliveries"]
+            if (not rows or dispatch["message_id"] != mid or dispatch["project_id"] != project
+                    or [row["recipient_agent_id"] for row in rows] != dispatch["recipients"]):
+                raise ValueError("原号或收件范围不一致")
+            for row in rows:
+                receipt = row["handoff"]
+                if row["state"] not in {"delivered", "deleted", "archived"}:
+                    raise ValueError("收件结果待核")
+                if assignment not in refs:
+                    continue
+                who = row["recipient_agent_id"]
+                key = receipt.get("task_id")
+                if (row["state"] != "delivered" or not key or receipt.get("claimed_by") != who
+                        or receipt["state"] not in {"claimed", "resolved"}):
+                    raise ValueError("尚无可核对的在册接手任务")
+                peer = lookup(installation, who)
+                if peer["home_id"] != who or (who, key) == (home["home_id"], task_id):
+                    raise ValueError("接手身份待核")
+                target = task_snapshot(peer, key)[-1]
+                if "mail:" + mid not in target["source_refs"]:
+                    raise ValueError("接手任务缺原号")
+                if f"assign:{who}/{key}" not in refs:
+                    raise ValueError("主线尚缺等价直接分工")
+        except READ_ERRORS as error:
+            kept.append({"ref": ref, "reason": getattr(error, "code", str(error))})
+            continue
+        if assignment in refs:
+            remove.append(assignment)
+        if all(r["handoff"]["state"] in {"resolved", "withdrawn", "superseded", "transferred", "read_only"} for r in rows):
+            remove.append(ref)
+        else:
+            kept.append({"ref": ref, "reason": "pending"})
+    if apply and remove:
+        # Re-render only a lossless TODO. A hand-edited file with unparsed
+        # personal text must not be silently normalised by routine maintenance.
+        if path.read_text("utf-8-sig") != render(doc):
+            raise ValueError("本人 TODO 含手工格式差异，请保留原文并核对")
+        task["source_refs"] = [ref for ref in refs if ref not in remove]
+        write_todo(path, render(doc), expected_fingerprint=before)
+    return {"ok": True, "owner": home["home_id"], "task": task_id, "applied": bool(apply and remove),
+            "remove": remove, "kept": kept}
+
+
 def change_link(installation, args):
+    if args.task_command == "compact":
+        return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply)
     home = lookup(installation, args.home)
     path, before, doc, task = task_snapshot(home, args.task)
     owner = home["home_id"]
@@ -423,6 +490,10 @@ def view(installation, project, owner, ident):
 
 
 def add_link_parsers(group):
+    compact = group.add_parser("compact", help="预览本人任务的已办发信引用及已有等价直接分工的委托")
+    compact.add_argument("home")
+    compact.add_argument("task")
+    compact.add_argument("--apply", action="store_true", help="仅更新本人 TODO。保留未决跟踪、原号回执和收件人原件")
     for name in ("link", "unlink"):
         cmd = group.add_parser(name)
         cmd.add_argument("home")
