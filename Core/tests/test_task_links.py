@@ -118,6 +118,20 @@ class LinkTests(unittest.TestCase):
         return self.call("input-cleanup", who, "--message-id", mid, "--preserved-ref", "task:"+key,
                          "--disposition", "transferred", "--takeaway", text, ok=ok)
 
+    def test_compact_scoped_to_one_mid(self):
+        from paos_task_links import mail_record
+        for mid in ("current", "separate"):
+            self.f.send(mid)
+            self.call("mail","track","3002",A,mid,"--task","X")
+        notice = self.call("mail","read","3002",B,"current")["notice"]
+        self.call("attention","read","3002",B,notice["notice_id"])
+        self.call("input-cleanup",B,"--message-id","current","--disposition","read_only")
+        with patch("paos_task_links.mail_record", wraps=mail_record) as track:
+            r = self.call("task","compact",A,"X","--mail","3002:current","--apply")
+        self.assertEqual(track.call_count,1)
+        self.assertEqual(r["remove"],["sent-mail:3002:current"])
+        self.assertIn("sent-mail:3002:separate",self.paths[A].read_text("utf8"))
+
     def test_transfer_one_job_and_read_only_fyi(self):
         from paos_inbox_migrate import migrate
         from paos_inbox import connect
@@ -165,22 +179,24 @@ class LinkTests(unittest.TestCase):
         self.call("agent","send","3002","--to",A,"--to",B,"--sender-kind","agent",
                   "--sender-id",ROOT,"--message-id","group-job","--subject","Group","--body","Two","--task","X")
         self.call("mail","claim","3002",B,"group-job","--task","Y")
-        self.change("--assign", B+"/Y", home=ROOT)
         self.transfer(B,"group-job",ok=False)
+        self.change("--assign", B+"/Y", home=ROOT)
+        self.transfer(B,"group-job")
+        self.assertFalse(self.compact(owner=ROOT)["applied"])
+        first = self.call("mail","status","3002","group-job")["deliveries"]
+        self.assertEqual({r["recipient_agent_id"]:r["state"] for r in first},{A:"delivered", B:"deleted"})
         self.call("attention","read","3002",A,self.call("mail","read","3002",A,"group-job")["notice"]["notice_id"])
-        self.call("input-cleanup",A,"--message-id","group-job","--preserved-ref","FYI",
-                  "--disposition","read_only",ok=False)
+        self.call("input-cleanup",A,"--message-id","group-job","--disposition","read_only",ok=False)
         self.call("mail","claim","3002",A,"group-job","--task","Y")
         self.assertFalse(self.compact(owner=ROOT)["applied"])
-        self.transfer(B,"group-job",ok=False)
-        self.change("--assign", A+"/Y", home=ROOT)
-        self.compact(owner=ROOT)
-        self.transfer(B,"group-job")
+        self.transfer(A,"group-job",ok=False)
         self.call("agent","send","3002","--to",A,"--to",B,"--sender-kind","agent",
                   "--sender-id",ROOT,"--message-id","group-job","--subject","Group","--body","Two","--task","X")
         self.assertFalse(self.compact(owner=ROOT)["applied"])
+        self.change("--assign", A+"/Y", home=ROOT)
         self.transfer(A,"group-job")
-        self.assertEqual(self.compact(owner=ROOT)["remove"],["sent-mail:3002:group-job"])
+        self.assertEqual(self.compact(owner=ROOT)["remove"],
+                         ["assign-mail:3002:group-job","sent-mail:3002:group-job"])
         self.call("agent","send","3002","--to",A,"--to",B,"--sender-kind","agent",
                   "--sender-id",ROOT,"--message-id","group-job","--subject","Group","--body","Two","--task","X")
         self.assertFalse(any(s.startswith(("assign-mail:","sent-mail:")) for s in

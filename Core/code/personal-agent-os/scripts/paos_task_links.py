@@ -129,7 +129,7 @@ def mail_record(installation, home, project, mid):
     return dispatch
 
 
-def compact_mail(installation, home, task_id, *, apply=False, finished=False):
+def compact_mail(installation, home, task_id, *, apply=False, finished=False, mail=""):
     """Drop finished tracking on this TODO only. Mail status remains available by MID.
 
     An assignment by mail protects its source until every claim already has
@@ -141,7 +141,11 @@ def compact_mail(installation, home, task_id, *, apply=False, finished=False):
         raise ValueError("任务已重新打开，请核对本人 TODO")
     refs = task["source_refs"]
     remove, kept = [], []
+    if mail and (not mail.partition(":")[0] or not mail.partition(":")[2]):
+        raise ValueError("请用 PROJECT:MID 指定一封信")
     for ref in refs:
+        if mail and ref != "sent-mail:" + mail:
+            continue
         if not ref.startswith("sent-mail:"):
             continue
         project, sep, mid = ref[10:].partition(":")
@@ -163,14 +167,17 @@ def compact_mail(installation, home, task_id, *, apply=False, finished=False):
                     continue
                 who = row["recipient_agent_id"]
                 key = receipt.get("task_id")
-                if (row["state"] != "delivered" or not key or receipt.get("claimed_by") != who
-                        or receipt["state"] not in {"claimed", "resolved"}):
+                # A retired receipt alone cannot create an assignment. Require
+                # both the original claim and a surviving direct pointer.
+                transferred = row["state"] == "deleted" and receipt["state"] == "transferred"
+                in_box = row["state"] == "delivered" and receipt["state"] in {"claimed", "resolved"}
+                if not (key and receipt.get("claimed_by") == who and (in_box or transferred)):
                     raise ValueError("尚无可核对的在册接手任务")
                 peer = lookup(installation, who)
                 if peer["home_id"] != who or (who, key) == (home["home_id"], task_id):
                     raise ValueError("接手身份待核")
                 target = task_snapshot(peer, key)[-1]
-                if "mail:" + mid not in target["source_refs"]:
+                if not transferred and "mail:" + mid not in target["source_refs"]:
                     raise ValueError("接手任务缺原号")
                 if f"assign:{who}/{key}" not in refs:
                     raise ValueError("主线尚缺等价直接分工")
@@ -198,7 +205,7 @@ def change_link(installation, args):
     if args.task_command == "lines":
         return project_lines(installation, args.project)
     if args.task_command == "compact":
-        return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply)
+        return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply, mail=args.mail)
     home = lookup(installation, args.home)
     path, before, doc, task = task_snapshot(home, args.task)
     owner = home["home_id"]
@@ -599,6 +606,7 @@ def add_link_parsers(group):
     compact = group.add_parser("compact", help="预览本人任务的已办发信引用及已有等价直接分工的委托")
     compact.add_argument("home")
     compact.add_argument("task")
+    compact.add_argument("--mail", default="", metavar="PROJECT:MID", help="只核该信，不读取其他往来")
     compact.add_argument("--apply", action="store_true", help="仅更新本人 TODO。保留未决跟踪、原号回执和收件人原件")
     for name in ("link", "unlink"):
         cmd = group.add_parser(name)

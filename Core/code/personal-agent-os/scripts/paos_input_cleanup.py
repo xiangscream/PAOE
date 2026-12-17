@@ -154,8 +154,13 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
     if meta.get("sender_kind") == "agent":
         sender = lookup(installation, meta["sender_id"])
         ref = f'assign-mail:{meta["project_id"]}:{mid}'
-        if any(ref in task["source_refs"] for task in home_todo(sender)["tasks"]):
-            raise ValueError("主线仍以原信分工。请负责人先核齐直接分工，再执行 task compact")
+        # A multicast invitation stays with the sender until the last handoff.
+        # My receipt can retire independently once my exact direct link exists.
+        direct = f'assign:{home["home_id"]}/{notice.get("claim_task_ref", "")}'
+        for task in home_todo(sender)["tasks"]:
+            refs = task["source_refs"]
+            if ref in refs and (disposition != "transferred" or direct not in refs):
+                raise ValueError("主线仍以原信分工，请负责人先直接关联本人接手任务")
     if disposition == "read_only":
         if notice["claimed"] or notice["state"] == "handled":
             raise ValueError("已认领或已办的信不能作为普通提醒退出")
@@ -173,6 +178,7 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
             raise ValueError("TODO 含手工格式差异，保留原信")
         task["source_refs"].append(note)
         write_todo(path, render(doc), expected_fingerprint=before)
+    return note
 
 
 def _release_locator(home, mid, receipt):
@@ -264,10 +270,21 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     elif not existing and disposition == "transferred":
         transfer_id = preserved_ref.removeprefix("task:")
     def required_by(document):
-        return [t["id"] for t in document["tasks"] if t["state"] not in {"done", "cancelled"}
-                and any(references_input(source) and not (
-                    transfer_id == t["id"] and source == "mail:" + ref)
-                    for source in [*t["source_refs"], *t["acceptance_refs"]])]
+        required = []
+        for task in document["tasks"]:
+            if task["state"] in {"done", "cancelled"}:
+                continue
+            sources = [s for s in task["source_refs"] if not (
+                transfer_id == task["id"] and s == "mail:" + ref)]
+            if early:
+                sources.extend(task["acceptance_refs"])
+                sources.extend(row["source_ref"] for row in task["checkpoints"] + task["notify_after"])
+            if any(references_input(s) for s in sources if s):
+                required.append(task["id"])
+        if early and any(references_input(s) for s in document["current"]["context_refs"]):
+            required.append("Current")
+        return required
+
     dependents = required_by(todo)
     if dependents:
         return {"source_ref": ref, "state": "active_dependency", "tasks": dependents}
@@ -304,9 +321,15 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             raise ValueError("普通输入须先实际消费并办结；撤回/替代不能冒充消费")
         if early:
             meta, notice = _mail_source(home, ref, installation_file)
-            _transfer(home, ref, notice, meta, installation_file, disposition, preserved_ref, takeaway)
+            note = _transfer(home, ref, notice, meta, installation_file, disposition, preserved_ref, takeaway)
             # A concurrent edit may have added a second task or a physical path.
             current = read_todo(base / "TODO.md")
+            if note:
+                from paos_task_links import task_by_id
+                saved = task_by_id(current, transfer_id)
+                if (not saved or "mail:" + ref not in saved["source_refs"]
+                        or (note not in saved["source_refs"] and saved["title"] != takeaway.strip())):
+                    raise ValueError("未在原任务读回交接要点，保留原信")
             if required_by(current):
                 raise ValueError("新增任务依赖，保留原信")
         files = notice_archive_files(base, notice_id)
