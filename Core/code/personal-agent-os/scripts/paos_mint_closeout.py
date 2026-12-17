@@ -198,7 +198,7 @@ def render_hints(hints):
 def wake_pending(data, installation, home, wake=None):
     """Use the original session and record a known refusal separately from an unknown send."""
     from paos_mint import home_todo, ledger
-    from paos_presence import bound_target, read_record
+    from paos_presence import bound_target, read, read_record
     from paos_todo import TodoProblem
     from paos_wake_delivery import deliver
 
@@ -208,6 +208,9 @@ def wake_pending(data, installation, home, wake=None):
         return None
     ident = home["home_id"]
     session = binding["session_id"]
+    current = read(data, ident, session)
+    if not current or current["state"] != "sleeping":
+        return None
     with ledger(data) as db:
         db.execute("BEGIN IMMEDIATE")
         presence = read_record(db, ident, session)

@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from paos_context import local_source
@@ -39,13 +40,62 @@ def db_path(data: Path) -> Path:
     return data / "content" / "events.sqlite3"
 
 
+class JournalBusy(sqlite3.OperationalError):
+    """A competing connection held the content journal beyond its busy timeout."""
+
+
+_mint_wait = ContextVar("mint_journal_wait", default=None)
+
+
+@contextmanager
+def mint_journal_wait(wait):
+    """Only the resident Mint loop can wait for the writer or a stop signal."""
+    token = _mint_wait.set(wait)
+    try:
+        yield
+    finally:
+        _mint_wait.reset(token)
+
+
+class _JournalConnection(sqlite3.Connection):
+    """Wait at the blocked SQLite operation, never re-enter a native sender."""
+
+    def _run(self, operation, *args):
+        while True:
+            try:
+                return operation(*args)
+            except sqlite3.OperationalError as error:
+                if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                    raise
+                wait = _mint_wait.get()
+                if wait is None:
+                    raise
+                if not wait(error):
+                    raise JournalBusy(str(error)) from error
+
+    def execute(self, sql, parameters=()):
+        return self._run(super().execute, sql, parameters)
+
+    def initialize(self, schema):
+        # Only the idempotent schema declarations can be repeated as a script.
+        self._run(super().executescript, schema)
+
+    def __exit__(self, kind, value, traceback):
+        # SQLite keeps a busy COMMIT open. The default context manager
+        # rolls it back, discarding a receipt already returned by the driver.
+        if kind is None and self.in_transaction and _mint_wait.get() is not None:
+            self._run(self.commit)
+        return super().__exit__(kind, value, traceback)
+
+
 @contextmanager
 def read_changes_db(data: Path):
     path = db_path(data)
     if not path.is_file():
         yield None
         return
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5,
+                                 factory=_JournalConnection)) as db:
         db.row_factory = sqlite3.Row
         yield db
 
@@ -54,9 +104,9 @@ def read_changes_db(data: Path):
 def changes_db(data: Path):
     path = db_path(data)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=5)) as db:
+    with closing(sqlite3.connect(path, timeout=5, factory=_JournalConnection)) as db:
         db.row_factory = sqlite3.Row
-        db.executescript("""
+        db.initialize("""
         CREATE TABLE IF NOT EXISTS changes (
           seq INTEGER PRIMARY KEY, locator TEXT NOT NULL, version TEXT NOT NULL,
           kind TEXT NOT NULL, origin TEXT NOT NULL,
