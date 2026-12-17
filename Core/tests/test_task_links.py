@@ -60,6 +60,60 @@ class LinkTests(unittest.TestCase):
     def finish(self, home, index=0):
         self.write(home, lambda rows: rows[index].update(state='done', result='Finished', artifact_ref='proof.md'))
 
+    def lines(self, body):
+        index = self.f.vault / "INDEX.md"
+        index.write_text(body, encoding="utf8")
+        with patch("paos_task_links.mail_record", side_effect=AssertionError("must not read mail")), \
+             patch("paos_task_links.registered_docs", side_effect=AssertionError("must not scan other projects")):
+            return self.call("task", "lines", "3002")
+
+    def test_lines_multiple_focus_waits_and_no_mail(self):
+        self.f.send("unclaimed", "--task", "X")
+        self.change("--assign", B+"/Y")
+        self.change("--wait-for", B+"/Y", condition="Return proof")
+        self.change("--wait-for", B+"/X", condition="Next stage")
+        docs = {who: p.read_bytes() for who,p in self.paths.items()}
+        body = f"## 当前主线\n- **{A}/X** · First\n- **{B}/X** · Second\n- **{A}/X** · Again"
+        first, second = self.lines(body)["lines"]
+        self.assertEqual(first["owner"], A)
+        self.assertEqual(second["owner"], B)
+        self.assertEqual(first["task"]["plan"], "")
+        linked, waiting = first["links"]
+        self.assertEqual(linked["kinds"],["assign","wait"])
+        self.assertEqual(linked["member"]["plan"],"Other plan")
+        self.assertEqual(linked["conditions"], ["Return proof"])
+        self.assertEqual(waiting["kinds"],["wait"])
+        self.assertEqual(waiting["member"]["doing"],"")
+        self.assertNotIn("unclaimed",str(first))
+        self.assertEqual(docs,{who:p.read_bytes() for who,p in self.paths.items()})
+
+    def test_lines_index_scoped_rooter_and_removed_pointer(self):
+        import json
+        (self.f.root/'numbers.json').write_text(json.dumps({ROOT:'S035'}),encoding='utf8')
+        outside = self.register_other_project()
+        index = f"## 当前主线\n- **S035/X** · Pilot\n- **{outside}/W** · Wrong"
+        self.change("--assign",outside+"/W",home=ROOT)
+        self.assertEqual(self.lines(index)["lines"],[])
+        self.change("--assign",A+"/Y",home=ROOT)
+        line, = self.lines(index)["lines"]
+        self.assertEqual(line["locator"],"S035/X")
+        self.assertEqual(line["owner"],ROOT)
+        self.assertNotIn(outside,str(line))
+        self.assertEqual(len(line["links"]),1)
+        self.finish(ROOT)
+        self.assertEqual(self.lines(index)["lines"],[])
+        self.assertEqual(self.lines(f"## 当前主线\n## 历史\n- **{A}/X** · Past")["lines"],[])
+
+    def test_lines_bad_one_does_not_hide_another(self):
+        self.change("--assign", B+"/X")
+        self.paths[B].write_text("not a TODO",encoding="utf8")
+        body = f"## 当前主线\n- **bad**\n- **{A}/X** · Good\n~~~\n- **{B}/X** · Example\n~~~"
+        result = self.lines(body)
+        self.assertEqual(len(result["issues"]),1)
+        line, = result["lines"]
+        self.assertEqual(line["links"][0]["state"],"unverified")
+        self.assertNotIn("member",line["links"][0])
+
     def transfer(self, who, mid, key="Y", text="核对原件后给出逐页建议", *, ok=True):
         return self.call("input-cleanup", who, "--message-id", mid, "--preserved-ref", "task:"+key,
                          "--disposition", "transferred", "--takeaway", text, ok=ok)

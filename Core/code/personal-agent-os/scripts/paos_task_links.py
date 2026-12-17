@@ -195,6 +195,8 @@ def compact_mail(installation, home, task_id, *, apply=False, finished=False):
 
 
 def change_link(installation, args):
+    if args.task_command == "lines":
+        return project_lines(installation, args.project)
     if args.task_command == "compact":
         return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply)
     home = lookup(installation, args.home)
@@ -415,6 +417,107 @@ def summary(doc, task, allowed, data):
     return view
 
 
+def _index_locators(text):
+    """Read the current list only. Keep old examples and fenced text out of it."""
+    current = False
+    fence = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+        elif line.startswith(("\x60\x60\x60", "~~~")):
+            fence = line[:len(line) - len(line.lstrip(line[0]))]
+        elif line.startswith(("# ", "## ")):
+            current = line == "## 当前主线"
+        elif current and line.startswith("- **"):
+            locator, separator, _ = line[4:].partition("**")
+            yield locator if separator else ""
+
+
+def project_lines(installation, project):
+    """Project INDEX → lead TODO → direct assignments and waits, without mail.
+
+    Resolve the registered member on every call. Cache each TODO only within
+    this read. An installation lead must still point into the requested project.
+    Never expose an unrelated Home or infer a link from a delivery.
+    """
+    from paos_mint import home_todo
+    from paos_home import project_agent_home
+    record = ProjectRegistry(installation).read(project)
+    data = effective_data_root(load_installation_descriptor(installation))
+    index = Path(record["root_path"]) / "INDEX.md"
+    allowed = set(record["homes"])
+    lines, issues, docs, seen = [], [], {}, set()
+
+    def document(who):
+        if who not in docs:
+            if who in allowed:
+                home = project_agent_home(project=record, agent_id=who)
+            else:
+                home = lookup(installation, who)
+                if home["home_kind"] != "rooter":
+                    raise ValueError("不在本项目")
+            docs[who] = home_todo(home)
+        return docs[who]
+
+    def staff(who):
+        return staff_number(who, installation_path=installation)
+
+    for locator in _index_locators(index.read_text("utf-8-sig")):
+        try:
+            name, ident = split_target(locator)
+            owner = name if name in allowed else lookup(installation, name)["home_id"]
+            if (owner, ident) in seen:
+                continue
+            seen.add((owner, ident))
+            doc = document(owner)
+            task = task_by_id(doc, ident)
+            if not task or task["state"] in CLOSED:
+                issues.append({"locator": locator, "state": "retired"})
+                continue
+            edges = {}
+            for ref in task["source_refs"]:
+                if ref.startswith("assign:"):
+                    who, key = split_target(ref[7:])
+                    kind, condition = "assign", ""
+                elif ref.startswith("wait-for:"):
+                    (who, key), info = parse_wait(ref)
+                    kind, condition = "wait", info["condition"]
+                else:
+                    continue
+                if who not in allowed and not (owner in allowed and who == "rooter-001"):
+                    continue
+                if (who, key) not in edges:
+                    edge = dict(home=who, staff=staff(who), project=project, task=key,
+                                kinds=[], conditions=[], state="unverified")
+                    edges[who, key] = edge
+                    try:
+                        peer = document(who)
+                    except READ_ERRORS:
+                        peer = None
+                    member = task_by_id(peer, key) if peer else None
+                    if member:
+                        edge.update(state="linked", member=summary(peer, member, allowed, data))
+                edge = edges[who, key]
+                if kind not in edge["kinds"]:
+                    edge["kinds"].append(kind)
+                if condition:
+                    edge["conditions"].append(condition)
+                    if edge.get("member", {}).get("state") == "cancelled":
+                        edge["state"] = "needs_review"
+            if owner not in allowed and not edges:
+                issues.append({"locator": locator, "state": "unlinked"})
+                continue
+            lines.append(dict(ok=True, project=project, owner=owner, staff=staff(owner),
+                              task=summary(doc, task, allowed, data), links=list(edges.values()),
+                              issues=[], locator=locator))
+        except READ_ERRORS as error:
+            issues.append({"locator": locator, "state": "unavailable",
+                           "reason": getattr(error, "code", "invalid_or_unavailable")})
+    return dict(ok=True, project=project, lines=lines, issues=issues)
+
+
 def view(installation, project, owner, ident):
     record = ProjectRegistry(installation).read_record(project)
     data = effective_data_root(load_installation_descriptor(installation))
@@ -490,6 +593,9 @@ def view(installation, project, owner, ident):
 
 
 def add_link_parsers(group):
+    lines = group.add_parser("lines", help="从项目 INDEX 读当前主线、直接分工与等待，不查信",
+                             description="INDEX.md 的 ## 当前主线 下每项一行 - **工位/任务号** · 简题。仅列未结束主线。")
+    lines.add_argument("project")
     compact = group.add_parser("compact", help="预览本人任务的已办发信引用及已有等价直接分工的委托")
     compact.add_argument("home")
     compact.add_argument("task")
