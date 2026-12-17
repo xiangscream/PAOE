@@ -110,8 +110,9 @@ def _settle(data, result):
     return result
 
 
-def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), source_keys=(), sender=None):
-    """Reserve before entering the driver. A replay returns the original receipt."""
+def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), source_keys=(),
+            sender=None, retry_unsubmitted=False):
+    """Reserve before submission. Only a verified bridge reply may retry a refusal."""
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
@@ -125,7 +126,16 @@ def deliver(data, home, reminder_key, target, message, *, model=None, source_ref
         db.execute("BEGIN IMMEDIATE")
         previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
-            return {**previous, "replayed": True}
+            # Recheck under the writer transaction. A bundled Mint attempt
+            # owns its sources and must never be retried as a single Mail.
+            if (not retry_unsubmitted or not reminder_key.startswith("mail:dot-re-")
+                    or previous["state"] != "not_submitted" or previous.get("accepted") is not False
+                    or previous.get("reason") not in {"busy", "offline"}):
+                return {**previous, "replayed": True}
+            if previous["reminder_key"] != reminder_key:
+                return {**previous, "reason": "source_claimed_by_mint", "replayed": True}
+            if previous.get("binding") != _binding(target):
+                return {**previous, "state": "binding_lost", "reason": "binding_changed", "replayed": True}
         if reminder_key.startswith(("mail:", "cat:")) and _has_table(db, "mint_runs"):
             old = db.execute("SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
                              (home, "source:" + reminder_key)).fetchone()
@@ -133,7 +143,13 @@ def deliver(data, home, reminder_key, target, message, *, model=None, source_ref
                 reason = "source_claimed_by_mint" if old["status"] == "uncertain" else "historical_reminder"
                 return {"agent_id": home, "reminder_key": reminder_key, "state": "not_submitted",
                         "reason": reason, "accepted": False, "replayed": True, "retry": False}
-        db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
+        # Any historical claim above must leave the old receipt and ID intact.
+        if previous is not None:
+            context["retry"] = reserved["retry"] = True
+            db.execute("UPDATE delivery_ledger SET request_id=?, receipt=? WHERE home=? AND reminder_key=?",
+                       (request_id, pack(reserved), home, reminder_key))
+        else:
+            db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
     submitted = _submit(target, message, model, request_id, sender or inject)
     result = {**submitted, **context, "replayed": False}
     return {**_settle(data, result), "replayed": False}

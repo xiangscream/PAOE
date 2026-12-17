@@ -1,6 +1,7 @@
 """Unified reminder receipts on disposable Homes and the local content journal."""
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sys
 from unittest import TestCase
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/personal-agen
 
 import paos
 from paos_cat_activation import activate_cat_exchange
-from paos_content import db_path
+from paos_content import changes_db, db_path
 from paos_mint import MintRunner, cat_event
 from paos_presence import report
 from paos_todo import render_todo
@@ -95,6 +96,121 @@ class WakeDeliveryTests(TestCase):
                     self.assertEqual(original["state"], state)
                 original = self.f.vault / "Workstations" / self.home / "mailbox" / (mid + ".md")
                 self.assertIn("Original business input", original.read_text(encoding="utf-8"))
+
+    def bridge_mail(self, mid, *, sender="S033", home=None):
+        if "S033" not in self.f.project["homes"]:
+            self.f.project["homes"].append("S033")
+            registry = self.f.data / "project-registry/projects/3002.json"
+            registry.write_text(json.dumps(self.f.project), encoding="utf-8")
+            self.f.make_home(self.f.vault / "Workstations/S033", "S033", "3002")
+        self.f.call("agent", "send", "3002", "--to", home or self.home, "--sender-kind", "agent",
+                    "--sender-id", sender, "--subject", "Return", "--body", "Read original", "--message-id", mid)
+
+    def trigger_bridge(self, mid, *, home=None, project="3002", ok=True):
+        return self.f.call("wake", "trigger", project, home or self.home, "--source-kind", "system",
+                           "--source-id", "mail:" + mid, "--retry-unsubmitted", ok=ok)[1]
+
+    def test_bridge_cross_project_and_rooter_retry_only_definite_refusals(self):
+        for home, project, mid, code in (("2001-s009", "2001", "dot-re-one", "native_busy"),
+                                         ("rooter-001", "rooter", "dot-re-supp-two", "receiver_connection_refused")):
+            with self.subTest(home=home), patch.object(paos, "native_inject") as send:
+                self.f.call("wake", "bind", project, home, "--driver", "opencode", "--native-session-id", self.session)
+                self.bridge_mail(mid, home=home)
+                send.side_effect = [InjectionError("refused", code=code), {"accepted": True}]
+                first = self.trigger_bridge(mid, home=home, project=project)
+                self.assertEqual(first["state"], "not_submitted")
+                plain = self.f.call("wake", "trigger", project, home, "--source-id", "mail:" + mid)[1]
+                self.assertEqual(plain["request_id"], first["request_id"])
+                final = self.trigger_bridge(mid, home=home, project=project)
+                self.assertEqual(final["state"], "submitted")
+                self.assertNotEqual(first["request_id"], final["request_id"])
+                replay = self.trigger_bridge(mid, home=home, project=project)
+                self.assertEqual(replay["request_id"], final["request_id"])
+                self.assertEqual(send.call_count, 2)
+
+    def test_bridge_rejects_other_senders_sources_and_claimed_or_handled_mail(self):
+        self.bind()
+        self.bridge_mail("dot-re-other", sender="3002-s001")
+        self.bridge_mail("ordinary")
+        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+            for mid in ("ordinary", "dot-re-other"):
+                self.assertEqual(self.trigger_bridge(mid, ok=False)["error_code"], "wake_bridge_mismatch")
+            for kind, key in (("manual", "mail:dot-re-other"), ("system", "cat:room:msg")):
+                result = self.f.call("wake", "trigger", "3002", self.home, "--source-kind", kind,
+                                     "--source-id", key, "--retry-unsubmitted", ok=False)[1]
+                self.assertEqual(result["error_code"], "wake_bridge_mismatch")
+            send.assert_not_called()
+            for action in ("claim", "handle"):
+                mid = "dot-re-" + action
+                self.bridge_mail(mid)
+                self.trigger_bridge(mid)
+                before = read_deliveries(self.f.data, self.home)
+                if action == "claim":
+                    self.f.call("mail", "claim", "3002", self.home, mid)
+                else:
+                    notice = self.f.call("mail", "read", "3002", self.home, mid)[1]["notice"]
+                    self.f.mark_done(notice["notice_id"])
+                self.assertEqual(self.trigger_bridge(mid, ok=False)["error_code"], "wake_source_not_pending")
+                self.assertEqual(read_deliveries(self.f.data, self.home), before)
+            self.assertEqual(send.call_count, 2)
+
+    def test_bridge_changed_binding_stop_and_uncertain_do_not_retry(self):
+        self.bind()
+        self.bridge_mail("dot-re-lost")
+        self.bridge_mail("dot-re-refused")
+        with patch.object(paos, "native_inject", side_effect=[InjectionUncertain("lost"),
+                                                             InjectionError("busy", code="native_busy")]) as send:
+            uncertain = self.trigger_bridge("dot-re-lost")
+            self.assertEqual(self.trigger_bridge("dot-re-lost")["request_id"], uncertain["request_id"])
+            first = self.trigger_bridge("dot-re-refused")
+            before = read_deliveries(self.f.data, self.home)
+            stop = self.f.root / "STOP"
+            stop.touch()
+            with patch.object(paos, "_native_target_for_home", return_value={**first["binding"], "stop_file": str(stop)}):
+                self.assertEqual(self.trigger_bridge("dot-re-refused", ok=False)["error_code"], "native_stopped")
+            self.bind("replacement")
+            self.assertEqual(self.trigger_bridge("dot-re-refused")["state"], "binding_lost")
+            self.assertEqual(read_deliveries(self.f.data, self.home), before)
+            self.assertEqual(send.call_count, 2)
+
+    def test_bridge_prior_mint_claim_keeps_original_refusal_and_request_id(self):
+        self.bind()
+        mid = "dot-re-history"
+        self.bridge_mail(mid)
+        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+            self.trigger_bridge(mid)
+            before = read_deliveries(self.f.data, self.home)
+            with changes_db(self.f.data) as db:
+                db.execute("CREATE TABLE mint_runs(target_home TEXT, checkpoint_id TEXT, status TEXT)")
+                db.execute("INSERT INTO mint_runs VALUES(?,?,?)", (self.home, "source:mail:" + mid, "submitted"))
+            self.assertEqual(self.trigger_bridge(mid)["reason"], "historical_reminder")
+            self.assertEqual(read_deliveries(self.f.data, self.home), before)
+            send.assert_called_once()
+
+    def test_bridge_busy_mint_bundle_does_not_authorize_a_separate_send(self):
+        key = "mail:dot-re-bundled"
+        target = {"runtime": "codex", "session_id": self.session}
+        send = Mock(side_effect=InjectionError("busy", code="native_busy"))
+        original = deliver(self.f.data, self.home, "batch", target, "batch", source_keys=[key], sender=send)
+        replay = deliver(self.f.data, self.home, key, target, "single", retry_unsubmitted=True, sender=send)
+        self.assertEqual(replay["reason"], "source_claimed_by_mint")
+        self.assertEqual(read_deliveries(self.f.data, self.home), [original])
+        send.assert_called_once()
+
+    def test_bridge_retry_reserves_before_native_reentry(self):
+        target = {"runtime": "codex", "session_id": self.session}
+
+        def attempt(sender):
+            return deliver(self.f.data, self.home, "mail:dot-re-race", target, "reply",
+                           retry_unsubmitted=True, sender=sender)
+
+        def reenter(**kwargs):
+            row = attempt(self.fail)
+            self.assertEqual((row["state"], row["request_id"]), ("uncertain", kwargs["request_id"]))
+            return {"accepted": True}
+
+        attempt(Mock(side_effect=InjectionError("busy", code="native_busy")))
+        self.assertEqual(attempt(reenter)["state"], "submitted")
 
     def test_manual_input_reference_requires_an_existing_input_for_this_home(self):
         self.bind()

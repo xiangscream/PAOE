@@ -36,6 +36,7 @@ from paos_mail import (  # noqa: E402
     dispatch_status,
     list_mail,
     mark_mail_handled,
+    parse_mail_frontmatter,
     read_mail,
     resolve_recipients,
     send_mail,
@@ -2429,7 +2430,7 @@ def load_driver_config(path: str | None) -> dict[str, Any]:
     return data
 
 
-def _verify_wake_source(registry, installation, home_id, kind, source_ref):
+def _verify_wake_source(registry, installation, home_id, kind, source_ref, *, bridge_project=None):
     """A typed manual reminder can only point to an existing input for this Home."""
     if not source_ref:
         raise CliError("唤醒来源必须包含原件定位。", error_code="wake_source_missing")
@@ -2440,6 +2441,21 @@ def _verify_wake_source(registry, installation, home_id, kind, source_ref):
         notice = original.get("notice", {})
         if not notice or notice.get("archived") or notice.get("state") == "handled":
             raise CliError("原输入已退出待处理范围。", error_code="wake_source_not_pending")
+        if bridge_project is not None:
+            # The relay derives the recipient from its local request. Check the
+            # actual return envelope, including for installation-level Rooter.
+            if notice.get("claimed") or notice.get("state") != "pending":
+                raise CliError("原工位已接手该回件。", error_code="wake_source_not_pending")
+            path = Path(home["home_path"]) / "mailbox" / (source_ref + ".md")
+            if not inbox.exists(path):
+                raise CliError("原工位没有该回件。", error_code="wake_source_missing")
+            meta = parse_mail_frontmatter(inbox.text(path))
+            if (bridge_project != (home["project_id"] or "rooter")
+                    or meta.get("message_id") != source_ref or meta.get("recipient_agent_id") != home_id
+                    or meta.get("sender_kind") != "agent" or meta.get("sender_id") != "S033"
+                    or meta.get("audience") != "targeted" or meta.get("project_id") != "3002"):
+                raise CliError("仅支持 S033 发给原工位的定向回件。", error_code="wake_bridge_mismatch")
+            return
         if kind == "mail" and home["home_kind"] == "project_agent":
             _, aliases = _canonical_identity_and_aliases(home_id, installation)
             attention_read_project_mail_input(root=Path(home["project_root"]), project=registry.read(home["project_id"]),
@@ -2601,14 +2617,24 @@ def execute_wake(
             source_kind, _, source_ref = source.partition(":")
             durable = source_kind in {"mail", "cat"} and source.startswith(source_kind + ":")
             key = source if durable else f"{kind}:{source or uuid4().hex}"
-            prior = read_reminder(data, args.agent_id, key) if durable else None
+            retry = getattr(args, "retry_unsubmitted", False)
+            if retry and (kind != "system" or not re.fullmatch(r"mail:dot-re-[A-Za-z0-9._-]+", source)
+                          or args.root or args.model):
+                raise CliError("云桥回件须使用原工位、原模型及 mail:dot-re- 编号。", error_code="wake_bridge_mismatch")
+            prior = read_reminder(data, args.agent_id, key) if durable and not retry else None
             if prior is not None:
                 receipt = {**prior, "replayed": True}
             else:
                 if durable:
-                    _verify_wake_source(registry, installation_path, args.agent_id, source_kind, source_ref)
+                    _verify_wake_source(registry, installation_path, args.agent_id, source_kind, source_ref,
+                                        bridge_project=args.project_id if retry else None)
+                # Keep the previous refusal on STOP. The driver also checks at submission.
+                stop = (target or {}).get("stop_file")
+                if retry and stop and Path(posix_windows_drive_locator(stop)).exists():
+                    raise CliError("原工位已设置 STOP。", error_code="native_stopped")
                 receipt = deliver(data, args.agent_id, key, target, message, model=native_model,
-                                  source_refs=(source,) if source else (), sender=native_inject)
+                                  source_refs=(source,) if source else (), sender=native_inject,
+                                  retry_unsubmitted=retry)
             return {"ok": True, "schema": "paos-wake-action/v1", "action": "trigger", **receipt}
     except CliError:
         raise
@@ -3856,6 +3882,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     x.add_argument("project_id")
     x.add_argument("agent_id")
+    x.add_argument("--retry-unsubmitted", action="store_true",
+                   help="S033 bridge replies only. Retry busy or offline refusals on the original Contact.")
     x.add_argument("--prompt", help="Literal, @FILE or '-' inject message")
     x.add_argument("--source-kind", default="manual", choices=["manual", "system"])
     x.add_argument("--source-id", help="Use mail:<id> or cat:<room>:<exchange> to reuse a durable reminder identity")
