@@ -1,0 +1,646 @@
+--- a/Core/code/personal-agent-os/scripts/codex_receiver_session_start.py
++++ b/Core/code/personal-agent-os/scripts/codex_receiver_session_start.py
+@@ -10,6 +10,7 @@
+ from pathlib import Path
+ import subprocess
+ import sys
++import time
+ from datetime import datetime, timezone
+ 
+ from paos_attention_service import AttentionServiceProblem, _registry_projects_root
+@@ -166,8 +167,44 @@
+             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+             env=receiver_environment,
+         )
++    if event is not None:
++        return _automatic_start(process, runtime, stop, receiver_environment, home["home_id"])
+     action = "update" if update else "prepare"
+     return f"receiver_{action}_started: {home['home_id']} PID {process.pid}; read readiness through wake status."
++
++
++def _automatic_start(process, runtime, stop, environment, owner):
++    """Wait briefly for registration and authenticated local status, never a Desktop round trip."""
++    deadline = time.monotonic() + 2
++    label = f"{owner} PID {process.pid}"
++    while process.poll() is None:
++        if time.monotonic() >= deadline:
++            return f"receiver_prepare_unavailable: {label} not ready; check wake status."
++        # The child takes a nonblocking lock to publish. Do not compete before its grant appears.
++        try:
++            registration = json.loads(runtime.read_bytes())
++        except (FileNotFoundError, json.JSONDecodeError):
++            registration = None  # Exclusive creation precedes the write.
++        except OSError as exc:
++            return f"receiver_prepare_unavailable: {label} {type(exc).__name__}"
++        if isinstance(registration, dict) and registration.get("pid") == process.pid:
++            try:
++                pid = reusable_owned_runtime(runtime, stop, environment=environment, expected_pid=process.pid)
++            except InjectionError:
++                # The publisher may still hold the lock immediately after writing.
++                pid = None
++            except (ReceiverError, OSError) as exc:
++                detail = exc.code if isinstance(exc, ReceiverError) else type(exc).__name__
++                return f"receiver_prepare_unavailable: {label} {detail}"
++            if pid == process.pid and process.poll() is None:
++                return f"receiver_prepare_ready: {label}"
++        time.sleep(0.05)
++    return f"receiver_prepare_unavailable: {label} exited with code {process.returncode}; check prepare logs."
++
++
++def hook_notice(message):
++    # Codex displays systemMessage as a notification on each prompt.
++    return {} if message.startswith(("receiver_prepare_reused:", "receiver_prepare_ready:")) else {"systemMessage": message}
+ 
+ 
+ def main():
+@@ -210,7 +247,8 @@
+         detail = f"{exc.code}: {exc}" if isinstance(exc, ReceiverError) else str(exc)
+         message = f"receiver_prepare_unavailable: {detail}"
+         exit_code = 1 if args.prepare_current or args.update_current else 0
+-    print(json.dumps({"systemMessage": message, **output}))
++    notice = {"systemMessage": message} if args.prepare_current or args.update_current else hook_notice(message)
++    print(json.dumps({**notice, **output}))
+     return exit_code
+ 
+ 
+--- a/Core/code/personal-agent-os/scripts/paos_codex_hook.py
++++ b/Core/code/personal-agent-os/scripts/paos_codex_hook.py
+@@ -6,7 +6,7 @@
+ import subprocess
+ import sys
+ 
+-from codex_receiver_session_start import registered_target, prepare_current, observe_hook_entry
++from codex_receiver_session_start import registered_target, prepare_current, observe_hook_entry, hook_notice
+ from paos_installation import load_installation_descriptor, resolve_installation_path, InstallationProblem
+ from paos_attention_service import AttentionServiceProblem
+ from paos_home import HomeProblem
+@@ -111,7 +111,7 @@
+             '请在当前原会话的终端，用本人 ENTRY 的 CLI 前缀运行一次 '
+             f'`{command}`，再继续处理当前输入。同一回合只运行一次。'
+         )
+-    return {'systemMessage': message, 'hookSpecificOutput': {
++    return {**hook_notice(message), 'hookSpecificOutput': {
+         'hookEventName': name, 'additionalContext': '[PAOE 本次必读原文]\n\n' + text,
+     }}
+ 
+--- a/Core/code/personal-agent-os/scripts/wakeup_native/codex_receiver.py
++++ b/Core/code/personal-agent-os/scripts/wakeup_native/codex_receiver.py
+@@ -332,7 +332,7 @@
+     return original, old, process
+ 
+ 
+-def reusable_owned_runtime(runtime_file, stop_file, *, environment=None):
++def reusable_owned_runtime(runtime_file, stop_file, *, environment=None, expected_pid=None):
+     """Reuse a verified current connection, or retire a verified old connection.
+ 
+     PID readiness is not Desktop connection readiness. Only a real Owner
+@@ -347,6 +347,9 @@
+         if reminder.stop_file.exists():
+             raise ReceiverError("native_stopped", "Original STOP prevents receiver prepare")
+         view = _codex_receiver_view(target)
++        # During automatic startup, observe only the new child. Never retire a receiver here.
++        if expected_pid is not None and view.get("pid") != expected_pid:
++            return None
+         if (view["state"] in {"process_not_running", "process_identity_mismatch", "runtime_file_missing"}
+                 or view.get("reason") == "legacy_identity_unverified"):
+             return None
+@@ -383,6 +386,8 @@
+             # A verified old receiver must load shared-transport behavior once.
+         elif hmac.compare_digest(connection, reminder.desktop_connection_id):
+             return old["pid"]
++        if expected_pid is not None:
++            raise ReceiverError("receiver_connection_unknown", "New receiver lacks the expected connection", 503)
+         verified, _, process = verified_owned_runtime(runtime_file, reminder)
+         if verified != original:
+             raise ReceiverError("receiver_connection_unknown", "Receiver registration changed before retirement", 503)
+--- a/Core/front/paos_front_server.py
++++ b/Core/front/paos_front_server.py
+@@ -15,6 +15,7 @@
+ from pathlib import Path
+ import subprocess
+ import sys
++from argparse import Namespace
+ import uuid
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from urllib.parse import parse_qs, unquote, urlsplit, quote
+@@ -28,8 +29,7 @@
+ 
+ import paos_inbox as inbox
+ from paos_attention_service import AttentionServiceProblem, read_home_state, resolve_home_by_registry
+-from paos_cat_activation import CatActivationProblem, CatClient
+-from paos_cat_cli import execute_cat
++from paos_context_search import EXPERIENCE_VIEWS, SEARCH_SCOPES, search_context
+ from paos_home import HomeProblem, project_agent_home, rooter_home
+ from paos_installation import InstallationProblem, effective_data_root, load_installation_descriptor
+ from paos_library import LibraryProblem, load_library_roots, scan_skills, scan_workflows
+@@ -326,6 +326,39 @@
+                 "path": str(path), "body": body,
+             }}
+         raise BoardProblem("resource_not_found", "资源不在当前已登记 Libraries 中。")
++
++    def search(self, project: str, query: str, *, mode: str, scope: str,
++               limit: str, experience_view: str, vault_root: Path | None = None) -> tuple[int, dict]:
++        if scope == "project" and not project:
++            raise BoardProblem("search_project_required", "请选择当前项目。")
++        if mode not in {"lexical", "semantic", "hybrid"} or scope not in SEARCH_SCOPES:
++            raise BoardProblem("search_invalid", "搜索方式或范围无效。")
++        if experience_view not in {"all", *EXPERIENCE_VIEWS}:
++            raise BoardProblem("search_invalid", "经历检索视图无效。")
++        try:
++            count = int(limit)
++        except ValueError as exc:
++            raise BoardProblem("search_invalid", "搜索条数须为 1–30。") from exc
++        if not query.strip() or "\n" in query or "\r" in query or not 1 <= count <= 30:
++            raise BoardProblem("search_invalid", "请输入一行检索内容，搜索条数须为 1–30。")
++        if project:
++            record = self.registry.read_record(project)
++            if vault_root is None:
++                vault_root = runtime_path(record["root_path"]).resolve()
++        args = Namespace(query=query, mode=mode, scope=[scope], limit=count,
++                         experience_view=experience_view, project=None)
++        response = search_context(args, {"project_id": project}, self.installation_file, self.installation)
++        response["complete"] = response["ok"]
++        for hit in response["results"]:
++            locator = runtime_path(hit["locator"]) if hit["availability"] == "local" else None
++            hit["vault_path"] = (locator.relative_to(vault_root).as_posix()
++                                 if vault_root is not None and locator is not None
++                                 and locator.is_relative_to(vault_root) else None)
++        if any(item["state"] == "searched" for item in response["coverage"]):
++            response["ok"] = True
++            return 200, response
++        response.update(error_code="search_unavailable", error="当前范围的搜索暂不可用。")
++        return 503, response
+ 
+     def document(self, project_id: str, relative: str) -> dict:
+         record = self.registry.read_record(project_id)
+@@ -511,18 +544,7 @@
+     def cat(self, args: list[str], *, input_text: str | None = None) -> dict:
+         if not self.cat_url:
+             return {"ok": False, "error_code": "cat_not_configured", "error": "CAT 未配置；工位文件功能仍可使用。"}
+-        if args[:1] == ["list"]:
+-            read = argparse.Namespace(cat_command="list", home=args[2] if len(args) > 2 else None)
+-        elif args[:1] == ["members"]:
+-            read = argparse.Namespace(cat_command="members", room_id=args[1])
+-        else:
+-            return self.run_paos(["cat", "--url", self.cat_url, *args], input_text=input_text)
+-        # Project filtering reads one roster per room. Use the same CAT reads
+-        # as the CLI without paying for a new CLI process for each roster.
+-        try:
+-            return execute_cat(read, CatClient(self.cat_url), None)
+-        except CatActivationProblem as error:
+-            return {**error_view(error), "details": error.details}
++        return self.run_paos(["cat", "--url", self.cat_url, *args], input_text=input_text)
+ 
+     def dashboard(self, project_id: str = "", *, include_cat: bool = True) -> dict:
+         projects = self.projects()
+@@ -815,7 +837,8 @@
+ 
+ 
+ def dispatch_request(board: Board, method: str, path: str,
+-                     body: dict | None = None, *, defer_cat: bool = False) -> tuple[int, dict]:
++                     body: dict | None = None, *, defer_cat: bool = False,
++                     vault_root: Path | None = None) -> tuple[int, dict]:
+     """Dispatch one existing frontend request without HTTP.
+ 
+     The HTTP Handler and the Obsidian process bridge share this exact map so the
+@@ -858,6 +881,14 @@
+             elif url.path == "/api/library/resource":
+                 query = parse_qs(url.query)
+                 value = board.resource(query.get("kind", [""])[0], query.get("id", [""])[0])
++            elif url.path == "/api/search":
++                query = parse_qs(url.query, keep_blank_values=True)
++                return board.search(
++                    query.get("project", [""])[0], query.get("q", [""])[0],
++                    mode=query.get("mode", ["lexical"])[0], scope=query.get("scope", ["project"])[0],
++                    limit=query.get("limit", ["8"])[0], experience_view=query.get("experience_view", ["all"])[0],
++                    vault_root=vault_root,
++                )
+             elif url.path == "/api/document":
+                 query = parse_qs(url.query)
+                 value = board.document(query.get("project", [""])[0], query.get("path", [""])[0])
+--- a/Core/front/paos_obsidian_bridge.py
++++ b/Core/front/paos_obsidian_bridge.py
+@@ -61,13 +61,18 @@
+                    body: dict | None) -> tuple[str, dict]:
+     """Keep a project plugin on its own current Home set."""
+     if context.get("kind") != "project":
++        url = urlsplit(path)
++        if url.path == "/api/search":
++            query = parse_qs(url.query, keep_blank_values=True)
++            query.setdefault("scope", ["system"])
++            return url.path + "?" + urlencode(query, doseq=True), dict(body or {})
+         return path, dict(body or {})
+     project = str(context.get("project") or "")
+     record = board.registry.read_record(project)
+     homes = {str(item) for item in (record.get("homes") or [])}
+     url = urlsplit(path)
+     query = parse_qs(url.query, keep_blank_values=True)
+-    project_paths = {"/api/dashboard", "/api/layout", "/api/document",
++    project_paths = {"/api/dashboard", "/api/layout", "/api/document", "/api/search",
+                      "/api/collaboration", "/api/cat/rooms", "/api/team-plan"}
+     parts = url.path.strip("/").split("/")
+     team_read = len(parts) == 4 and parts[:2] == ["api", "room"] and parts[3] == "team"
+@@ -122,7 +127,8 @@
+     except READ_ERRORS as exc:
+         return 422, error_view(exc)
+     return dispatch_request(board, method, scoped_path, payload,
+-                            defer_cat=context.get("kind") == "project")
++                            defer_cat=context.get("kind") == "project",
++                            vault_root=Path(context["vault_root"]))
+ 
+ 
+ def main(argv: list[str] | None = None) -> int:
+--- a/Core/tests/test_cat_board.py
++++ b/Core/tests/test_cat_board.py
+@@ -4,13 +4,12 @@
+ import io
+ import threading
+ import unittest
+-from unittest.mock import Mock, call, patch
++from unittest.mock import Mock, patch
+ from urllib.error import HTTPError
+ from urllib.request import Request, urlopen
+ 
+ import test_board
+ from front.paos_front_server import make_server
+-from paos_cat_activation import CatActivationProblem
+ from paos_cat_cli import add_cat_parser, execute_cat
+ 
+ 
+@@ -150,37 +149,6 @@
+         with patch.object(self.board, "cat", side_effect=[replies[0], {"ok": False, "error_code": "unreachable"}]):
+             self.assertFalse(self.call("/api/cat/rooms?project=1001")[1]["ok"])
+ 
+-    def test_related_rooms_use_cat_client_without_starting_cli_processes(self):
+-        self.board.cat_url = "http://127.0.0.1:8870"
+-        cross_project = {"id": "one", "task_context": {"project_id": "2001"}}
+-        other = {"id": "two"}
+-        with patch("front.paos_front_server.CatClient") as client, patch.object(
+-            self.board, "run_paos", side_effect=AssertionError("room reads should stay in-process")
+-        ):
+-            request = client.return_value.request
+-            request.side_effect = [
+-                {"ok": True, "rooms": [cross_project, other]},
+-                {"ok": True, "room": {"members": [{"home_id": "1001-s001"}]}},
+-                {"ok": True, "room": {"members": [{"home_id": "2001-s009"}]}},
+-            ]
+-            status, body = self.call("/api/cat/rooms?project=1001&home_id=S010")
+-        self.assertEqual(status, 200)
+-        self.assertEqual(body["rooms"], [cross_project])
+-        self.assertEqual(request.call_args_list, [
+-            call("GET", "/api/rooms?home_id=S010"),
+-            call("GET", "/api/rooms/one"),
+-            call("GET", "/api/rooms/two"),
+-        ])
+-
+-    def test_related_rooms_preserve_cat_read_failure(self):
+-        self.board.cat_url = "http://127.0.0.1:8870"
+-        problem = CatActivationProblem("cat_unreachable", "CAT unavailable", {"path": "/api/rooms/one"})
+-        with patch("front.paos_front_server.CatClient") as client:
+-            client.return_value.request.side_effect = [{"ok": True, "rooms": [{"id": "one"}]}, problem]
+-            _, body = self.call("/api/cat/rooms?project=1001")
+-        self.assertEqual(body, {"ok": False, "error_code": "cat_unreachable",
+-                                "error": "CAT unavailable", "details": {"path": "/api/rooms/one"}})
+-
+     def test_invalid_collaboration_status_input_does_not_call_cli(self):
+         with patch.object(self.board, "cat") as cat, patch.object(self.board, "run_paos") as cli:
+             status, value = self.call("/api/collaboration?project=1001&mode=invalid&message_id=original")
+--- a/Core/tests/test_dsh_context.mjs
++++ b/Core/tests/test_dsh_context.mjs
+@@ -10,12 +10,8 @@
+   const signal = new AbortController().signal
+   let serial = 0
+   const createUserMessage = value => ({ ...value, id: 'm' + ++serial, role: 'user' })
+-  const checkpoint = compactionId => createUserMessage({
+-    source: { kind: 'compact-checkpoint', compactionId },
+-    content: [{ type: 'text', text: 'Native summary' }],
+-  })
+   const fixture = {
+-    phaseReads: 0, turnReads: 0, taskReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
++    phaseReads: 0, nativeCalls: 0, compactions: 0, total: 30, window: 100, selectedCost: 5,
+     version: '1:12', task: 'T1', stopFile: false, modelReplied: false,
+   }
+   const agent = { session: { id: 'own-session', deriveMessages: () => surface }, status: 'running',
+@@ -31,7 +27,6 @@
+       assert.equal(actual, agent)
+       assert.equal(agent.status, 'idle')
+       fixture.compactions++
+-      surface.splice(0, surface.length, checkpoint('recovery-27'))
+       return { summarySeq: 27 }
+     } },
+   }
+@@ -42,27 +37,18 @@
+       if (fixture.unbound) throw new Error('Contact does not match')
+       return { stopped: fixture.stopFile, stopFile: 'stop' }
+     },
+-    currentVersion: async path => { assert.equal(path, 'TODO.md'); return fixture.version },
+-    currentTask: async () => { fixture.taskReads++; return fixture.task },
++    currentVersion: async () => fixture.version,
+     stopped: async () => fixture.stopFile,
+-    phase: async (_target, reason, _signal, options) => {
+-      const current = { kind: 'current', path: 'TODO.md', version: fixture.version,
+-        body: 'Original work ' + fixture.task + ' · ' + (fixture.doing || 'old action') }
+-      const role = fixture.role ? [{ kind: 'active_role', path: 'cat-role:room-1', version: fixture.role,
+-        body: 'Role ' + fixture.role }] : []
+-      if (reason === 'turn') {
+-        fixture.turnReads++
+-        return { task_id: fixture.task, authority: 'Latest Current and Task are authoritative.', documents: [current, ...role,
+-          { kind: 'work_guidance', path: 'Guide.md', version: '1', body: 'CLI and library practices' }] }
+-      }
+-      assert.equal(options.stable, true)
++    phase: async () => {
+       fixture.phaseReads++
+       if (fixture.missing) throw new Error('required approval.md missing')
+-      return { task_id: '', documents: [
++      return { task_id: fixture.task, documents: [
++        { kind: 'current', path: 'TODO.md', version: fixture.version, body: 'Original work' },
+         { kind: 'background', path: 'context.md', version: '1', body: 'background tail marker' },
++        ...(fixture.role ? [{ kind: 'active_role', path: 'cat-role:room-1', version: fixture.role, body: 'Role ' + fixture.role }] : []),
+       ] }
+     },
+-    rolesChanged: async () => assert.fail('ordinary steps must not recheck role versions'),
++    rolesChanged: async roles => roles[0].version !== fixture.role,
+     stop: async (_target, event, task, flags) => {
+       stops.push({ event, task, flags })
+       return { action: flags.length ? 'stop' : 'continue', next_action: 'Finish the original work' }
+@@ -86,21 +72,16 @@
+     const stream = hooks.get('llm/stream')(options, async function* () { fixture.nativeCalls++; yield 'model' })
+     return Array.fromAsync(stream)
+   }
+-  return { ctx, fixture, hooks, agent, signal, surface, direct, checkpoint, createUserMessage,
+-    observed, stops, followups, steering, warnings, enter, request }
++  return { ctx, fixture, hooks, agent, signal, surface, direct, observed, stops, followups, steering, warnings, enter, request }
+ }
+ 
+ test('keeps the complete original and reuses a single frame on successive steps', async () => {
+   const h = harness()
+   const entered = await h.enter([h.direct])
+   assert.match(entered[1].content[0].text, /background tail marker$/)
+-  assert.doesNotMatch(entered[1].content[0].text, /old action/)
+-  assert.match(entered[2].content[0].text, /Latest Current and Task are authoritative.*old action/s)
+-  assert.match(entered[3].content[0].text, /CLI and library practices/)
+   assert.deepEqual(await h.request(), ['model'])
+   assert.deepEqual(await h.enter([], 1, 2), [])
+   assert.equal(h.fixture.phaseReads, 1)
+-  assert.equal(h.fixture.turnReads, 1)
+   assert.deepEqual(await h.request(), ['model'])
+   assert.equal(h.observed.at(-1).frameId, entered[1].id)
+   assert.equal(JSON.stringify(h.observed).includes('Do the original task'), false)
+@@ -122,58 +103,39 @@
+ test('reads a new stage after compaction and restores the original input as attributed context', async () => {
+   const h = harness()
+   await h.enter([h.direct])
++  h.surface.length = 0
+   h.hooks.get('session/event')(h.agent.session, { type: 'compaction/summary', data: {} })
+-  assert.deepEqual(await h.enter([], 1, 2), [])
+-  h.surface.splice(0, h.surface.length, h.checkpoint('native-1'))
+-  const added = await h.enter([], 1, 3)
++  const added = await h.enter([], 1, 2)
+   assert.equal(h.fixture.phaseReads, 2)
+   assert.equal(added[0].source.kind, 'paoe-context')
+-  assert.equal(added.at(-1).source.originalId, h.direct.id)
++  assert.equal(added[1].source.originalId, h.direct.id)
+   await h.request()
+   h.fixture.version = '2:13'
+   h.fixture.missing = true
+-  assert.deepEqual(await h.enter([], 1, 4), [])
+-  assert.equal(h.fixture.phaseReads, 2)
+-  h.surface.unshift(h.checkpoint('manual-2'))
+-  await assert.rejects(h.enter([], 1, 5), /approval.md/)
++  await assert.rejects(h.enter([], 1, 3), /approval.md/)
+ })
+ 
+ test('recovery only runs at idle once and retains the same task and model selection', async () => {
+   const h = harness()
+   await h.enter([h.direct])
+-  h.fixture.task = 'T2'
+   h.fixture.total = 150
+   await assert.rejects(h.request(), /after idle/)
+   assert.equal(h.fixture.compactions, 0)
+   const stopping = h.hooks.get('agent/turn-stopping')
+   await stopping({ agent: h.agent, turn: 1, signal: h.signal })
+-  assert.deepEqual(h.stops, [{ event: 'dsh:own-session:1', task: '', flags: ['--presence-only'] }])
++  assert.deepEqual(h.stops, [{ event: 'dsh:own-session:1', task: 'T1', flags: ['--presence-only'] }])
+   assert.equal(h.steering.length, 0)
+   h.agent.status = 'idle'
+   h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
+   await nextTick()
+   assert.equal(h.fixture.compactions, 1)
+   assert.equal(h.followups.length, 1)
+-  assert.match(h.followups[0].content[0].text, /T2/)
++  assert.match(h.followups[0].content[0].text, /T1/)
+   await h.enter(h.followups, 2)
+   await assert.rejects(h.request(), /recovery: owner/)
+   h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
+   await nextTick()
+   assert.equal(h.fixture.compactions, 1)
+-})
+-
+-test('an idle recovery is cancelled if current responsibility has moved', async () => {
+-  const h = harness()
+-  await h.enter([h.direct])
+-  h.fixture.total = 150
+-  await assert.rejects(h.request(), /after idle/)
+-  h.fixture.task = 'T2'
+-  h.agent.status = 'idle'
+-  h.hooks.get('agent/status')({ agent: h.agent, status: 'idle' })
+-  await nextTick()
+-  assert.equal(h.fixture.compactions, 0)
+-  assert.equal(h.followups.length, 0)
+-  assert.equal(h.fixture.phaseReads, 1)
+ })
+ 
+ test('a Web agent uses its retained preset compactor, independently of the Host service', async () => {
+@@ -237,13 +199,10 @@
+   await h.enter([h.direct])
+   await h.request()
+   const handle = h.hooks.get('agent/turn-stopping'), event = { agent: h.agent, turn: 1, signal: h.signal }
+-  h.fixture.task = 'T2'
+   await handle(event)
+   await handle(event)
+   assert.equal(h.steering.length, 1)
+   assert.deepEqual(h.stops.map(s => s.flags), [[], ['--reentry']])
+-  assert.deepEqual(h.stops.map(s => s.task), ['T2', 'T2'])
+-  assert.equal(h.fixture.phaseReads, 1)
+   h.fixture.stopFile = true
+   await handle(event)
+   assert.deepEqual(h.stops.at(-1).flags, ['--presence-only'])
+@@ -279,7 +238,7 @@
+   assert.equal(h.observed.at(-1).contextWindow, null)
+ })
+ 
+-test('a new action, Task and role refresh current facts without repeating guidance or the whole frame', async () => {
++test('a registered role update reloads the new text while an unchanged role reuses the current frame', async () => {
+   const h = harness()
+   h.fixture.role = '1'
+   await h.enter([h.direct])
+@@ -287,56 +246,7 @@
+   assert.equal((await h.enter([], 1, 2)).length, 0)
+   assert.equal(h.fixture.phaseReads, 1)
+   h.fixture.role = '2'
+-  h.fixture.doing = 'new action'
+-  h.fixture.task = 'T2'
+-  h.fixture.version = '2:13'
+-  const [work] = await h.enter([], 1, 3)
+-  assert.equal(work.source.kind, 'paoe-turn')
+-  assert.match(work.content[0].text, /T2 · new action/)
+-  assert.match(work.content[0].text, /Role 2/)
+-  assert.deepEqual(await h.enter([], 1, 4), [])
+-  const input = h.createUserMessage({ source: { kind: 'user' }, content: h.direct.content })
+-  assert.deepEqual(await h.enter([input], 2, 1), [input])
+-  await h.request()
+-  assert.equal(h.observed.at(-1).task, 'T2')
+-  assert.equal(h.fixture.phaseReads, 1)
+-  assert.equal(h.fixture.taskReads, 0)
+-  h.surface.push(h.checkpoint('manual-with-old-frame'))
+-  const [updated] = await h.enter([], 2, 2)
+-  assert.doesNotMatch(updated.content[0].text, /Role 2/)
++  const [updated] = await h.enter([], 1, 3)
++  assert.match(updated.content[0].text, /Role 2/)
+   assert.equal(h.fixture.phaseReads, 2)
+-  h.hooks.get('session/event')(h.agent.session, { type: 'compaction/summary', data: {} })
+-  assert.deepEqual(await h.enter([], 2, 3), [])
+-  assert.equal(h.fixture.phaseReads, 2)
+-})
+-
+-test('resume uses a legacy visible frame and detects a later persisted compact checkpoint once', async () => {
+-  const h = harness()
+-  const [, frame] = await h.enter([h.direct])
+-  const { checkpoints: _, ...legacy } = frame.source
+-  h.surface.splice(1, 1, { ...frame, source: { ...legacy, task: 'RETIRED-TASK' },
+-    content: [{ type: 'text', text: 'Retired Current and Task stay in native history' }] })
+-  h.fixture.task = 'T2'
+-  const resume = () => {
+-    h.hooks.get('agent/disposed')({ agent: h.agent })
+-    h.hooks.get('agent/created')({ agent: h.agent, source: 'resume' })
+-  }
+-  resume()
+-  const [turn] = await h.enter([], 2, 2)
+-  assert.equal(turn.source.kind, 'paoe-turn')
+-  assert.match(turn.content[0].text, /Latest Current and Task are authoritative.*T2/s)
+-  assert.equal(h.surface[1].source.task, 'RETIRED-TASK')
+-  assert.equal(h.fixture.phaseReads, 1)
+-  await h.request()
+-  assert.equal(h.observed.at(-1).task, 'T2')
+-  h.surface.push(h.checkpoint('manual-1'))
+-  await h.enter([], 2, 3)
+-  assert.equal(h.fixture.phaseReads, 2)
+-  h.surface.unshift(h.checkpoint('manual-2'))
+-  resume()
+-  const [newFrame] = await h.enter([], 3, 2)
+-  assert.deepEqual(newFrame.source.checkpoints, ['manual-2', 'manual-1'])
+-  resume()
+-  assert.deepEqual(await h.enter([], 4, 2), [])
+-  assert.equal(h.fixture.phaseReads, 3)
+-})
++})
+--- a/Core/tests/test_dsh_core_pair.py
++++ b/Core/tests/test_dsh_core_pair.py
+@@ -29,16 +29,6 @@
+             install = root / "installation.json"
+             numbers = root / "numbers.json"
+             numbers.write_text('{"3997-s001":"S841"}', encoding="utf-8")
+-            workflow = root / "workflow"
+-            workflow.mkdir()
+-            (workflow / "organization.md").write_text(
+-                "# File organization\n\n## Filing steps\n\nFILING-SOURCE-END\n\n## Other steps\n\nOMIT-FROM-TURN\n",
+-                encoding="utf-8",
+-            )
+-            (root / "libraries.json").write_text(json.dumps({
+-                "schema": "paos-library-roots/v1", "workflow_root": str(workflow),
+-                "skill_root": str(root / "skill"),
+-            }), encoding="utf-8")
+             write_installation_descriptor(
+                 install,
+                 source_root=str(SCRIPTS.parent),
+@@ -65,9 +55,7 @@
+                     objective="Review the guide",
+                     next_action="Continue the original task",
+                     context_refs=["task:T1"],
+-                    tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END"),
+-                           dict(id="T2", state="todo", title="TASK-SWITCHED-END",
+-                                source_refs=["workflow:organization.md#Filing steps"])],
++                    tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END")],
+                 ),
+                 encoding="utf-8",
+             )
+@@ -106,12 +94,9 @@
+                 encoding="utf-8",
+             )
+             self.assertEqual(bound.returncode, 0, bound.stdout + bound.stderr)
+-            current_task = [*cli, "context", "current-task", "S841"]
+-            result = subprocess.run(current_task, capture_output=True, encoding="utf-8", check=True)
+-            self.assertEqual(json.loads(result.stdout), {"ok": True, "task_id": "T1"})
+             runner = Path(__file__).with_name("dsh_host_pair.mjs")
+             result = subprocess.run(
+-                ["node", str(runner), str(install), sys.executable, str(home / "TODO.md")],
++                ["node", str(runner), str(install), sys.executable],
+                 capture_output=True,
+                 encoding="utf-8",
+                 timeout=40,
+@@ -119,9 +104,7 @@
+             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+             trace_file = root / "Data/runtime/dsh-context/S841/events.jsonl"
+             rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+-            self.assertEqual([r["action"] for r in rows].count("request_checked"), 4)
+-            self.assertEqual([r["task"] for r in rows if r["action"] == "request_checked"], ["T1", "T2", "T2", "T2"])
+-            self.assertEqual([r["reason"] for r in rows if r["action"] == "originals_read"],
+-                             ["resume", "compact"])
+-            self.assertEqual([r["task"] for r in rows if r["action"] == "turn_context_read"], ["T1", "T2", "T2"])
++            self.assertEqual([r["action"] for r in rows].count("request_checked"), 2)
++            self.assertEqual([r["action"] for r in rows].count("originals_read"), 1)
++            self.assertEqual(rows[-1]["task"], "T1")
+             self.assertNotIn("SYNTHETIC-BACKGROUND-END", trace_file.read_text(encoding="utf-8"))
+--- a/Core/tests/test_obsidian_bridge.py
++++ b/Core/tests/test_obsidian_bridge.py
+@@ -80,6 +80,50 @@
+         self.assertEqual(status, 422)
+         self.assertEqual(mismatch["error_code"], "project_scope_mismatch")
+ 
++    def test_search_defaults_to_vault_and_verifies_originals(self):
++        original = self.vault / "INDEX.md"
++        original.write_text("# PAOE", encoding="utf-8")
++        rows = [{"file": str(original), "line": 1, "snippet": "# PAOE"},
++                {"file": "qmd://project-1001/Moved.md", "title": "Moved"}]
++        with patch("paos_context_search.query_qmd", return_value=rows) as query:
++            status, value = self.call("GET", "/api/search?q=PAOE")
++            query.assert_called_once()
++            self.assertEqual(query.call_args.args[1:], ("project-1001", "PAOE", "lexical", 8))
++        self.assertEqual(status, 200)
++        self.assertTrue(value["complete"])
++        self.assertEqual(value["results"][0]["vault_path"], "INDEX.md")
++        self.assertEqual(value["results"][0]["sections"][0]["line"], 1)
++        self.assertEqual(value["results"][1]["availability"], "index_only")
++        self.assertIsNone(value["results"][1]["vault_path"])
++
++    def test_system_bridge_search_defaults_to_system(self):
++        source = Path(self.board.installation["source_root"]).resolve()
++        system = source.parents[2]
++        with patch("paos_context_search.query_qmd", return_value=[]) as query:
++            status, value = self.call("GET", "/api/search?q=guide", vault=system)
++            query.assert_called_once()
++            self.assertEqual(query.call_args.args[1:], ("system", "guide", "lexical", 8))
++        self.assertEqual(status, 200)
++        self.assertTrue(value["complete"])
++
++    def test_search_distinguishes_invalid_scope_empty_and_unavailable(self):
++        from paos_context_search import QmdUnavailable
++
++        with patch("paos_context_search.query_qmd", return_value=[]) as query:
++            self.assertEqual(self.call("GET", "/api/search?q=hello&project=2001")[0], 422)
++            self.assertEqual(self.call("GET", "/api/search?q=hello&mode=unknown")[0], 422)
++            self.assertEqual(self.call("GET", "/api/search?q=%0Ahello")[0], 422)
++            query.assert_not_called()
++            status, empty = self.call("GET", "/api/search?q=hello")
++        self.assertEqual(status, 200)
++        self.assertEqual(empty["results"], [])
++        self.assertTrue(empty["complete"])
++        with patch("paos_context_search.query_qmd", side_effect=QmdUnavailable("offline")):
++            status, offline = self.call("GET", "/api/search?q=hello")
++        self.assertEqual(status, 503)
++        self.assertFalse(offline["complete"])
++        self.assertEqual(offline["coverage"][0]["reason"], "offline")
++
+     def test_layout_save_is_current_project_only(self):
+         status, saved = self.call("PUT", "/api/layout",
+                                   {"layout": {"nodes": {"1001-s001": {"x": 10, "y": 20}},
