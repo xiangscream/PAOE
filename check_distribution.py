@@ -14,6 +14,12 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_wake_delivery.WakeDeliveryTests.test_bridge_cross_project_and_rooter_retry_only_definite_refusals",
+    "test_wake_delivery.WakeDeliveryTests.test_bridge_rejects_other_senders_sources_and_claimed_or_handled_mail",
+    "test_wake_delivery.WakeDeliveryTests.test_bridge_changed_binding_stop_and_uncertain_do_not_retry",
+    "test_wake_delivery.WakeDeliveryTests.test_bridge_prior_mint_claim_keeps_original_refusal_and_request_id",
+    "test_wake_delivery.WakeDeliveryTests.test_bridge_busy_mint_bundle_does_not_authorize_a_separate_send",
+    "test_wake_delivery.WakeDeliveryTests.test_bridge_retry_reserves_before_native_reentry",
     "test_task_links.LinkTests.test_lines_multiple_focus_waits_and_no_mail",
     "test_task_links.LinkTests.test_lines_index_scoped_rooter_and_removed_pointer",
     "test_task_links.LinkTests.test_transfer_one_job_and_read_only_fyi",
