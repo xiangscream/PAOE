@@ -241,12 +241,15 @@ class ContentWatcher:
                 self.streams.pop(root).close()
             self.retry_at.pop(root, None)
             self.identities.pop(root, None)
+        opened = False
         for root in sorted(extra - existing):
             try:
                 self.connect(root)
+                opened = True
             except OSError as exc:
                 self.retry_at[root] = now + 1
                 self.emit({"event": "disconnected", "root": str(root), "error": str(exc)})
+        return opened
 
     def wait_for_journal(self, error):
         self.emit({"event": "mint_deferred", "error": str(error), "retry_seconds": 1})
@@ -271,8 +274,8 @@ class ContentWatcher:
             self.rules.refresh()
         if self.mint is not None:
             self.poll_mint(now, refresh=True)
-        self.subscribe_rules(now)
-        if self.mint is not None:
+        opened = self.subscribe_rules(now)
+        if self.mint is not None and opened:
             # Re-read after subscriptions are queued; a save between the first
             # snapshot and opening a directory handle must not be lost.
             self.mint.invalidate()
@@ -380,7 +383,8 @@ class ContentWatcher:
             if path not in self.pending:
                 self.read_delays.pop(path, None)
         if self.mint is not None and now >= self.journal_due:
-            if self.mint.dirty:
+            # A registered TODO edit needs no registry or directory resubscription.
+            if self.mint.dirty and not self.mint.changed_homes:
                 self.refresh_rules(now)
             self.poll_mint(now)
 

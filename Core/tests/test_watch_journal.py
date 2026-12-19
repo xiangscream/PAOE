@@ -49,6 +49,27 @@ class WatchJournalTests(TestCase):
             self.w.pending[p] = 0
         self.w.step()
 
+    def test_watcher_step_keeps_todo_edits_local_and_rechecks_new_subscriptions(self):
+        from types import SimpleNamespace
+        root = self.f.f.vault.parent
+        path = self.f.path / "TODO.md"
+        watcher = ContentWatcher(SimpleNamespace(watch_roots=[root], allows=lambda path: False),
+                                 mint=self.runner)
+        watcher.streams[root] = SimpleNamespace(poll=lambda: [path])
+        watcher.identities[root] = root.stat().st_ino
+        path.write_text(path.read_text("utf8").replace("Real responsibility", "Edited"), encoding="utf8")
+        with patch.object(paos_mint, "home_todo", wraps=paos_mint.home_todo) as read, \
+             patch.object(paos_mint, "ledger", side_effect=AssertionError("unnecessary write")), \
+             patch.object(watcher, "subscribe_rules", side_effect=AssertionError("unnecessary subscription")):
+            watcher.step()
+        read.assert_called_once_with(self.runner.homes[self.f.ident])
+        self.assertEqual(self.runner.docs[self.f.ident]["tasks"][0]["title"], "Edited")
+        self.f.wake.assert_not_called()
+        for opened in (False, True):
+            with patch.object(watcher, "subscribe_rules", return_value=opened):
+                watcher.refresh_rules(0)
+                self.assertEqual(self.runner.dirty, opened)
+
     def test_idle_timer_and_claimed_sleep_turn_read_without_a_writer(self):
         f = self.f
         store = contact_store_path(f.f.install)
