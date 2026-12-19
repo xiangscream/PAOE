@@ -59,10 +59,14 @@ def _apply(doc, task, req, marker):
     task["source_refs"] = with_refs(
         task["source_refs"], [marker, *req["intents"], *req["artifacts"][1:]]
     )
+    if task.get("plan"):
+        task["plan"] = req["next"] or ""
     current = doc["current"]
     anchor = "task:" + task["id"]
     if req["current"] or anchor in current["context_refs"]:
         if anchor not in current["context_refs"]:
+            from paos_todo import focus_task
+            focus_task(doc, task)
             current["objective"] = task["title"]
             remaining = [ref for ref in current["context_refs"] if not ref.startswith("task:")]
             current["context_refs"] = with_refs([anchor, *req["intents"]], remaining)
@@ -148,7 +152,7 @@ def deliver(
             for source, info in sources.items():
                 if original_version(Path(source)) != info["version"]:
                     raise ValueError(f"阶段登记后原件已变：{source}")
-            write_todo(path, render(doc), expected_fingerprint=before)
+            write_todo(path, doc, expected_fingerprint=before)
         for source, info in sources.items():
             record_version(db, source, info["version"], info["kind"], "stage")
             if not fresh:

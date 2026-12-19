@@ -4,9 +4,10 @@ from contextlib import contextmanager
 from pathlib import Path
 import errno
 import os
+import sqlite3
 import time
 
-from paos_content import changes_db, record_version, snapshot_original
+from paos_content import JournalBusy, changes_db, mint_journal_wait, record_version, snapshot_original
 from paos_agents_common import project_roots
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_library import load_library_roots
@@ -148,6 +149,8 @@ class ContentWatcher:
         self.settle_seconds = settle_seconds
         self.streams, self.pending, self.retry_at = {}, {}, {}
         self.read_delays = {}
+        self.journal_due = 0.0
+        self.stop = None
         self.identities = {}
         self.next_health = 0.0
         self.rules = rules
@@ -173,7 +176,8 @@ class ContentWatcher:
 
     def reconcile(self, paths):
         seen = set()
-        for selected in paths:
+        remaining = iter(paths)
+        for selected in remaining:
             try:
                 for file in self.scope.originals(selected, defer=self.defer_read):
                     if file in seen:
@@ -198,8 +202,20 @@ class ContentWatcher:
                     if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
                         self.pending[file] = time.monotonic() + self.settle_seconds
                         continue
-                    with changes_db(self.scope.data) as db:
-                        record_version(db, str(file), version, "original", "watcher", body=body)
+                    try:
+                        with changes_db(self.scope.data) as db:
+                            record_version(db, str(file), version, "original", "watcher", body=body)
+                    except sqlite3.OperationalError as error:
+                        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                            raise
+                        # A failed directory scan also owns its unvisited children.
+                        # Replay the original selection, never the stale bytes.
+                        self.journal_due = time.monotonic() + 1
+                        self.pending[selected] = self.journal_due
+                        self.pending.update(dict.fromkeys(remaining, self.journal_due))
+                        self.emit({"event": "journal_deferred", "path": str(file),
+                                   "error": str(error), "retry_seconds": 1})
+                        return
                     if self.read_delays.pop(file, None):
                         self.emit({"event": "read_recovered", "path": str(file)})
             except FileNotFoundError:
@@ -225,23 +241,44 @@ class ContentWatcher:
                 self.streams.pop(root).close()
             self.retry_at.pop(root, None)
             self.identities.pop(root, None)
+        opened = False
         for root in sorted(extra - existing):
             try:
                 self.connect(root)
+                opened = True
             except OSError as exc:
                 self.retry_at[root] = now + 1
                 self.emit({"event": "disconnected", "root": str(root), "error": str(exc)})
+        return opened
+
+    def wait_for_journal(self, error):
+        self.emit({"event": "mint_deferred", "error": str(error), "retry_seconds": 1})
+        return self.stop is not None and not self.stop.wait(1)
+
+    def poll_mint(self, now, *, refresh=False):
+        if now < self.journal_due:
+            return
+        try:
+            with mint_journal_wait(self.wait_for_journal):
+                if refresh:
+                    self.mint.refresh()
+                else:
+                    self.mint.step(monotonic=now)
+        except JournalBusy:
+            # Stop or a single nonresident step. Preserve existing reservations.
+            self.mint.invalidate()
+            self.journal_due = time.monotonic() + 1
 
     def refresh_rules(self, now):
         if self.rules is not None:
             self.rules.refresh()
         if self.mint is not None:
-            self.mint.refresh()
-        self.subscribe_rules(now)
-        if self.mint is not None:
+            self.poll_mint(now, refresh=True)
+        opened = self.subscribe_rules(now)
+        if self.mint is not None and opened:
             # Re-read after subscriptions are queued; a save between the first
             # snapshot and opening a directory handle must not be lost.
-            self.mint.dirty = True
+            self.mint.invalidate()
 
     def sync_rules(self, now):
         result, retry = self.rules.reconcile(apply=True)
@@ -255,7 +292,7 @@ class ContentWatcher:
 
     def reconcile_root_event(self, root, now):
         if self.mint is not None:
-            self.mint.dirty = True
+            self.mint.invalidate()
         if root in self.content_roots:
             self.pending[root] = now
         self.schedule_rules_for_root(root, now)
@@ -285,7 +322,7 @@ class ContentWatcher:
                 self.sync_rules(time.monotonic())
             self.reconcile(sorted(self.content_roots & self.streams.keys()))
             if self.mint is not None:
-                self.mint.step()
+                self.poll_mint(time.monotonic())
             self.emit({"event": "ready"})
             started = True
         finally:
@@ -338,17 +375,18 @@ class ContentWatcher:
         if self.rules_due is not None and self.rules_due <= now:
             self.refresh_rules(now)
             self.sync_rules(now)
-        due = [p for p, deadline in self.pending.items() if deadline <= now]
+        due = [p for p, deadline in self.pending.items() if deadline <= now and now >= self.journal_due]
         for path in due:
             del self.pending[path]
         self.reconcile(due)
         for path in due:
             if path not in self.pending:
                 self.read_delays.pop(path, None)
-        if self.mint is not None:
-            if self.mint.dirty:
+        if self.mint is not None and now >= self.journal_due:
+            # A registered TODO edit needs no registry or directory resubscription.
+            if self.mint.dirty and not self.mint.changed_homes:
                 self.refresh_rules(now)
-            self.mint.step(monotonic=now)
+            self.poll_mint(now)
 
     def close(self):
         errors = []
@@ -362,6 +400,7 @@ class ContentWatcher:
             raise OSError("; ".join(errors))
 
     def run(self, stop):
+        self.stop = stop
         with single_watcher(self.scope.data):
             self.start()
             try:

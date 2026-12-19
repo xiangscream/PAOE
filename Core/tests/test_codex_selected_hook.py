@@ -246,7 +246,12 @@ class SelectedHookTests(unittest.TestCase):
                                  'receiver_prepare_skipped: original_desktop_environment_missing')
                 original = result['hookSpecificOutput']['additionalContext']
                 self.assertIn('PAOE 本次必读原文', original)
-                self.assertIn('Original entry', original)
+                if event['hook_event_name'] == 'SessionStart':
+                    self.assertIn('Original entry', original)
+                else:
+                    self.assertIn('Original work', original)
+                    self.assertIn('[navigation]', original)
+                    self.assertNotIn('Original entry', original)
                 self.assertIn('orient 3002 S010 --resume', original)
         records = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual(len(records), 4)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from paos_attention_service import AttentionServiceProblem, read_history_input, read_source_status
 from paos_mail import MailProblem, dispatch_status
-from paos_todo import parse_todo, render_todo, write_todo
+from paos_todo import parse_todo, write_todo
 
 
 def handoff_status(root, message_id, resolve_home, installation_file=None):
@@ -102,11 +102,7 @@ def track_sent_mail(root, project_id, message_id, home, task_id, resolve_home,
         if assign and task["state"] in {"done", "cancelled"}:
             raise MailProblem("assignment_closed", "已结束主线不能新增分工")
         task["source_refs"].extend(added)
-        body = render_todo(
-            home_kind=todo["home_kind"], home_id=todo["home_id"], project_id=todo["project_id"],
-            pinned=todo["pinned"], tasks=todo["tasks"], **todo["current"],
-        )
-        write_todo(path, body, expected_fingerprint=hashlib.sha256(raw).hexdigest())
+        write_todo(path, todo, expected_fingerprint=hashlib.sha256(raw).hexdigest())
     return {"task_id": task_id, "source_ref": ref, "linked": True,
             "changed": changed, "dispatch": dispatch}
 

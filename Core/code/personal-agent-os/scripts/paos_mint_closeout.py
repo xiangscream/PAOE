@@ -76,9 +76,22 @@ def _retire(db, home, task_id, generation):
                (home, event_key(task_id, generation)))
 
 
-def observer_snapshot(data, home):
+def observer_snapshot(data, home, *, previous=None):
     from paos_mint import home_todo, ledger
 
+    if previous is not None:
+        doc = home_todo(home)
+        # A CLI close and an editor reopen can coalesce into one file event.
+        # Compare with the durable transition, not just the last in-memory copy.
+        with read_changes_db(data) as db:
+            saved = _lookup(db, home["home_id"], SNAPSHOT) if db is not None else None
+        if saved:
+            states = {key: state for key, (state, _) in json.loads(saved["receipt"]).items()
+                      if state != "absent"}
+            if states == {t["id"]: t["state"] for t in doc["tasks"]}:
+                return doc
+
+    # Re-read under the ledger transaction only for a possible transition.
     with ledger(data) as db:
         db.execute("BEGIN IMMEDIATE")
         doc = home_todo(home)
@@ -198,7 +211,7 @@ def render_hints(hints):
 def wake_pending(data, installation, home, wake=None):
     """Use the original session and record a known refusal separately from an unknown send."""
     from paos_mint import home_todo, ledger
-    from paos_presence import bound_target, read_record
+    from paos_presence import bound_target, read, read_record
     from paos_todo import TodoProblem
     from paos_wake_delivery import deliver
 
@@ -208,6 +221,9 @@ def wake_pending(data, installation, home, wake=None):
         return None
     ident = home["home_id"]
     session = binding["session_id"]
+    current = read(data, ident, session)
+    if not current or current["state"] != "sleeping":
+        return None
     with ledger(data) as db:
         db.execute("BEGIN IMMEDIATE")
         presence = read_record(db, ident, session)

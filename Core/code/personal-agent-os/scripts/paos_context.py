@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from paos_guide_paths import guide_path
-from paos_todo import TodoProblem, parse_todo
+from paos_todo import TodoProblem, parse_todo, task_header_id
 from paos_workstation import posix_windows_drive_locator
 
 
@@ -22,7 +22,7 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NON_GUIDANCE_PAGES = {"readme.md", "system-overview.md", "migration-map.md", "extensions.md"}
 
 
-def guidance_text(text, section="", *, ssot_only=False):
+def guidance_text(text, section="", *, ssot_only=False, original=False):
     """Select an original section and, in marked documents, its rule blocks."""
     headings, blocks = [], []
     fence = None
@@ -42,13 +42,17 @@ def guidance_text(text, section="", *, ssot_only=False):
         elif heading := _HEADING.match(line):
             headings.append((index, len(heading[1]), heading[2]))
     if section:
-        match = next((row for row in headings if row[2] == section), None)
-        if match is None:
+        matches = [row for row in headings if row[2] == section]
+        if len(matches) != 1:
+            if original:
+                raise ValueError("section_ambiguous" if matches else "section_missing")
             return ""
-        start, level, _ = match
+        start, level, _ = matches[0]
         end = next((i for i, n, _ in headings if i > start and n <= level), len(lines))
     else:
         start, end = 0, len(lines)
+    if original:
+        return "".join(lines[start:end]).rstrip()
     if not blocks and not (fence and fence[2]):
         if ssot_only:
             return ""
@@ -126,7 +130,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         root = Path(guide_root).resolve()
         guide_roots = [root, root.with_name("Guide-Experiment")]
     rooter = home["home_kind"] == "rooter"
-    turn = reason == "turn"
+    turn = reason in {"turn", "request"}
     documents, missing, references, omitted = [], [], [], []
     result = {
         "schema": "paoe-context/v1",
@@ -167,6 +171,13 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         if kind in {"guide", "home_rules", "work_lead", "work_guidance"} or any(
                 path.resolve().is_relative_to(root) for root in guide_roots):
             body = guidance_text(text, section)
+        elif section:
+            # Business originals include prose, even when they quote a rule block.
+            try:
+                body = guidance_text(text, section, original=True)
+            except ValueError as exc:
+                issues.append({"kind": kind, "path": str(path), "section": section, "reason": str(exc)})
+                return ""
         else:
             body = transform(text) if transform else text
         if not body.strip():
@@ -233,14 +244,9 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                 else:
                     if not stable:
                         rows = _section(todo_text, "# Tasks").splitlines(keepends=True)[1:]
-                        start = next(
-                            i
-                            for i, row in enumerate(rows)
-                            if re.match(r"^- \[[ /?x-]\] \*\*" + re.escape(task_id) + r"\*\* · ", row)
-                        )
-                        end = next(
-                            (i for i in range(start + 1, len(rows)) if rows[i].startswith("- [")), len(rows)
-                        )
+                        start = next(i for i, row in enumerate(rows) if task_header_id(row) == task_id)
+                        end = next((i for i in range(start + 1, len(rows)) if task_header_id(rows[i])),
+                                   len(rows))
                         documents.append(
                             {
                                 "kind": "task",
@@ -250,7 +256,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                             }
                         )
                     related += task["source_refs"]
-                    if not turn and any(ref.startswith("team-plan:") for ref in task["source_refs"]):
+                    if any(ref.startswith("team-plan:") for ref in task["source_refs"]):
                         read("work_lead", project / "WORK-LEAD.md")
     if turn:
         references.extend(dict.fromkeys(ref for ref in related if not ref.startswith("task:")))
@@ -333,7 +339,6 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                 {"kind": "input", "path": locator, "reason": "text_original_required"}
             )
             continue
-        guide_input = any(path.is_relative_to(root) for root in guide_roots)
-        read("input", path, optional=locator not in sources, section=unquote(anchor) if guide_input else "")
+        read("input", path, optional=locator not in sources, section=unquote(anchor))
     result["ok"] = not missing
     return result

@@ -36,8 +36,18 @@ jobs:
           node node_modules/vue-tsc/bin/vue-tsc.js -p ../../obsidian/tsconfig.json --noEmit
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node build-obsidian.mjs
+      - name: Rebuild the project board from its public source
+        run: |
+          node Core/obsidian/board/build.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 Core/tests/board/verify.py
       - name: Compiled web and Obsidian frontends match source
-        run: git diff --exit-code -- Core/front/dist Core/obsidian
+        run: |
+          git diff --exit-code -- Core/front/dist Core/obsidian
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (git ls-files --others --exclude-standard Core/obsidian/paoe-board-readonly) {
+            throw "Missing plugin files in the committed distribution"
+          }
       - name: System release and isolated upgrade contracts
         run: python -B -m unittest discover -s tests -v
 

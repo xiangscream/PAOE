@@ -174,7 +174,7 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
             task["acceptance_refs"], [args.basis, *carried.values(), "accepted-task:" + args.task])
     current_updated = finish_current(doc["current"], task, evidence)
     if not accepted or current_updated:
-        candidate = render(doc)
+        render(doc)  # Validate before committing the acceptance in CAT.
     if team is not None and team["accepted"] is None:
         if team["plan"]["version"] != plan_view(home, staff, task)["plan"]["version"]:
             raise ValueError("验收时计划范围已变化")
@@ -188,7 +188,7 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
     hints = {}
     if not accepted or current_updated:
         try:
-            hints = write_todo(path, candidate, expected_fingerprint=before,
+            hints = write_todo(path, doc, expected_fingerprint=before,
                                closeout_data=data, accepted_task=args.task if team is not None else "")
         except (TodoProblem, OSError) as error:
             if team is None:

@@ -496,6 +496,29 @@ class MintTests(unittest.TestCase):
         self.assertEqual(result[0]['home'], 'rooter-001')
         self.wake.assert_called_once()
 
+    def test_edit_refreshes_one_home_without_writing_and_overflow_rescans(self):
+        import paos_mint
+        from unittest.mock import patch
+        runner = self.runner()
+        runner.refresh()
+        before = set(runner.docs)
+        path = self.path / "TODO.md"
+        path.write_text(path.read_text(encoding="utf8").replace("Real responsibility", "New wording"), encoding="utf8")
+        runner.changed(path)
+        with patch.object(paos_mint, "home_todo", wraps=paos_mint.home_todo) as read, \
+             patch.object(paos_mint, "ledger", side_effect=AssertionError("unexpected ledger write")):
+            runner.refresh()
+            read.assert_called_once_with(runner.homes[self.ident])
+        self.assertEqual(before, set(runner.docs))
+        self.assertEqual(runner.docs[self.ident]["tasks"][0]["title"], "New wording")
+        runner.changed(path)
+        runner.invalidate()
+        runner.changed(path)
+        with patch.object(paos_mint, "registered_homes", wraps=paos_mint.registered_homes) as inventory:
+            runner.refresh()
+            inventory.assert_called_once()
+        self.wake.assert_not_called()
+
     def test_observer_routes_only_registered_todo_and_keeps_content_exclusion(self):
         runner = self.runner()
         runner.refresh()
@@ -939,15 +962,16 @@ class MintObserverTests(unittest.TestCase):
         at = datetime.now(timezone.utc) + timedelta(seconds=1)
         arrange(ref, 'RUN', ident='TIMER', at=at.isoformat(), source='original.md',
                 guidance={'note': 'Read the timed original'})
-        f.wait_for(lambda: wake.call_count == 1, watcher)
-        self.assertGreaterEqual(datetime.now(timezone.utc), at)
-        self.assertIn('Read the timed original', wake.call_args.args[2])
-
+        f.wait_for(lambda: datetime.now(timezone.utc) >= at, watcher)
+        watcher.step()
+        wake.assert_not_called()
         report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
-        f.wait_for(lambda: wake.call_count == 2, watcher)
+        f.wait_for(lambda: wake.call_count == 1, watcher)
+        # Both points belong to this boundary and share one native submission.
+        self.assertIn('Read the timed original', wake.call_args.args[2])
         self.assertIn('休眠接续', wake.call_args.args[2])
         watcher.step()
-        self.assertEqual(wake.call_count, 2)
+        wake.assert_called_once()
 
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
         from paos_content import list_changes

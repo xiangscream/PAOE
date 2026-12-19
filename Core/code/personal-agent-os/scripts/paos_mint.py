@@ -20,15 +20,24 @@ from paos_guidance import (
 )
 from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
-from paos_stage import task_snapshot, render
+from paos_stage import task_snapshot
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
-from paos_wake_delivery import deliver, prior_reminder, target_for_home
+from paos_wake_delivery import deferred_mail, deliver, prior_reminder, target_for_home
 from paos_contact import load_native_targets
 
 
 def event_fields(item):
     """Keep the exact pre-guidance ledger key and transition signature."""
     return {key: value for key, value in item.items() if key not in GUIDANCE_FIELDS}
+
+
+def task_plan(doc, task_id):
+    task = next((item for item in doc['tasks'] if item['id'] == task_id), None)
+    if task and task.get('plan'):
+        return task['plan']
+    current = doc['current']
+    anchors = [ref for ref in current['context_refs'] if ref.startswith('task:')]
+    return current['next_action'] if anchors == ['task:' + task_id] else ''
 
 
 def prompt_prefix(home):
@@ -70,6 +79,16 @@ def ledger(data):
             status TEXT NOT NULL, receipt TEXT NOT NULL,
             PRIMARY KEY(target_home,checkpoint_id))''')
         yield db
+
+
+def read_checkpoint(data, home, key):
+    """An idle poll must not create a ledger or reserve a writer slot."""
+    with read_changes_db(data) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='mint_runs'").fetchone():
+            return None
+        row = db.execute('SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                         (home, key)).fetchone()
+        return json.loads(row[0]) if row else None
 
 
 def sleep_turn_key(session, generation):
@@ -193,6 +212,10 @@ def finish(data, home, key, receipt, *, release=()):
 def observe_transition(data, home, key, signature):
     """Identify observed transitions, including A→B→A, across host restarts."""
     observation = 'observed:' + key
+    seen = read_checkpoint(data, home, observation)
+    if seen and seen['signature'] == signature:
+        return pack(['todo-transition', seen['generation']])
+    # Only a transition needs a write. Recheck after acquiring the lock.
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
@@ -259,7 +282,7 @@ def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False
             if task['state'] in {'done', 'cancelled'}:
                 raise ValueError('已结束Task不能登记新的续工检查点')
             task['checkpoints'].append(proposed)
-    write_todo(path, render(doc), expected_fingerprint=before)
+    write_todo(path, doc, expected_fingerprint=before)
     return {'ok': True, 'task_id': task_id, 'checkpoint_id': ident}
 
 
@@ -279,14 +302,24 @@ class MintRunner:
         self.emit = lambda event: emit({'event': 'mint', **event})
         self.paused = {resolve_home_by_registry(p, installation_file=str(installation))['home_id'] for p in paused}
         self.homes, self.docs = {}, {}
+        self.changed_homes = set()
         self.dirty = True
+        self.todo_owners = {}
         self.next_tick = 0
         self.observed = set()
 
+    def invalidate(self):
+        """Lost notifications or changed registration require a fresh inventory."""
+        self.changed_homes.clear()
+        self.dirty = True
+
     def changed(self, path):
         path = Path(path)
-        if (path in {Path(h['home_path']) / 'TODO.md' for h in self.homes.values()}
-                or path.parent == self.data / 'project-registry/projects'):
+        if path.parent == self.data / 'project-registry/projects':
+            self.invalidate()
+        elif path in self.todo_owners and (not self.dirty or self.changed_homes):
+            # A full refresh already queued must dominate later individual edits.
+            self.changed_homes.add(self.todo_owners[path])
             self.dirty = True
 
     def directories(self):
@@ -295,23 +328,33 @@ class MintRunner:
     def refresh(self):
         from paos_mint_closeout import observer_snapshot
 
-        self.homes = registered_homes(self.installation, self.emit)
-        self.docs = {}
-        for ident, home in self.homes.items():
+        if not self.changed_homes:
+            self.homes = registered_homes(self.installation, self.emit)
+            self.todo_owners = {Path(home['home_path']) / 'TODO.md': key
+                                for key, home in self.homes.items()}
+            self.docs = {}
+        # Keep unchanged receivers in the dependency graph. Delivery eligibility
+        # still comes from the live source and recipient immediately before send.
+        for ident in self.changed_homes or self.homes:
+            home = self.homes[ident]
             try:
-                doc = observer_snapshot(self.data, home)
+                doc = observer_snapshot(self.data, home, previous=self.docs.get(ident))
             except (OSError, ValueError, TodoProblem) as error:
                 self.emit({'home': ident, 'status': 'unavailable', 'error': str(error)})
+                self.docs.pop(ident, None)
                 continue
             self.docs[ident] = doc
+        self.changed_homes.clear()
         self.dirty = False
 
     def candidates(self, now):
-        with changes_db(self.data) as db:
-            events = [json.loads(bytes(r[0]).decode('utf-8')) for r in db.execute(
-                "SELECT v.body FROM changes c JOIN versions v ON v.version=c.version WHERE c.kind='mint_cat'")]
-            stages = {(r['home'], r['operation']): json.loads(r['request'])
-                      for r in db.execute('SELECT * FROM stages WHERE finished=1 ORDER BY rowid')}
+        events, stages = [], {}
+        with read_changes_db(self.data) as db:
+            if db is not None:
+                events = [json.loads(bytes(r[0]).decode('utf-8')) for r in db.execute(
+                    "SELECT v.body FROM changes c JOIN versions v ON v.version=c.version WHERE c.kind='mint_cat'")]
+                stages = {(r['home'], r['operation']): json.loads(r['request'])
+                          for r in db.execute('SELECT * FROM stages WHERE finished=1 ORDER BY rowid')}
         self.stages = stages
         explicit = set()
         for owner, doc in self.docs.items():
@@ -367,6 +410,13 @@ class MintRunner:
         for item in run_pending(self.installation, self.data, self.paused, only_home):
             self.emit(item)
             rows.append(item)
+        if self.wake is None:
+            for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
+                self.emit(item)
+                rows.append(item)
+
+        from paos_presence import bound_target, read as read_presence
+        busy = set()
         for target, key, source, task_id, cancelled, request_source in self.candidates(now):
             if only_home is not None and target != only_home:
                 continue
@@ -400,6 +450,20 @@ class MintRunner:
                 self.observed.add(observed)
 
             home = resolve_home_by_registry(target, installation_file=str(self.installation))
+            # Do not reserve, mark observed or consume a due point while busy.
+            # The original checkpoint/stage remains durable across restarts.
+            paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
+            if not (paused or cancelled):
+                if target in busy:
+                    continue
+                try:
+                    binding = bound_target(self.installation, home)
+                except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                    binding = None  # The existing delivery path reports unbound targets.
+                presence = read_presence(self.data, target, binding['session_id']) if binding else None
+                if presence and presence['state'] == 'active':
+                    busy.add(target)
+                    continue
             targets[target] = home
             try:
                 fresh = home_todo(home)
@@ -420,8 +484,7 @@ class MintRunner:
                 cancelled = (cancelled or live is None or live['cancelled'] or not live['armed']
                              or datetime.fromisoformat(live['at']) > now)
                 label = f'本人Task {task_id}，检查点 {p_id}'
-                next_action = (fresh['current']['next_action']
-                               if 'task:' + task_id in fresh['current']['context_refs'] else '')
+                next_action = task_plan(fresh, task_id)
             else:
                 owner, source_task, item, event = json.loads(key)
                 try:
@@ -471,7 +534,7 @@ class MintRunner:
             self.observed.add(observed)
             groups.setdefault(target, []).append((key, source, shared, rendered))
         # Sleeping opens eligibility; it does not itself constitute progress.
-        from paos_presence import bound_target, runnable_nodes
+        from paos_presence import runnable_nodes
         sleep_nodes = {}
         for target, doc in self.docs.items():
             if only_home is not None and target != only_home:
@@ -483,23 +546,15 @@ class MintRunner:
                 binding = bound_target(self.installation, home)
             except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
                 continue
-            try:
-                fresh = home_todo(home)
-            except (OSError, ValueError, TodoProblem) as error:
-                self.emit({'home': target, 'status': 'unavailable', 'error': str(error)})
-                continue
             session = binding['session_id']
             turn = ''
-            for node in runnable_nodes(self.data, target, session, fresh, now):
+            for node in runnable_nodes(self.data, target, session, doc, now):
                 if not turn:
                     turn = sleep_turn_key(session, node['generation'])
-                    with ledger(self.data) as db:
-                        if db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
-                                      (target, turn)).fetchone():
-                            break
+                    if read_checkpoint(self.data, target, turn) is not None:
+                        break
                 label = f"本人Task {node['task_id']}，休眠接续"
-                next_action = (fresh['current']['next_action']
-                               if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
+                next_action = task_plan(doc, node['task_id'])
                 rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
                                     label, node['source'], next_action, {})
                 if rendered is None or not reserve(self.data, target, node['key'], node['source'],

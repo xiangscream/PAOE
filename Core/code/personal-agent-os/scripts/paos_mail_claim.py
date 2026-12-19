@@ -23,7 +23,7 @@ from paos_notice import (
     claim_notice, handle_notice, input_identity, normalize_notice_resolution,
     notice_id_for, read_notice,
 )
-from paos_todo import parse_todo, render_todo, write_todo
+from paos_todo import parse_todo, write_todo
 
 
 def _task_id_for(message_id: str) -> str:
@@ -97,19 +97,8 @@ def _ensure_task(*, home: dict[str, Any], doc: dict[str, Any], todo_path: Path, 
     if changed:
         if source_ref not in selected.get('source_refs', []):
             selected["source_refs"] = [*(selected.get("source_refs") or []), source_ref]
-        text = render_todo(
-            home_kind=doc["home_kind"], home_id=doc["home_id"],
-            project_id=doc["project_id"], pinned=doc.get("pinned", ""),
-            objective=doc["current"]["objective"], doing=doc["current"]["doing"],
-            next_action=doc["current"]["next_action"],
-            waiting=doc["current"].get("waiting", ""),
-            inflight=doc["current"].get("inflight", ""),
-            context_refs=doc["current"].get("context_refs", []),
-            result_refs=doc["current"].get("result_refs", []),
-            updated_at=doc["current"].get("updated_at", ""),
-            tasks=tasks,
-        )
-        write_todo(todo_path, text, expected_fingerprint=fingerprint)
+        doc["tasks"] = tasks
+        write_todo(todo_path, doc, expected_fingerprint=fingerprint)
     return str(selected["id"]), changed, created, first_mail
 
 
@@ -242,16 +231,8 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
         changed = True
     hints = {}
     if changed:
-        text = render_todo(
-            home_kind=doc["home_kind"], home_id=doc["home_id"],
-            project_id=doc["project_id"], pinned=doc.get("pinned", ""),
-            objective=doc["current"]["objective"], doing=doc["current"]["doing"],
-            next_action=doc["current"]["next_action"], waiting=waiting,
-            inflight=doc["current"].get("inflight", ""),
-            context_refs=doc["current"].get("context_refs", []),
-            result_refs=doc["current"].get("result_refs", []),
-            updated_at=doc["current"].get("updated_at", ""), tasks=doc["tasks"])
-        hints = write_todo(todo_path, text, expected_fingerprint=fingerprint,
+        doc["current"]["waiting"] = waiting
+        hints = write_todo(todo_path, doc, expected_fingerprint=fingerprint,
                            closeout_data=closeout_data)
     handled = attention_handle_mail_input(
         root=root, project=project, agent_id=agent_id, message_id=message_id,
@@ -377,16 +358,8 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
         changed = True
     hints = {}
     if changed:
-        text = render_todo(
-            home_kind="rooter", home_id=doc["home_id"], project_id="",
-            pinned=doc.get("pinned", ""), objective=doc["current"]["objective"],
-            doing=doc["current"]["doing"],
-            next_action=doc["current"]["next_action"], waiting=waiting,
-            inflight=doc["current"].get("inflight", ""),
-            context_refs=doc["current"].get("context_refs", []),
-            result_refs=doc["current"].get("result_refs", []),
-            updated_at=doc["current"].get("updated_at", ""), tasks=doc["tasks"])
-        hints = write_todo(todo_path, text, expected_fingerprint=fingerprint,
+        doc["current"]["waiting"] = waiting
+        hints = write_todo(todo_path, doc, expected_fingerprint=fingerprint,
                            closeout_data=closeout_data)
     handled = handle_notice(
         home_path=home_path, notice_id=notice["notice_id"],

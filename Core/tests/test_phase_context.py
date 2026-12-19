@@ -62,6 +62,38 @@ class ContextReadTests(unittest.TestCase):
             {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()},
         )
 
+    def test_links_and_bold_prose_keep_the_decision_and_structured_fields(self):
+        path = self.home / "TODO.md"
+        original = path.read_text("utf8")
+        notes = "- [讲稿](Works/讲稿.md)\n- [[第四章]]\n  - **决定** 第四章通过\n整套待看"
+        path.write_text(original.replace("Read first message", "Read first message\n" + notes), encoding="utf8")
+        view = read_context(self.ref, staff_number="S001", reason="request", task_id="T1")
+        self.assertTrue(view["ok"], view["missing"])
+        body = next(d["body"] for d in view["documents"] if d["kind"] == "task")
+        self.assertIn(notes, body)
+        self.assertIn("mail:one", body)
+        self.assertNotIn("Other responsibility", body)
+        for invalid in ("- [ ] **T3** broken", "  - **Waiting: lost"):
+            path.write_text(original.replace("Read first message", "Read first message\n" + invalid), encoding="utf8")
+            self.assertFalse(read_context(self.ref, staff_number="S001", task_id="T1")["ok"])
+
+    def test_project_section_is_exact_and_ambiguous_anchors_fail(self):
+        path = self.root / "draft.md"
+        text = "## Before\nignored\n## My title\noriginal\n### Child\ndecision\n~~~\n## My title\n~~~\n## End\nignored"
+        for reason in ("request", "turn", "resume"):
+            for suffix, error in (("", ""), ("\n## My title", "section_ambiguous")):
+                path.write_text(text + suffix, encoding="utf8")
+                result = read_context(self.ref, staff_number="S001", reason=reason,
+                                      sources=["draft.md#My%20title"])
+                if error:
+                    self.assertEqual(result["missing"][0]["reason"], error)
+                else:
+                    original = next(d["body"] for d in result["documents"] if d["kind"] == "input")
+                    self.assertIn("decision", original)
+                    self.assertNotIn("ignored", original)
+        missing = read_context(self.ref, staff_number="S001", reason="request", sources=["draft.md#Gone"])
+        self.assertEqual(missing["missing"][0]["reason"], "section_missing")
+
     def test_turn_reads_current_task_and_navigation_without_default_guide_bodies(self):
         guide_root = self.root / "Guide"
         guide_root.mkdir()

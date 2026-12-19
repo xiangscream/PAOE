@@ -67,6 +67,9 @@ class SystemReleaseTests(unittest.TestCase):
         import importlib.util
         spec = importlib.util.spec_from_file_location('release_under_test', ROOT/'release.py')
         release = importlib.util.module_from_spec(spec); spec.loader.exec_module(release)
+        for settings in ('data.json', 'installation.json', 'workspace.json'):
+            with self.assertRaises(ValueError):
+                release.validate_path('Core/obsidian/paoe-board-readonly/' + settings)
         for name in ('Core/README.md','Guide/README.md','PROJECTS.md'):
             for value in ('X:' + r'\Users\Someone\private', 'Z:' + '/Projects/Real', '/home/' + 'someone/project'):
                 with self.subTest(name=name,value=value), self.assertRaises(ValueError):

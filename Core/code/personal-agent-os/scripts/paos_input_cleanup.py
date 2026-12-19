@@ -144,7 +144,7 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
     owner saves the useful instruction before deleting the envelope. The MID
     stays attached until the deletion receipt has committed.
     """
-    from paos_stage import task_snapshot, render
+    from paos_stage import task_snapshot
     from paos_task_links import lookup
     from paos_mint import home_todo
     from paos_todo import write_todo
@@ -174,26 +174,22 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
         raise ValueError("委托与本人当前任务不符，保留原信")
     note = "交接要点 · " + takeaway.strip()
     if note not in task["source_refs"] and takeaway.strip() != task["title"]:
-        if path.read_text("utf-8-sig") != render(doc):
-            raise ValueError("TODO 含手工格式差异，保留原信")
         task["source_refs"].append(note)
-        write_todo(path, render(doc), expected_fingerprint=before)
+        write_todo(path, doc, expected_fingerprint=before)
     return note
 
 
 def _release_locator(home, mid, receipt):
     """Resume safely after a committed transfer. Do not rewrite other sources."""
-    from paos_stage import task_snapshot, render
+    from paos_stage import task_snapshot
     from paos_todo import write_todo, read_todo
     if not any(t["id"] == receipt["claim_task_ref"] for t in read_todo(Path(home["home_path"]) / "TODO.md")["tasks"]):
         return  # The entire task has since left the active sheet.
     path, before, doc, task = task_snapshot(home, receipt["claim_task_ref"])
     ref = "mail:" + mid
     if ref in task["source_refs"]:
-        if path.read_text("utf-8-sig") != render(doc):
-            raise ValueError("原号已退，TODO 含手工格式差异，请核对该来源")
         task["source_refs"].remove(ref)
-        write_todo(path, render(doc), expected_fingerprint=before)
+        write_todo(path, doc, expected_fingerprint=before)
 
 
 def delete_input(home, *, message_id="", notice_id="", disposition="consumed_deleted",

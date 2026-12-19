@@ -76,7 +76,9 @@ def set_earliest(data, home, task, at):
 
 
 def time_eligible(data, home, task, now):
-    with changes_db(data) as db:
+    with read_changes_db(data) as db:
+        if db is None:
+            return True
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_time_gates'").fetchone()
         row = db.execute('SELECT earliest FROM mint_time_gates WHERE home=? AND task=?',
                          (home, task)).fetchone() if exists else None
@@ -127,10 +129,10 @@ def sleeping_generation(presence):
 
 def runnable_nodes(data, home, session, todo, now):
     """Yield the runnable responsibilities in the current reported sleep turn."""
-    presence = read(data, home, session)
-    if sleeping_generation(presence) is None:
-        return
-    with changes_db(data) as db:
+    with read_changes_db(data) as db:
+        presence = read_record(db, home, session)
+        if sleeping_generation(presence) is None:
+            return
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_business_nodes'").fetchone()
         for task in executable_tasks(todo):
             if not time_eligible(data, home, task['id'], now):

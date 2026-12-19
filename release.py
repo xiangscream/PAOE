@@ -31,6 +31,9 @@ def validate_path(name: str) -> None:
         raise ValueError(f'private/generated path is tracked: {name}')
     if name.startswith(('Core/config/local/', 'Core/data/', 'rooter/')) and name != 'rooter/README.md':
         raise ValueError(f'machine state is tracked: {name}')
+    if name.startswith('Core/obsidian/paoe-board-readonly/') and path.name in {
+            'data.json', 'workspace.json', 'installation.json', 'library-roots.json'}:
+        raise ValueError(f'project board settings are local: {name}')
     if path.name in {'.env', 'native-targets.json', 'runtime.json', 'auth.json', 'id_rsa'}:
         raise ValueError(f'private file is tracked: {name}')
 
@@ -38,6 +41,8 @@ def validate_path(name: str) -> None:
 # Exact, reviewed examples only; no directory-wide Core exception.
 # Split drive literals keep this table from being mistaken for deployed paths.
 EXAMPLE_PATHS = {
+    # Minified conditional before the file extension regexp in the board reader.
+    'Core/obsidian/paoe-board-readonly/main.js': {'P:' + r'/\.'},
     'Core/code/personal-agent-os/adapters/opencode/README.md': {
         'D:' + '/path/to/paired/Core/code/personal-agent-os/adapters/opencode',
         'D:' + '/path/to/installation.selected.json'},
@@ -114,7 +119,10 @@ def collect(ref: str):
             raise ValueError(f'ordinary files required; no submodule or symlink: {name}')
         payload[name] = git('cat-file', 'blob', oid)
         modes[name] = int(mode, 8)
-    required = {'VERSION', 'SOURCE.lock.json', 'README.md', 'UPGRADE.md', 'HOME.md',
+    required = {'Core/obsidian/paoe-board-readonly/main.js',
+                'Core/obsidian/paoe-board-readonly/manifest.json',
+                'Core/obsidian/board/build.cjs',
+                'VERSION', 'SOURCE.lock.json', 'README.md', 'UPGRADE.md', 'HOME.md',
                 'SYSTEM.md', 'PROJECTS.md', 'RESOURCES.md', 'MAINTENANCE.md',
                 'rooter/README.md', 'Core/portable.py', 'Guide/README.md', 'release.py',
                 'tests/test_system_release.py', 'tests/test_notice_wake_entries.py',
@@ -123,6 +131,9 @@ def collect(ref: str):
                 'Project-Template/Workstations/_workstation/TODO.md'}
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
+    board = json.loads(payload['Core/obsidian/paoe-board-readonly/manifest.json'])
+    if board.get('id') != 'paoe-board-readonly' or not board.get('version'):
+        raise ValueError('unexpected project board manifest')
     version = payload['VERSION'].decode('ascii').strip()
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', version):
         raise ValueError('invalid System VERSION')

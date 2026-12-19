@@ -1885,6 +1885,7 @@ def execute_agent(
                 "reminders": reminders,
                 "runtime_wake_performed": send_result["runtime_wake_performed"],
                 "next_action": (
+                    "deferred：原信已入箱，待原会话休眠复核，不重发。"
                     "submitted：等本人签收；uncertain：按 request_id 核对；"
                     "not_submitted：读原因，原 Mail 保留；binding_lost：核实原绑定后再决定新交接。"
                 ),

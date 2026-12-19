@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -91,6 +92,17 @@ def run_hook(event, installation, cat_url=None):
     observe_hook_entry(event, installation_path=installation, entrypoint='context')
     message = prepare_current(event=event, installation_path=installation, expected_home=home)
     args = ['read', home['home_id'], '--reason', reason]
+    if name == 'UserPromptSubmit':
+        # A PAOE reminder identifies one input in this Home. Never extract
+        # arbitrary filesystem paths or pass the user's prompt to the shell.
+        prompt = event.get('prompt') or ''
+        mid = re.search(r'(?m)^（原信：([A-Za-z0-9._-]+)）\s*$', prompt)
+        if mid:
+            args.extend(['--source', 'mail:' + mid[1]])
+        if prompt.startswith('业务检查点已到。'):
+            tasks = set(re.findall(r'(?m)^本人Task ([A-Za-z0-9._-]+)', prompt))
+            if len(tasks) == 1:
+                args.extend(['--task', tasks.pop()])
     if cat_url:
         args.extend(['--cat-url', cat_url])
     result = call_context(installation, args)

@@ -14,6 +14,23 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_wake_delivery.WakeDeliveryTests.test_active_timer_survives_restart_and_does_not_interrupt",
+    "test_wake_delivery.WakeDeliveryTests.test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body",
+    "test_wake_delivery.WakeDeliveryTests.test_claimed_deferred_mail_is_not_replayed_on_sleep",
+    "test_wake_delivery.WakeDeliveryTests.test_deferred_mail_rechecks_binding_and_uncertainty",
+    "test_task_links.LinkTests.test_active_target_gets_stage_once_after_sleep_not_on_another_session",
+    "test_task_links.LinkTests.test_addressed_mail_does_not_claim_for_recipient_or_borrow_sender_task",
+    "test_watch_journal.WatchJournalTests.test_watcher_step_keeps_todo_edits_local_and_rechecks_new_subscriptions",
+    "test_watch_journal.WatchJournalTests.test_idle_timer_and_claimed_sleep_turn_read_without_a_writer",
+    "test_phase_context.ContextReadTests.test_links_and_bold_prose_keep_the_decision_and_structured_fields",
+    "test_phase_context.ContextReadTests.test_project_section_is_exact_and_ambiguous_anchors_fail",
+    "test_codex_context_hook.CodexContextHookTests.test_prompt_loads_named_local_mail_only",
+    "test_task_links.LinkTests.test_task_update_moves_only_owned_wait_preserves_plan_and_entrance",
+    "test_task_links.LinkTests.test_ambiguous_wait_and_external_path_fail_before_write",
+    "test_task_links.LinkTests.test_local_claim_and_result_keep_handwritten_body_and_other_task_bytes",
+    "test_task_links.LinkTests.test_member_only_refresh_reaches_unedited_waiter_and_deduplicates_after_restart",
+    "test_task_links.LinkTests.test_stage_notifications_are_targeted_without_unlocking_waiters",
+    "test_task_links.LinkTests.test_empty_index_and_renamed_heading_are_distinct",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_cross_project_and_rooter_retry_only_definite_refusals",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_rejects_other_senders_sources_and_claimed_or_handled_mail",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_changed_binding_stop_and_uncertain_do_not_retry",
@@ -40,6 +57,7 @@ REQUIRED = (
     "test_headless.HeadlessTests.test_registered_staff_first_mail_and_retry",
     "test_headless.HeadlessTests.test_first_station_in_registered_project_with_reserved_folder",
     "test_headless.HeadlessTests.test_init_does_not_switch_legacy_mail",
+    "test_system_release.SystemReleaseTests.test_machine_scan_covers_core_and_neutral_projects",
     "test_system_release.SystemReleaseTests.test_fresh_install_has_no_fake_home_and_reinit_preserves_bytes",
     "test_system_release.SystemReleaseTests.test_existing_registry_homes_libraries_and_stop_survive_repointing",
 )
@@ -72,6 +90,7 @@ def check(path, commit):
         python = [sys.executable, "-B", "-X", "utf8"]
         subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
                        cwd=root, check=True)
+        subprocess.run([*python, "Core/tests/board/verify.py"], cwd=root, check=True)
         subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)

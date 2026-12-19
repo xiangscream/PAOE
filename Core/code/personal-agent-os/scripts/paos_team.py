@@ -80,7 +80,7 @@ def propose(home, staff, task_id, locator, members, policy):
     view = plan_view(home, staff, task)
     new = render(doc)
     if new != todo.read_text(encoding="utf-8-sig"):
-        write_todo(todo, new, expected_fingerprint=before)
+        write_todo(todo, doc, expected_fingerprint=before)
     return {"ok": True, **view}
 
 
@@ -213,7 +213,7 @@ def enroll(home, staff, room, task_id, client, resolve_home):
         raise ValueError("已结束的任务不能接入角色")
     if anchor not in task["source_refs"]:
         task["source_refs"].append(anchor)
-        write_todo(path, render(doc), expected_fingerprint=hashlib.sha256(raw).hexdigest())
+        write_todo(path, doc, expected_fingerprint=hashlib.sha256(raw).hexdigest())
     return {"ok": True, "room": room, "task_id": task["id"], "role": role, "claimed": True}
 
 

@@ -12,7 +12,7 @@ from paos_mail_tracking import handoff_status, _confirm_sender
 from paos_notice import NoticeProblem
 from paos_presence import latest_stage
 from paos_registry import ProjectRegistry, RegistryProblem
-from paos_stage import render, task_snapshot
+from paos_stage import task_snapshot
 from paos_todo import TodoProblem, write_todo
 
 READ_ERRORS = (ValueError, OSError, TodoProblem, HomeProblem, MailProblem,
@@ -191,12 +191,8 @@ def compact_mail(installation, home, task_id, *, apply=False, finished=False, ma
         else:
             kept.append({"ref": ref, "reason": "pending"})
     if apply and remove:
-        # Re-render only a lossless TODO. A hand-edited file with unparsed
-        # personal text must not be silently normalised by routine maintenance.
-        if path.read_text("utf-8-sig") != render(doc):
-            raise ValueError("本人 TODO 含手工格式差异，请保留原文并核对")
         task["source_refs"] = [ref for ref in refs if ref not in remove]
-        write_todo(path, render(doc), expected_fingerprint=before)
+        write_todo(path, doc, expected_fingerprint=before)
     return {"ok": True, "owner": home["home_id"], "task": task_id, "applied": bool(apply and remove),
             "remove": remove, "kept": kept}
 
@@ -208,6 +204,9 @@ def change_link(installation, args):
         return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply, mail=args.mail)
     home = lookup(installation, args.home)
     path, before, doc, task = task_snapshot(home, args.task)
+    if args.task_command == "update":
+        from paos_todo import update_task
+        return update_task(path, before, doc, task, plan=args.plan, present=args.present, focus=args.focus)
     owner = home["home_id"]
     remove = args.task_command == "unlink"
     refs = task["source_refs"]
@@ -264,7 +263,7 @@ def change_link(installation, args):
                 _, docs, _ = registered_docs(installation)
                 docs[owner] = doc
                 check_cycles(docs, (owner, args.task))
-        write_todo(path, render(doc), expected_fingerprint=before)
+        write_todo(path, doc, expected_fingerprint=before)
     return {"ok": True, "owner": owner, "task": args.task, "changed": changed, "ref": ref}
 
 
@@ -394,9 +393,10 @@ def summary(doc, task, allowed, data):
     current = doc["current"]
     focus = {ref for ref in current["context_refs"] if ref.startswith("task:")}
     view = {k: task[k] for k in ("id", "title", "state", "waiting", "result", "artifact_ref")}
-    view["plan"] = view["doing"] = ""
+    view.update(plan=task.get("plan", ""), present=task.get("present", ""), doing="", objective="")
     if focus == {"task:" + task["id"]}:
-        view.update(plan=current["next_action"], doing=current["doing"])
+        view.update(plan=view["plan"] or current["next_action"], doing=current["doing"],
+                    objective=current["objective"])
     view["focused"] = focus == {"task:" + task["id"]}
     view["current_updated_at"] = current["updated_at"] if view["focused"] else ""
     view["stages"] = [r[6:] for r in task["source_refs"] if r.startswith("stage:")]
@@ -424,9 +424,9 @@ def summary(doc, task, allowed, data):
     return view
 
 
-def _index_locators(text):
+def _index_locators(text, issues=None):
     """Read the current list only. Keep old examples and fenced text out of it."""
-    current = False
+    current = found = False
     fence = ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -437,9 +437,12 @@ def _index_locators(text):
             fence = line[:len(line) - len(line.lstrip(line[0]))]
         elif line.startswith(("# ", "## ")):
             current = line == "## 当前主线"
+            found |= current
         elif current and line.startswith("- **"):
             locator, separator, _ = line[4:].partition("**")
             yield locator if separator else ""
+    if not found and issues is not None:
+        issues.append({"locator": "INDEX.md#当前主线", "state": "section_missing"})
 
 
 def project_lines(installation, project):
@@ -471,7 +474,7 @@ def project_lines(installation, project):
     def staff(who):
         return staff_number(who, installation_path=installation)
 
-    for locator in _index_locators(index.read_text("utf-8-sig")):
+    for locator in _index_locators(index.read_text("utf-8-sig"), issues):
         try:
             name, ident = split_target(locator)
             owner = name if name in allowed else lookup(installation, name)["home_id"]
@@ -600,6 +603,12 @@ def view(installation, project, owner, ident):
 
 
 def add_link_parsers(group):
+    update = group.add_parser("update", help="按本人任务号更新打算、呈现入口或切换焦点")
+    update.add_argument("home")
+    update.add_argument("task")
+    update.add_argument("--plan", help="本项下一步")
+    update.add_argument("--present", help="长期成果入口，项目相对路径或 HTTPS")
+    update.add_argument("--focus", action="store_true", help="切换当前任务，保留原项等待")
     lines = group.add_parser("lines", help="从项目 INDEX 读当前主线、直接分工与等待，不查信",
                              description="INDEX.md 的 ## 当前主线 下每项一行 - **工位/任务号** · 简题。仅列未结束主线。")
     lines.add_argument("project")
