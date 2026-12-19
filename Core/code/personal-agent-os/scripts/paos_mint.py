@@ -293,14 +293,24 @@ class MintRunner:
         self.emit = lambda event: emit({'event': 'mint', **event})
         self.paused = {resolve_home_by_registry(p, installation_file=str(installation))['home_id'] for p in paused}
         self.homes, self.docs = {}, {}
+        self.changed_homes = set()
         self.dirty = True
+        self.todo_owners = {}
         self.next_tick = 0
         self.observed = set()
 
+    def invalidate(self):
+        """Lost notifications or changed registration require a fresh inventory."""
+        self.changed_homes.clear()
+        self.dirty = True
+
     def changed(self, path):
         path = Path(path)
-        if (path in {Path(h['home_path']) / 'TODO.md' for h in self.homes.values()}
-                or path.parent == self.data / 'project-registry/projects'):
+        if path.parent == self.data / 'project-registry/projects':
+            self.invalidate()
+        elif path in self.todo_owners and (not self.dirty or self.changed_homes):
+            # A full refresh already queued must dominate later individual edits.
+            self.changed_homes.add(self.todo_owners[path])
             self.dirty = True
 
     def directories(self):
@@ -309,15 +319,23 @@ class MintRunner:
     def refresh(self):
         from paos_mint_closeout import observer_snapshot
 
-        self.homes = registered_homes(self.installation, self.emit)
-        self.docs = {}
-        for ident, home in self.homes.items():
+        if not self.changed_homes:
+            self.homes = registered_homes(self.installation, self.emit)
+            self.todo_owners = {Path(home['home_path']) / 'TODO.md': key
+                                for key, home in self.homes.items()}
+            self.docs = {}
+        # Keep unchanged receivers in the dependency graph. Delivery eligibility
+        # still comes from the live source and recipient immediately before send.
+        for ident in self.changed_homes or self.homes:
+            home = self.homes[ident]
             try:
-                doc = observer_snapshot(self.data, home)
+                doc = observer_snapshot(self.data, home, previous=self.docs.get(ident))
             except (OSError, ValueError, TodoProblem) as error:
                 self.emit({'home': ident, 'status': 'unavailable', 'error': str(error)})
+                self.docs.pop(ident, None)
                 continue
             self.docs[ident] = doc
+        self.changed_homes.clear()
         self.dirty = False
 
     def candidates(self, now):
@@ -499,21 +517,16 @@ class MintRunner:
                 binding = bound_target(self.installation, home)
             except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
                 continue
-            try:
-                fresh = home_todo(home)
-            except (OSError, ValueError, TodoProblem) as error:
-                self.emit({'home': target, 'status': 'unavailable', 'error': str(error)})
-                continue
             session = binding['session_id']
             turn = ''
-            for node in runnable_nodes(self.data, target, session, fresh, now):
+            for node in runnable_nodes(self.data, target, session, doc, now):
                 if not turn:
                     turn = sleep_turn_key(session, node['generation'])
                     if read_checkpoint(self.data, target, turn) is not None:
                         break
                 label = f"本人Task {node['task_id']}，休眠接续"
-                next_action = (fresh['current']['next_action']
-                               if 'task:' + node['task_id'] in fresh['current']['context_refs'] else '')
+                next_action = (doc['current']['next_action']
+                               if 'task:' + node['task_id'] in doc['current']['context_refs'] else '')
                 rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
                                     label, node['source'], next_action, {})
                 if rendered is None or not reserve(self.data, target, node['key'], node['source'],

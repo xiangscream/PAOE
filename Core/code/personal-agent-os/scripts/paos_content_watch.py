@@ -263,7 +263,7 @@ class ContentWatcher:
                     self.mint.step(monotonic=now)
         except JournalBusy:
             # Stop or a single nonresident step. Preserve existing reservations.
-            self.mint.dirty = True
+            self.mint.invalidate()
             self.journal_due = time.monotonic() + 1
 
     def refresh_rules(self, now):
@@ -275,7 +275,7 @@ class ContentWatcher:
         if self.mint is not None:
             # Re-read after subscriptions are queued; a save between the first
             # snapshot and opening a directory handle must not be lost.
-            self.mint.dirty = True
+            self.mint.invalidate()
 
     def sync_rules(self, now):
         result, retry = self.rules.reconcile(apply=True)
@@ -289,7 +289,7 @@ class ContentWatcher:
 
     def reconcile_root_event(self, root, now):
         if self.mint is not None:
-            self.mint.dirty = True
+            self.mint.invalidate()
         if root in self.content_roots:
             self.pending[root] = now
         self.schedule_rules_for_root(root, now)

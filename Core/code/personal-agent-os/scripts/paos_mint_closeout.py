@@ -76,9 +76,22 @@ def _retire(db, home, task_id, generation):
                (home, event_key(task_id, generation)))
 
 
-def observer_snapshot(data, home):
+def observer_snapshot(data, home, *, previous=None):
     from paos_mint import home_todo, ledger
 
+    if previous is not None:
+        doc = home_todo(home)
+        # A CLI close and an editor reopen can coalesce into one file event.
+        # Compare with the durable transition, not just the last in-memory copy.
+        with read_changes_db(data) as db:
+            saved = _lookup(db, home["home_id"], SNAPSHOT) if db is not None else None
+        if saved:
+            states = {key: state for key, (state, _) in json.loads(saved["receipt"]).items()
+                      if state != "absent"}
+            if states == {t["id"]: t["state"] for t in doc["tasks"]}:
+                return doc
+
+    # Re-read under the ledger transaction only for a possible transition.
     with ledger(data) as db:
         db.execute("BEGIN IMMEDIATE")
         doc = home_todo(home)

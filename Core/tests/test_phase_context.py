@@ -62,6 +62,23 @@ class ContextReadTests(unittest.TestCase):
             {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()},
         )
 
+    def test_project_section_is_exact_and_ambiguous_anchors_fail(self):
+        path = self.root / "draft.md"
+        text = "## Before\nignored\n## My title\noriginal\n### Child\ndecision\n~~~\n## My title\n~~~\n## End\nignored"
+        for reason in ("request", "turn", "resume"):
+            for suffix, error in (("", ""), ("\n## My title", "section_ambiguous")):
+                path.write_text(text + suffix, encoding="utf8")
+                result = read_context(self.ref, staff_number="S001", reason=reason,
+                                      sources=["draft.md#My%20title"])
+                if error:
+                    self.assertEqual(result["missing"][0]["reason"], error)
+                else:
+                    original = next(d["body"] for d in result["documents"] if d["kind"] == "input")
+                    self.assertIn("decision", original)
+                    self.assertNotIn("ignored", original)
+        missing = read_context(self.ref, staff_number="S001", reason="request", sources=["draft.md#Gone"])
+        self.assertEqual(missing["missing"][0]["reason"], "section_missing")
+
     def test_turn_reads_current_task_and_navigation_without_default_guide_bodies(self):
         guide_root = self.root / "Guide"
         guide_root.mkdir()

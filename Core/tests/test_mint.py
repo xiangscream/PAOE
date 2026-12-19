@@ -496,6 +496,29 @@ class MintTests(unittest.TestCase):
         self.assertEqual(result[0]['home'], 'rooter-001')
         self.wake.assert_called_once()
 
+    def test_edit_refreshes_one_home_without_writing_and_overflow_rescans(self):
+        import paos_mint
+        from unittest.mock import patch
+        runner = self.runner()
+        runner.refresh()
+        before = set(runner.docs)
+        path = self.path / "TODO.md"
+        path.write_text(path.read_text(encoding="utf8").replace("Real responsibility", "New wording"), encoding="utf8")
+        runner.changed(path)
+        with patch.object(paos_mint, "home_todo", wraps=paos_mint.home_todo) as read, \
+             patch.object(paos_mint, "ledger", side_effect=AssertionError("unexpected ledger write")):
+            runner.refresh()
+            read.assert_called_once_with(runner.homes[self.ident])
+        self.assertEqual(before, set(runner.docs))
+        self.assertEqual(runner.docs[self.ident]["tasks"][0]["title"], "New wording")
+        runner.changed(path)
+        runner.invalidate()
+        runner.changed(path)
+        with patch.object(paos_mint, "registered_homes", wraps=paos_mint.registered_homes) as inventory:
+            runner.refresh()
+            inventory.assert_called_once()
+        self.wake.assert_not_called()
+
     def test_observer_routes_only_registered_todo_and_keeps_content_exclusion(self):
         runner = self.runner()
         runner.refresh()

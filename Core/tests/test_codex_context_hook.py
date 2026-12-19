@@ -74,7 +74,7 @@ class CodexContextHookTests(unittest.TestCase):
     def stop_event(self, active=False):
         return dict(session_id='own-session',hook_event_name='Stop',turn_id='native-turn',stop_hook_active=active)
 
-    def test_startup_resume_compact_and_request_return_complete_originals(self):
+    def test_full_recovery_and_lightweight_request_both_return_current_task(self):
         original = '完整原文\n' * 4000 + 'END-OF-ORIGINAL'
         (self.project/'INDEX.md').write_text(original,encoding='utf-8')
         before = self.todo.read_bytes(),self.contact.read_bytes()
@@ -84,7 +84,11 @@ class CodexContextHookTests(unittest.TestCase):
             with self.subTest(event=event['hook_event_name'],source=event.get('source')):
                 result=self.invoke(event)
                 text=result['hookSpecificOutput']['additionalContext']
-                self.assertIn(original,text)
+                if event['hook_event_name'] == 'SessionStart':
+                    self.assertIn(original,text)
+                else:
+                    self.assertNotIn('END-OF-ORIGINAL',text)
+                    self.assertIn('[navigation]', text)
                 self.assertIn('task:T1',text)
                 self.assertIn('Original work',text)
                 self.assertNotIn('private prompt',text)
@@ -154,11 +158,23 @@ class CodexContextHookTests(unittest.TestCase):
 
     def test_missing_required_original_explicitly_stops(self):
         (self.project/'background.md').unlink()
-        for event in [self.read_event(),dict(session_id='own-session',hook_event_name='UserPromptSubmit')]:
+        ordinary = self.invoke(dict(session_id='own-session', hook_event_name='UserPromptSubmit'))
+        self.assertIn('Original work', ordinary['hookSpecificOutput']['additionalContext'])
+        for event in [self.read_event()]:
             result=self.invoke(event)
             self.assertFalse(result['continue'])
             self.assertIn('background',result['stopReason'])
             self.assertNotIn('hookSpecificOutput',result)
+
+    def test_prompt_loads_named_local_mail_only(self):
+        box = self.home / 'mailbox'
+        box.mkdir(exist_ok=True)
+        (box/'chosen.md').write_text('Selected input', encoding='utf-8')
+        event = dict(session_id='own-session', hook_event_name='UserPromptSubmit',
+                     prompt='Agent 发来新消息：review\n请读原信，接着处理。\n（原信：chosen）')
+        text = self.invoke(event)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Selected input', text)
+        self.assertNotIn('History original', text)
 
     def test_unknown_session_is_noop(self):
         self.assertEqual(self.invoke({**self.read_event(),'session_id':'unregistered'}),{})
