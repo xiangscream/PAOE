@@ -12,6 +12,7 @@ from paos_mail_tracking import handoff_status, _confirm_sender
 from paos_notice import NoticeProblem
 from paos_presence import latest_stage
 from paos_registry import ProjectRegistry, RegistryProblem
+from paos_workstation import posix_windows_drive_locator
 from paos_stage import task_snapshot
 from paos_todo import TodoProblem, write_todo
 
@@ -121,7 +122,7 @@ def lookup(installation, ident):
 
 def mail_record(installation, home, project, mid):
     record = ProjectRegistry(installation).read_record(project)
-    root = Path(record["root_path"])
+    root = Path(posix_windows_drive_locator(record["root_path"])).expanduser()
     def resolve(ident):
         return lookup(installation, ident)
     dispatch = handoff_status(root, mid, resolve, installation)
@@ -456,7 +457,7 @@ def project_lines(installation, project):
     from paos_home import project_agent_home
     record = ProjectRegistry(installation).read(project)
     data = effective_data_root(load_installation_descriptor(installation))
-    index = Path(record["root_path"]) / "INDEX.md"
+    index = Path(posix_windows_drive_locator(record["root_path"])).expanduser() / "INDEX.md"
     allowed = set(record["homes"])
     lines, issues, docs, seen = [], [], {}, set()
 
