@@ -962,15 +962,16 @@ class MintObserverTests(unittest.TestCase):
         at = datetime.now(timezone.utc) + timedelta(seconds=1)
         arrange(ref, 'RUN', ident='TIMER', at=at.isoformat(), source='original.md',
                 guidance={'note': 'Read the timed original'})
-        f.wait_for(lambda: wake.call_count == 1, watcher)
-        self.assertGreaterEqual(datetime.now(timezone.utc), at)
-        self.assertIn('Read the timed original', wake.call_args.args[2])
-
+        f.wait_for(lambda: datetime.now(timezone.utc) >= at, watcher)
+        watcher.step()
+        wake.assert_not_called()
         report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
-        f.wait_for(lambda: wake.call_count == 2, watcher)
+        f.wait_for(lambda: wake.call_count == 1, watcher)
+        # Both points belong to this boundary and share one native submission.
+        self.assertIn('Read the timed original', wake.call_args.args[2])
         self.assertIn('休眠接续', wake.call_args.args[2])
         watcher.step()
-        self.assertEqual(wake.call_count, 2)
+        wake.assert_called_once()
 
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
         from paos_content import list_changes

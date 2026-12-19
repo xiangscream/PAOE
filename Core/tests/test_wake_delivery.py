@@ -251,6 +251,74 @@ class WakeDeliveryTests(TestCase):
         self.assertEqual(status()["session_id"], self.session)
         self.assertNotIn("maintenance", status())
 
+    def test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body(self):
+        self.bind()
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        with patch("paos.native_inject", side_effect=AssertionError("must not interrupt")):
+            self.send("deferred-note")
+        pending, = read_deliveries(self.f.data, self.home)
+        self.assertEqual(pending["state"], "deferred")
+        self.assertNotIn("Original business input", str(pending))
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as sender:
+            MintRunner(self.f.install).step()
+            sender.assert_not_called()
+            report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
+            MintRunner(self.f.install).step()
+            MintRunner(self.f.install).step()
+            calls = [c for c in sender.call_args_list if "deferred-note" in c.kwargs["message"]]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].kwargs["request_id"], pending["request_id"])
+            self.assertEqual(read_deliveries(self.f.data, self.home, request_id=pending["request_id"])[0]["state"],
+                             "submitted")
+
+    def test_claimed_deferred_mail_is_not_replayed_on_sleep(self):
+        self.bind()
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        self.send("already-read")
+        self.f.call("mail", "claim", "3002", self.home, "already-read")
+        report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
+        with patch("paos_wake_delivery.inject", return_value={"accepted":True}) as sender:
+            MintRunner(self.f.install).step()
+            self.assertFalse(any("（原信：already-read）" in c.kwargs["message"] for c in sender.call_args_list))
+        entry = next(r for r in read_deliveries(self.f.data, self.home) if r["reminder_key"] == "mail:already-read")
+        self.assertEqual(entry["reason"], "source_claimed")
+
+    def test_deferred_mail_rechecks_binding_and_uncertainty(self):
+        self.bind()
+        for i,mid in enumerate(("deferred-unknown","deferred-retired")):
+            active = report(self.f.data, self.home, self.session, self.session, "active")
+            self.send(mid)
+            if i:
+                self.bind("different-session")
+            report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
+            with patch("paos_wake_delivery.inject", return_value={}) as send:
+                for _ in range(2):
+                    MintRunner(self.f.install).step()
+                calls = [c for c in send.call_args_list if mid in c.kwargs["message"]]
+                self.assertEqual(len(calls), 0 if i else 1)
+            row = next(r for r in read_deliveries(self.f.data, self.home) if r["reminder_key"]=="mail:"+mid)
+            self.assertEqual(row["reason"], "binding_changed" if i else "missing_acceptance")
+
+    def test_active_timer_survives_restart_and_does_not_interrupt(self):
+        self.bind()
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        path = self.f.vault / "Workstations" / self.home / "TODO.md"
+        path.write_text(render_todo(home_kind="project_agent", home_id=self.home, project_id="3002",
+                                    objective="Work", next_action="Read",
+                                    tasks=[{"id": "ONE", "state": "doing", "title": "Original task"}]),
+                        encoding="utf8")
+        due = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        self.f.call("mint","arm",self.home,"--task","ONE","--id","point","--at",due.isoformat(),
+                    "--source-ref","chapter.md")
+        sender = Mock(return_value={"accepted":True})
+        self.assertEqual(MintRunner(self.f.install,wake=sender).step(due), [])
+        sender.assert_not_called()
+        report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
+        MintRunner(self.f.install,wake=sender).step(due)
+        MintRunner(self.f.install,wake=sender).step(due)
+        sender.assert_called_once()
+        self.assertIn("point",sender.call_args.args[2])
+
     def test_mint_merges_due_points_into_one_busy_attempt_and_preserves_todo(self):
         self.bind()
         home = self.f.vault / "Workstations" / self.home

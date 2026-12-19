@@ -67,6 +67,20 @@ class LinkTests(unittest.TestCase):
              patch("paos_task_links.registered_docs", side_effect=AssertionError("must not scan other projects")):
             return self.call("task", "lines", "3002")
 
+    def test_addressed_mail_does_not_claim_for_recipient_or_borrow_sender_task(self):
+        before = self.paths[B].read_bytes()
+        self.call("agent", "send", "3002", "--to", B, "--sender-kind", "agent", "--sender-id", A,
+                  "--message-id", "addressed", "--subject", "Check chapter", "--task", "X",
+                  "--body", f"请接 {B}/Y，核对第四章。")
+        self.assertEqual(before, self.paths[B].read_bytes())
+        self.assertIn("sent-mail:3002:addressed", read_todo(self.paths[A])["tasks"][0]["source_refs"])
+        mail = self.call("mail", "read", "3002", B, "addressed")
+        self.assertIn(B+"/Y",mail["markdown"])
+        self.call("mail", "claim", "3002", B, "addressed", "--task", "Y")
+        x,y = read_todo(self.paths[B])["tasks"]
+        self.assertNotIn("mail:addressed",x["source_refs"])
+        self.assertIn("mail:addressed",y["source_refs"])
+
     def test_task_update_moves_only_owned_wait_preserves_plan_and_entrance(self):
         path = self.paths[B]
         doc = read_todo(path)
@@ -546,6 +560,30 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(a['links'][0]['task'], 'X')
         self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})
         self.view(ROOT,ok=False)
+
+    def test_active_target_gets_stage_once_after_sleep_not_on_another_session(self):
+        from paos_task_links import lookup
+        from paos_presence import report
+        session = "active-chapter-review"
+        self.call("wake","bind","3002",A,"--driver","opencode","--native-session-id",session)
+        active = report(self.f.data, A, session, session, "active")
+        notify = [dict(to=A, when="stage_delivered", source_ref="stage:chapter")]
+        self.write(B, lambda rows: rows[0].update(notify_after=notify))
+        self.write(A, lambda rows: [item.update(waiting="original", state="waiting") for item in rows])
+        runner = MintRunner(self.f.install, wake=self.wake)
+        runner.refresh()
+        deliver(self.f.data, lookup(self.f.install,B), task_id="X",operation="chapter",
+                artifacts=["proof.md"],intents=["proof.md"],result="ready",next_action="next",
+                waiting="",current=False)
+        runner.changed(self.paths[B])
+        self.assertEqual(runner.step(), [])
+        self.wake.assert_not_called()
+        report(self.f.data, A, session, session, "sleeping", generation=active["generation"])
+        runner.step()
+        self.wake.assert_called_once()
+        self.assertIn("chapter", self.wake.call_args.args[2])
+        self.assertEqual(MintRunner(self.f.install, wake=self.wake).step(), [])
+        self.assertEqual(executable_tasks(read_todo(self.paths[A])), [])
 
     def test_stage_notifications_are_targeted_without_unlocking_waiters(self):
         from paos_task_links import lookup

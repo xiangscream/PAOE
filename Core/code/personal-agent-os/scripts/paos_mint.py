@@ -22,7 +22,7 @@ from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_stage import task_snapshot
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
-from paos_wake_delivery import deliver, prior_reminder, target_for_home
+from paos_wake_delivery import deferred_mail, deliver, prior_reminder, target_for_home
 from paos_contact import load_native_targets
 
 
@@ -410,6 +410,13 @@ class MintRunner:
         for item in run_pending(self.installation, self.data, self.paused, only_home):
             self.emit(item)
             rows.append(item)
+        if self.wake is None:
+            for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
+                self.emit(item)
+                rows.append(item)
+
+        from paos_presence import bound_target, read as read_presence
+        busy = set()
         for target, key, source, task_id, cancelled, request_source in self.candidates(now):
             if only_home is not None and target != only_home:
                 continue
@@ -443,6 +450,20 @@ class MintRunner:
                 self.observed.add(observed)
 
             home = resolve_home_by_registry(target, installation_file=str(self.installation))
+            # Do not reserve, mark observed or consume a due point while busy.
+            # The original checkpoint/stage remains durable across restarts.
+            paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
+            if not (paused or cancelled):
+                if target in busy:
+                    continue
+                try:
+                    binding = bound_target(self.installation, home)
+                except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                    binding = None  # The existing delivery path reports unbound targets.
+                presence = read_presence(self.data, target, binding['session_id']) if binding else None
+                if presence and presence['state'] == 'active':
+                    busy.add(target)
+                    continue
             targets[target] = home
             try:
                 fresh = home_todo(home)
@@ -513,7 +534,7 @@ class MintRunner:
             self.observed.add(observed)
             groups.setdefault(target, []).append((key, source, shared, rendered))
         # Sleeping opens eligibility; it does not itself constitute progress.
-        from paos_presence import bound_target, runnable_nodes
+        from paos_presence import runnable_nodes
         sleep_nodes = {}
         for target, doc in self.docs.items():
             if only_home is not None and target != only_home:

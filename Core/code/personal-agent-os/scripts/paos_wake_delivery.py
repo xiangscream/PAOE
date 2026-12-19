@@ -113,6 +113,7 @@ def _settle(data, result):
 def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), source_keys=(),
             sender=None, retry_unsubmitted=False):
     """Reserve before submission. Only a verified bridge reply may retry a refusal."""
+    from paos_presence import read_record
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
@@ -149,7 +150,17 @@ def deliver(data, home, reminder_key, target, message, *, model=None, source_ref
             db.execute("UPDATE delivery_ledger SET request_id=?, receipt=? WHERE home=? AND reminder_key=?",
                        (request_id, pack(reserved), home, reminder_key))
         else:
+            # A normal Mail already exists. Keep only its locator, never duplicate
+            # its body or persist a custom prompt/model in the delivery ledger.
+            if reminder_key.startswith("mail:") and model is None and context["session_id"]:
+                presence = read_record(db, home, context["session_id"])
+                if presence and presence["state"] == "active":
+                    reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
+                    db.execute("""CREATE INDEX IF NOT EXISTS deferred_mail ON delivery_ledger(home)
+                                  WHERE json_extract(receipt,'$.state')='deferred'""")
             db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
+            if reserved["state"] == "deferred":
+                return {**reserved, "replayed": False}
     submitted = _submit(target, message, model, request_id, sender or inject)
     result = {**submitted, **context, "replayed": False}
     return {**_settle(data, result), "replayed": False}
@@ -200,6 +211,66 @@ def _read_acknowledgements(installation, home_ref, source_refs):
             state = "unread" if notice else "unknown"
         facts.append({"source_ref": locator, "state": state})
     return facts
+
+
+def deferred_mail(data, installation, homes, paused, only_home=None):
+    """Resume the original unsubmitted reminder only after reported sleep.
+
+    Revalidate the mailbox outside the writer. Two observers may see one row,
+    but only one can reserve the native call. Never replay an uncertain call.
+    """
+    from paos_presence import bound_target, read_record
+    from paos_home import HomeProblem
+    from paos_attention_service import AttentionServiceProblem
+    from paos_registry import RegistryProblem
+    from paos_workstation import posix_windows_drive_locator
+
+    with read_changes_db(data) as db:
+        if db is None or not _has_table(db, "delivery_ledger") or not _has_table(db, "session_presence"):
+            return
+        rows = db.execute("""SELECT receipt FROM delivery_ledger AS d
+            JOIN session_presence AS p ON p.home=d.home
+            WHERE json_extract(receipt,'$.state')='deferred' AND p.state='sleeping'""").fetchall()
+    for saved in rows:
+        row = json.loads(saved[0])
+        owner, key = row["agent_id"], row["reminder_key"]
+        if (only_home and owner != only_home) or owner not in homes or owner in paused:
+            continue
+        if (data / "mint-paused" / owner).is_file():
+            continue
+        try:
+            target = bound_target(installation, homes[owner])
+        except (OSError, ValueError, HomeProblem, AttentionServiceProblem, RegistryProblem) as error:
+            yield {"status": "unavailable", "home": owner, "error": str(error)}
+            continue
+        stop = target.get("stop_file")
+        if stop and Path(posix_windows_drive_locator(stop)).exists():
+            continue
+        reason = ""
+        if row["binding"] != _binding(target):
+            reason = "binding_changed"
+        else:
+            fact, = _read_acknowledgements(installation, homes[owner], [key])
+            if fact["state"] != "unread":
+                reason = "source_" + fact["state"]
+        with changes_db(data) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if prior_delivery(db, owner, key) != row:
+                continue
+            if not reason:
+                presence = read_record(db, owner, row["session_id"])
+                if not presence or presence["state"] != "sleeping":
+                    continue
+            reserved = ({**row, "state": "not_submitted", "reason": reason} if reason else
+                        {**row, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None})
+            db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
+                       (pack(reserved), row["request_id"]))
+        if reason:
+            yield reserved
+            continue
+        message = f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
+        result = _submit(target, message, None, row["request_id"], inject)
+        yield _settle(data, {**row, "reason": "", **result})
 
 
 def _verify_original_submission(data, row, target):
