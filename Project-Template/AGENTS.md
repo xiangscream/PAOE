@@ -36,7 +36,7 @@ Human 决定目标、关键取舍与最终验收；Agent 在本人唯一 TODO.md
 - **恢复与压缩**：新会话、换阶段或压缩前后按地图第 1 步实读原件并扫负责的 CAT 未读增量；主动压缩前固化现场并 `mint reload-register`，恢复后实读并 `reload-read` 核销，不用旧摘要替代原件。
 - **区分 `0` / `1` / `2` 与直接来信**：
   - **`0`（综合多人 Work）**：真实新输入先完整读 [WORK-LEAD.md](WORK-LEAD.md)，走 Human 计划（`open-plan`）与角色（`approve-roles`）放行，最终单稿述职并经 `accept-goal` 关房；
-  - **`1`（立即更新 TODO）**：先反馈交付与取舍，用 `attention todo-update` 更新 Current，用带指纹的 `todo-write` 新建 Task 或把已有 Task 切入 `[/]`。首次落责需要一次 TODO 与选法提醒：简单事直接做，需要时按 Libraries 标题、用途和必要小节渐进选法；
+  - **`1`（立即更新 TODO）**　先说清要交什么。把原话和打算留在本人任务里，按需查 Libraries。用 `task update` 按号改打算和成果入口，`attention todo-update` 只改当前一步。能推进的继续做，确实受阻才写等待。
   - **`2`（外部网页协作）**：默认由蒻芷（S033）主管网页侧交接、推进与回稿。发起工位按 [哈基米外部协作 Workflow](obsidian://open?vault=Libraries&file=workflow%2FWorkflows%2Fwf-external-collaboration.md) 从原 TODO 发单、备齐 Drive 材料并验收接续。Gemini 使用任务模式，Human 指定分工时依该次安排；
   - **直接指令与同事来信**：收到 Human 任务或纠偏先反馈取舍并落 TODO；同事来信实读后能负责即 `mail claim` 静默并入 Task（省去礼节“收到”）。
 

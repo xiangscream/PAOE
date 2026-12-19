@@ -23,7 +23,8 @@ project_id: "<project-id>"
   - **Source refs:**
     - notices/README.md#入职
 
-- [ ] **T-001** · <已对齐的真实行动（可选在 Source refs 标 work-group:<工作名> 归组；未标即零散事项）>
+- [ ] **T-001** · <本次要交付什么>
+  <影响做法的原话或纠偏，按需补充>
+  - **Plan:** <准备先做什么>
   - **Source refs:**
-    - work-group:<工作名>
-    - cat-role:<room>
+    - <本次需要回读的原件>

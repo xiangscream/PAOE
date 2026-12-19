@@ -37,6 +37,8 @@ CURRENT_FIELDS = {
 }
 LIST_CURRENT_FIELDS = frozenset({"context_refs", "result_refs"})
 TASK_FIELDS = {
+    "plan": "Plan",
+    "present": "Present",
     "waiting": "Waiting",
     "result": "Result",
     "artifact_ref": "Artifact",
@@ -94,7 +96,7 @@ def _guidance_fields(item, name):
 def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(task, dict):
         _bad("任务必须是对象。")
-    unknown = set(task) - {"schema", "id", "title", "state", *TASK_FIELDS}
+    unknown = set(task) - {"schema", "id", "title", "state", "body", *TASK_FIELDS}
     if unknown:
         _bad(f"任务包含不支持的字段：{sorted(unknown)}。")
     ident = _scalar(task.get("id"), "task.id", required=True, max_chars=120)
@@ -104,6 +106,21 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     state = task.get("state", "todo")
     if state not in TASK_STATES:
         _bad(f"任务状态必须是 {sorted(TASK_STATES)} 之一。")
+    body = task.get("body", "")
+    if not isinstance(body, str) or any(_TASK_HEADER.fullmatch(row) or _TASK_LINE.fullmatch(row)
+                                        or row.startswith("# ") for row in body.splitlines()):
+        _bad("任务正文不能嵌入任务头、顶级标题或工具字段。")
+    present = _scalar(task.get("present", ""), "task.present")
+    if present:
+        from urllib.parse import unquote, urlsplit
+        address = urlsplit(present)
+        if address.scheme:
+            if address.scheme != "https" or not address.hostname or address.username is not None:
+                _bad("呈现入口须用项目相对路径或 HTTPS 链接。")
+        else:
+            local = unquote(address.path).replace("\\", "/")
+            if address.netloc or not local or local.startswith("/") or ".." in local.split("/") or ":" in local:
+                _bad("呈现入口不能越出项目。")
     notify = task.get("notify_after") or []
     if not isinstance(notify, list):
         _bad("notify_after 必须是对象列表。")
@@ -144,6 +161,8 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
         _bad('同Task的检查点ID不能重复。')
     return {
         "schema": TASK_SCHEMA, "id": ident, "title": title, "state": state,
+        "body": body.strip("\n"), "plan": _scalar(task.get("plan", ""), "task.plan"),
+        "present": present,
         "waiting": _scalar(task.get("waiting", ""), "task.waiting"),
         "result": _scalar(task.get("result", ""), "task.result"),
         "artifact_ref": _scalar(task.get("artifact_ref", ""), "task.artifact_ref"),
@@ -181,6 +200,34 @@ def _current_lines(current: dict[str, Any]) -> list[str]:
     return output
 
 
+def _task_lines(task):
+    """Keep editable Markdown above the structured fields of one task."""
+    lines = []
+    marker = TASK_MARKERS[task["state"]]
+    lines += [f"- [{marker}] **{task['id']}** · {task['title']}"]
+    lines.extend(task["body"].splitlines())
+    for key, label in TASK_FIELDS.items():
+        value = task[key]
+        if key in {"source_refs", "acceptance_refs"}:
+            if value:
+                lines += [f"  - **{label}:**"] + [f"    - {ref}" for ref in value]
+        elif key == "notify_after":
+            if value:
+                lines.append("  - **Notify after:**")
+                for notice in value:
+                    lines += [f"    - **To:** {notice['to']}", f"      - **When:** {notice['when']}"]
+                    for field, key in _NOTIFY_FIELDS.items():
+                        if key != "when" and notice.get(key):
+                            lines.append(f"      - **{field}:** {notice[key]}")
+        elif key == 'checkpoints':
+            if value:
+                lines.append('  - **Checkpoints:**')
+                lines += ['    - ' + json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in value]
+        elif value:
+            lines.append(f"  - **{label}:** {value}")
+    return lines
+
+
 def render_todo(*, home_kind: str, home_id: str, project_id: str = "",
                 pinned: str = "", objective: str, next_action: str,
                 doing: str = "", waiting: str = "", inflight: str = "",
@@ -205,27 +252,7 @@ def render_todo(*, home_kind: str, home_id: str, project_id: str = "",
         lines += pinned.strip("\n").splitlines()
     lines += ["", "# Current", ""] + _current_lines(current) + ["", "# Tasks", ""]
     for task in task_rows:
-        marker = TASK_MARKERS[task["state"]]
-        lines += [f"- [{marker}] **{task['id']}** · {task['title']}"]
-        for key, label in TASK_FIELDS.items():
-            value = task[key]
-            if key in {"source_refs", "acceptance_refs"}:
-                if value:
-                    lines += [f"  - **{label}:**"] + [f"    - {ref}" for ref in value]
-            elif key == "notify_after":
-                if value:
-                    lines.append("  - **Notify after:**")
-                    for notice in value:
-                        lines += [f"    - **To:** {notice['to']}", f"      - **When:** {notice['when']}"]
-                        for field, key in _NOTIFY_FIELDS.items():
-                            if key != "when" and notice.get(key):
-                                lines.append(f"      - **{field}:** {notice[key]}")
-            elif key == 'checkpoints':
-                if value:
-                    lines.append('  - **Checkpoints:**')
-                    lines += ['    - ' + json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in value]
-            elif value:
-                lines.append(f"  - **{label}:** {value}")
+        lines.extend(_task_lines(task))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -300,19 +327,29 @@ def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
     task: dict[str, Any] | None = None
     current_list: str | None = None
     current_notice: dict[str, str] | None = None
+    prose = False
     for offset, line in enumerate(rows):
         if not line.strip():
+            if prose:
+                task["body"] += line + "\n"
             continue
         if match := _TASK_HEADER.fullmatch(line):
             if task is not None:
                 tasks.append(normalize_task(task))
             marker, ident, title = match.groups()
-            task = {"id": ident, "title": title, "state": MARKER_STATES[marker]}
+            task = {"id": ident, "title": title, "state": MARKER_STATES[marker], "body": ""}
+            prose = True
             current_list = None
             current_notice = None
             continue
         if task is None:
             _bad("Tasks 仅支持 Markdown checkbox 任务；格式为 - [ ] **T-001** · 标题。", line=first_line+offset)
+        if prose and not _TASK_LINE.fullmatch(line):
+            if line.startswith(("- [", "  - **")):
+                _bad(f"任务 {task['id']} 的任务头或工具字段不完整。", line=first_line+offset)
+            task["body"] += line + "\n"
+            continue
+        prose = False
         if match := _TASK_LINE.fullmatch(line):
             label, val = match.group(1), match.group(2) or ""
             if label not in inverse:
@@ -386,7 +423,7 @@ def parse_todo(text: str) -> dict[str, Any]:
 
 def read_todo(path: Path) -> dict[str, Any]:
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        text = Path(path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise TodoProblem("todo_unreadable", f"TODO 无法读取：{path}", {"path": str(path)}) from exc
     return {**parse_todo(text), "path": str(path)}
@@ -458,7 +495,104 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
         stage.unlink(missing_ok=True)
 
 
-def write_todo(path: Path, text: str, *, create_only: bool = False,
+def focus_task(doc, target):
+    """Move an unambiguous legacy wait before changing the task pointer."""
+    current = doc["current"]
+    refs = current["context_refs"]
+    ids = [r[5:] for r in refs if r.startswith("task:")]
+    if ids == [target["id"]]:
+        return
+    previous = next((t for t in doc["tasks"] if ids == [t["id"]]), None)
+    waiting = current["waiting"]
+    if waiting:
+        if (not previous or previous["state"] in {"done", "cancelled"}
+                or previous["waiting"] not in ("", waiting)):
+            _bad("Current 等待归属不清，请先核对原任务。")
+        previous["waiting"] = waiting
+    if previous and not previous.get("plan") and previous["state"] not in {"done", "cancelled"}:
+        previous["plan"] = current["next_action"]
+    current.update(context_refs=["task:" + target["id"], *(r for r in refs if not r.startswith("task:"))],
+                   objective=target["title"], doing="", waiting="",
+                   next_action=target.get("plan") or target.get("waiting") or target["title"])
+
+
+def update_task(path, fingerprint, doc, task, *, plan=None, present=None, focus=False):
+    """One owner edit. Keep handoff, delivery and acceptance as separate operations."""
+    if plan is None and present is None and not focus:
+        _bad("请指定 --plan、--present 或 --focus。")
+    if task["state"] in {"done", "cancelled"}:
+        _bad("已结束任务不能更新打算或切换焦点。")
+    before = dict(doc["current"])
+    changed = False
+    for key, value in (("plan", plan), ("present", present)):
+        if value is not None and task[key] != value.strip():
+            task[key] = _scalar(value, key)
+            changed = True
+    if focus:
+        focus_task(doc, task)
+    current = doc["current"]
+    if plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == ["task:" + task["id"]]:
+        current["next_action"] = task["plan"] or task["title"]
+    if current != before:
+        current["updated_at"] = datetime.now(timezone.utc).isoformat()
+        changed = True
+    if changed:
+        write_todo(path, doc, expected_fingerprint=fingerprint)
+    return dict(ok=True, changed=changed, home=doc["home_id"], task_id=task["id"],
+                plan=task["plan"], present=task["present"])
+
+
+def _patch_tasks(raw, previous, doc):
+    """Splice owned fields by ID. Leave other rows, editable prose and BOM intact."""
+    lines = raw.decode("utf-8-sig").splitlines(keepends=True)
+    eol = "\r\n" if b"\r\n" in raw else "\n"
+    current = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == "# Current")
+    tasks = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == "# Tasks")
+    starts = [i for i in range(tasks + 1, len(lines)) if _TASK_HEADER.fullmatch(lines[i].rstrip("\r\n"))]
+    starts.append(len(lines))
+    output = lines[:current + 1]
+    if doc["current"] == previous["current"]:
+        output.extend(lines[current + 1:tasks])
+    else:
+        output.append(eol + eol.join(_current_lines(doc["current"])) + eol * 2)
+    output.extend(lines[tasks:starts[0]])
+    updated = {item["id"]: item for item in doc["tasks"]}
+    if len(updated) != len(doc["tasks"]) or any(row["id"] not in updated for row in previous["tasks"]):
+        _bad("局部更新不能移除任务或重复任务号。")
+    for old, start, end in zip(previous["tasks"], starts, starts[1:]):
+        item = updated.pop(old["id"])
+        if item == old:
+            output.extend(lines[start:end])
+            continue
+        item = normalize_task(item)
+        if item["body"] != old["body"]:
+            _bad("工具只更新任务字段，请直接编辑任务正文。")
+        # Only the task marker/title and structured tail are machine-owned.
+        tail = next((i for i in range(start+1, end) if _TASK_LINE.fullmatch(lines[i].rstrip("\r\n"))), end)
+        header, *fields = _task_lines({**item, "body": ""})
+        if item["title"] == old["title"]:
+            # Keep the author's header spacing even on a checkbox transition.
+            header = lines[start].rstrip("\r\n")
+            header = header[:3] + TASK_MARKERS[item["state"]] + header[4:]
+        output.append(header + eol)
+        body_end = tail
+        while body_end > start + 1 and not lines[body_end-1].strip():
+            body_end -= 1
+        output.extend(lines[start+1:body_end])
+        if fields:
+            if not output[-1].endswith("\n"):
+                output.append(eol)
+            output.append(eol.join(fields) + eol)
+        if end < len(lines):
+            output.append(eol)
+    for item in updated.values():
+        if not output[-1].endswith("\n"):
+            output.append(eol)
+        output.append(eol.join(_task_lines(normalize_task(item))) + eol * 2)
+    return "".join(output)
+
+
+def write_todo(path: Path, text: str | dict, *, create_only: bool = False,
                expected_fingerprint: str | None = None, closeout_data=None,
                accepted_task="", start_home=None, installation_file=None) -> dict:
     """Validate and publish TODO before recording synchronous task guidance.
@@ -466,9 +600,16 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
     Compare the caller's SHA-256 with the live file to detect a human edit
     made after reading. This is file-level optimistic concurrency, like CAS.
     """
-    candidate = parse_todo(text)
+    patch = isinstance(text, dict)
     with todo_lock(path):
-        previous = read_todo(Path(path)) if Path(path).is_file() else None
+        raw = Path(path).read_bytes() if Path(path).is_file() else None
+        if patch:
+            if raw is None or not expected_fingerprint or hashlib.sha256(raw).hexdigest() != expected_fingerprint:
+                raise TodoProblem("todo_fingerprint_conflict", "TODO 已被其他写者修改，请重新读取。")
+        previous = parse_todo(raw.decode("utf-8-sig")) if raw is not None else None
+        if patch:
+            text = _patch_tasks(raw, previous, text)
+        candidate = parse_todo(text)
         starts = []
         if previous is not None:
             if installation_file and start_home:
@@ -483,11 +624,13 @@ def write_todo(path: Path, text: str, *, create_only: bool = False,
                         from paos_mail_claim import has_prior_claim
                         if not has_prior_claim(start_home, task):
                             starts.append(task['id'])
-            if changed:
+            if changed and patch:
+                text = _patch_tasks(raw, previous, candidate)
+            elif changed:
                 text = render_todo(home_kind=candidate['home_kind'], home_id=candidate['home_id'],
                     project_id=candidate['project_id'], pinned=candidate['pinned'],
                     tasks=candidate['tasks'], **candidate['current'])
-        data = text.encode("utf-8")
+        data = text.encode("utf-8-sig" if patch and raw.startswith(b"\xef\xbb\xbf") else "utf-8")
         if closeout_data is None:
             _write_locked(Path(path), data, create_only=create_only,
                           expected_fingerprint=expected_fingerprint)
@@ -552,10 +695,15 @@ def update_todo_current(path: Path, updates: dict[str, Any], *,
         if expected_fingerprint and expected_fingerprint != fp:
             raise TodoProblem("todo_fingerprint_conflict", "TODO 已被其他写者修改，请重新读取。",
                               {"expected": expected_fingerprint, "actual": fp})
-        original = raw.decode("utf-8")
+        original = raw.decode("utf-8-sig")
         parsed = parse_todo(original)
         normalized = dict(parsed["current"])
         normalized.update(validate_current_updates(updates))
+        if "context_refs" in updates and parsed["current"]["waiting"]:
+            old = [r for r in parsed["current"]["context_refs"] if r.startswith("task:")]
+            new = [r for r in normalized["context_refs"] if r.startswith("task:")]
+            if old != new and normalized["waiting"]:
+                _bad("切换前请核对等待归属，或用 task update --focus。")
         if all(normalized[key] == parsed["current"].get(key) for key in updates):
             return {"changed": False, "fingerprint": fp, "path": str(path),
                     "updated_at": parsed["current"].get("updated_at", "")}
@@ -571,6 +719,7 @@ def update_todo_current(path: Path, updates: dict[str, Any], *,
         suffix = "".join(lines[task_idx:])
         edited = prefix + eol + eol.join(_current_lines(normalized)) + eol*2 + suffix
         parse_todo(edited)
-        _write_locked(path, edited.encode("utf-8"), expected_fingerprint=fp)
-        return {"changed": True, "fingerprint": hashlib.sha256(edited.encode("utf-8")).hexdigest(),
+        encoded = edited.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+        _write_locked(path, encoded, expected_fingerprint=fp)
+        return {"changed": True, "fingerprint": hashlib.sha256(encoded).hexdigest(),
                 "path": str(path), "updated_at": written_at or normalized.get("updated_at", "")}

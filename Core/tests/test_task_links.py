@@ -67,6 +67,47 @@ class LinkTests(unittest.TestCase):
              patch("paos_task_links.registered_docs", side_effect=AssertionError("must not scan other projects")):
             return self.call("task", "lines", "3002")
 
+    def test_task_update_moves_only_owned_wait_preserves_plan_and_entrance(self):
+        path = self.paths[B]
+        doc = read_todo(path)
+        doc["current"].update(waiting="review Y", inflight="upload in progress")
+        path.write_bytes(render(doc).encode())
+        self.call("task", "update", B, "X", "--plan", "write X", "--present", "Works/notes.md#X", "--focus")
+        changed = read_todo(path)
+        x, y = changed["tasks"]
+        self.assertEqual((y["waiting"], y["plan"]), ("review Y", "Other plan"))
+        self.assertEqual(changed["current"]["inflight"], "upload in progress")
+        self.assertEqual([row["id"] for row in executable_tasks(changed)], ["X"])
+        self.assertEqual(x["present"], "Works/notes.md#X")
+        self.assertFalse(self.call("task", "update", B, "X", "--focus", "--plan", "write X")["changed"])
+        self.call("task", "update", B, "Y", "--focus")
+        lines = self.lines(f"## 当前主线\n- **{B}/X** · First\n- **{B}/Y** · Second")["lines"]
+        self.assertEqual(lines[0]["task"]["plan"], "write X")
+        self.assertEqual(lines[0]["task"]["objective"], "")
+        self.assertEqual(lines[1]["task"]["objective"], "Title Y")
+        self.assertEqual([r["id"] for r in executable_tasks(read_todo(path))], ["X"])
+
+    def test_ambiguous_wait_and_external_path_fail_before_write(self):
+        doc = read_todo(self.paths[A])
+        doc["current"].update(waiting="which task?", context_refs=["task:Y", "task:X"])
+        before = render(doc).encode()
+        self.paths[A].write_bytes(before)
+        self.call("task", "update", A, "X", "--focus", ok=False)
+        self.call("task", "update", A, "X", "--present", "../other.md", ok=False)
+        self.assertEqual(self.paths[A].read_bytes(), before)
+
+    def test_local_claim_and_result_keep_handwritten_body_and_other_task_bytes(self):
+        path = self.paths[B]
+        body = "  - Keep this   \n    - nested\n\n> Speaker correction\n"
+        text = path.read_text("utf8").replace("Title Y\n", "Title Y\n"+body).replace("Title X", "Title X   ")
+        raw = text.replace("\n", "\r\n").encode("utf-8-sig")
+        path.write_bytes(raw)
+        self.f.send("handwritten")
+        for action in (("claim",), ("result", "--result", "Input received")):
+            self.call("mail", action[0], "3002", B, "handwritten", "--task", "Y", *action[1:])
+            self.assertTrue(path.read_bytes().startswith(raw.rstrip(b"\r\n")))
+            self.assertEqual(read_todo(path)["tasks"][1]["body"], body.rstrip("\n"))
+
     def test_lines_multiple_focus_waits_and_no_mail(self):
         self.f.send("unclaimed", "--task", "X")
         self.change("--assign", B+"/Y")
@@ -499,6 +540,23 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(a['links'][0]['task'], 'X')
         self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})
         self.view(ROOT,ok=False)
+
+    def test_member_only_refresh_reaches_unedited_waiter_and_deduplicates_after_restart(self):
+        from paos_task_links import lookup
+        self.change("--wait-for", condition="check chapter")
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        runner = MintRunner(self.f.install, wake=self.wake)
+        self.assertEqual(runner.step(now), [])
+        waiting_bytes = self.paths[A].read_bytes()
+        deliver(self.f.data, lookup(self.f.install, B), task_id="X", operation="chapter",
+                artifacts=["proof.md"], intents=["proof.md"], result="ready",
+                next_action="next", waiting="", current=False)
+        runner.changed(self.paths[B])
+        runner.step(now)
+        self.wake.assert_called_once()
+        self.assertEqual(self.wake.call_args.args[1]["home_id"], A)
+        self.assertEqual(self.paths[A].read_bytes(), waiting_bytes)
+        self.assertEqual(MintRunner(self.f.install, wake=self.wake).step(now), [])
 
     def test_wait_uses_only_new_stages_and_completion(self):
         from paos_task_links import lookup

@@ -20,7 +20,7 @@ from paos_guidance import (
 )
 from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
-from paos_stage import task_snapshot, render
+from paos_stage import task_snapshot
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
 from paos_wake_delivery import deliver, prior_reminder, target_for_home
 from paos_contact import load_native_targets
@@ -29,6 +29,15 @@ from paos_contact import load_native_targets
 def event_fields(item):
     """Keep the exact pre-guidance ledger key and transition signature."""
     return {key: value for key, value in item.items() if key not in GUIDANCE_FIELDS}
+
+
+def task_plan(doc, task_id):
+    task = next((item for item in doc['tasks'] if item['id'] == task_id), None)
+    if task and task.get('plan'):
+        return task['plan']
+    current = doc['current']
+    anchors = [ref for ref in current['context_refs'] if ref.startswith('task:')]
+    return current['next_action'] if anchors == ['task:' + task_id] else ''
 
 
 def prompt_prefix(home):
@@ -273,7 +282,7 @@ def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False
             if task['state'] in {'done', 'cancelled'}:
                 raise ValueError('已结束Task不能登记新的续工检查点')
             task['checkpoints'].append(proposed)
-    write_todo(path, render(doc), expected_fingerprint=before)
+    write_todo(path, doc, expected_fingerprint=before)
     return {'ok': True, 'task_id': task_id, 'checkpoint_id': ident}
 
 
@@ -454,8 +463,7 @@ class MintRunner:
                 cancelled = (cancelled or live is None or live['cancelled'] or not live['armed']
                              or datetime.fromisoformat(live['at']) > now)
                 label = f'本人Task {task_id}，检查点 {p_id}'
-                next_action = (fresh['current']['next_action']
-                               if 'task:' + task_id in fresh['current']['context_refs'] else '')
+                next_action = task_plan(fresh, task_id)
             else:
                 owner, source_task, item, event = json.loads(key)
                 try:
@@ -525,8 +533,7 @@ class MintRunner:
                     if read_checkpoint(self.data, target, turn) is not None:
                         break
                 label = f"本人Task {node['task_id']}，休眠接续"
-                next_action = (doc['current']['next_action']
-                               if 'task:' + node['task_id'] in doc['current']['context_refs'] else '')
+                next_action = task_plan(doc, node['task_id'])
                 rendered = fit_item(prompt_prefix(home), [p[3][0] for p in groups.get(target, [])],
                                     label, node['source'], next_action, {})
                 if rendered is None or not reserve(self.data, target, node['key'], node['source'],

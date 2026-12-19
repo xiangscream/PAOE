@@ -39,7 +39,7 @@
 | [TEAM](TEAM.md) | 项目成员职责、专长、Harness 与工位索引 | 按真实分工维护，修改后刷新 PROJECTS 聚合 |
 | [HISTORY](HISTORY.md) | 按业务主题汇总的阶段成果、关键判断与经验 | 由合成人从成员已完成 TODO 和成果归并 |
 | [ENTRY](Workstations/_workstation/ENTRY.md) | 工位环境恢复命令与本人工位导航 | `workstation init` 初始化展开，后续保留人工配置 |
-| [TODO](Workstations/_workstation/TODO.md) | TODO v4 结构规范与样例 | 本人维护；`todo-update` 维 Current，`todo-write` 维 Tasks |
+| [TODO](Workstations/_workstation/TODO.md) | TODO v4 结构规范与样例 | 本人用 `task update` 按号维护打算与成果，用 `attention todo-update` 更新当前一步 |
 | [入职与唤醒说明](Workstations/_workstation/notices/README.md) | 入职四项要求及各 Harness 唤醒配置 | 新工位创建后由创建者带入，保留人工编辑 |
 
 ---
