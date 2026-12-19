@@ -56,7 +56,7 @@ def _state(db, key, state):
 
 
 def _envelope(installation, project, row):
-    return dict(root=Path(project['root_path']), project=project, sender_kind='agent',
+    return dict(root=Path(posix_windows_drive_locator(project['root_path'])).expanduser(), project=project, sender_kind='agent',
                 sender_id=row['sender'], recipients=[row['recipient']], message_id=row['mid'],
                 subject=row['subject'], body=row['body'], installation_path=installation,
                 sleep_turn=pack([row['runtime'], row['session'], row['generation']]))
@@ -133,7 +133,7 @@ def _submit(installation, data, paused, key):
         if row['state'] == 'sending':
             # Crash after Mail but before the receipt: reconcile even if the
             # target has already started another turn. Never infer delivery.
-            delivery = dispatch_status(Path(project['root_path']), row['mid'],
+            delivery = dispatch_status(Path(posix_windows_drive_locator(project['root_path'])).expanduser(), row['mid'],
                 project_id=row['project'], installation_path=installation, registry_lookup=lookup)
             state = delivery['deliveries'][0]['state']
             if state in ('deleted', 'archived'):

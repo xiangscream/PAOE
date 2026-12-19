@@ -159,6 +159,22 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.lines(index)["lines"],[])
         self.assertEqual(self.lines(f"## 当前主线\n## 历史\n- **{A}/X** · Past")["lines"],[])
 
+    def test_lines_and_single_update_use_the_host_path_without_rewriting_registration(self):
+        import json
+        import os
+        # A portable locator whose registered spelling differs from the disk path.
+        project = dict(self.f.project, root_path="~/" + self.f.vault.name)
+        original = json.dumps(project, ensure_ascii=False).encode()
+        self.f.record.write_bytes(original)
+        untouched = self.paths[B].read_bytes()
+        with patch.dict(os.environ, HOME=str(self.f.root), USERPROFILE=str(self.f.root)):
+            self.call("task", "update", A, "X", "--plan", "Check the original")
+            line, = self.lines(f"## 当前主线\n- **{A}/X** · Draft")["lines"]
+            self.assertEqual(line["task"]["plan"], "Check the original")
+            self.assertEqual(self.call("project", "show", "3002")["project"]["root_path"], project["root_path"])
+        self.assertEqual(self.f.record.read_bytes(), original)
+        self.assertEqual(self.paths[B].read_bytes(), untouched)
+
     def test_empty_index_and_renamed_heading_are_distinct(self):
         empty = self.lines("## 当前主线\n")
         self.assertEqual((empty["lines"], empty["issues"]), ([], []))
