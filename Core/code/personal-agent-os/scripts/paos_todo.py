@@ -321,6 +321,12 @@ def _parse_current(rows: list[str], first_line: int) -> dict[str, Any]:
     return {**{"doing": "", "waiting": "", "inflight": "", "context_refs": [], "result_refs": [], "updated_at": ""}, **current}
 
 
+def task_header_id(line):
+    """Only a full task header ends the previous task's Markdown body."""
+    match = _TASK_HEADER.fullmatch(line.rstrip("\r\n"))
+    return match[2] if match else None
+
+
 def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
     inverse = {v: k for k, v in TASK_FIELDS.items()}
     tasks: list[dict[str, Any]] = []
@@ -345,7 +351,10 @@ def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
         if task is None:
             _bad("Tasks 仅支持 Markdown checkbox 任务；格式为 - [ ] **T-001** · 标题。", line=first_line+offset)
         if prose and not _TASK_LINE.fullmatch(line):
-            if line.startswith(("- [", "  - **")):
+            # A Markdown link, wikilink or bold phrase is ordinary prose.
+            # Reserve checkbox rows and the colon-bearing field syntax.
+            if (re.match(r"^- \[[^\[\]]?\](?:\s|$)", line)
+                    or re.match(r"^  - \*\*[^*]+:", line)):
                 _bad(f"任务 {task['id']} 的任务头或工具字段不完整。", line=first_line+offset)
             task["body"] += line + "\n"
             continue
@@ -548,7 +557,7 @@ def _patch_tasks(raw, previous, doc):
     eol = "\r\n" if b"\r\n" in raw else "\n"
     current = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == "# Current")
     tasks = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == "# Tasks")
-    starts = [i for i in range(tasks + 1, len(lines)) if _TASK_HEADER.fullmatch(lines[i].rstrip("\r\n"))]
+    starts = [i for i in range(tasks + 1, len(lines)) if task_header_id(lines[i])]
     starts.append(len(lines))
     output = lines[:current + 1]
     if doc["current"] == previous["current"]:

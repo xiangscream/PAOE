@@ -4,6 +4,24 @@ This page is a **code map**, not another operating guide. Its only job is to
 help a reader follow the actual program. The canonical Agent work instructions
 remain in the System Project-Template AGENTS public block.
 
+## Following one task
+
+`paos_context.read_context` selects the current task and named originals.
+A normal request uses navigation links. Startup, resume and compact retain
+Home rules. A named Markdown section includes its descendants and requires
+one matching heading.
+
+`paos_todo.update_task` handles plan, focus and presentation changes.
+`_patch_tasks` keeps unedited rows and the original Markdown above the
+first tool field. The stage artifact and the ongoing presentation link
+have separate lifetimes. `paos_task_links.summary` projects both by Home
+and Task ID. No board process is required.
+
+`ContentWatcher.step` passes file events to `MintRunner.changed`. A Home
+edit refreshes its document, while subscriptions and the cached dependency
+graph survive. A new directory subscription, overflow or reconnect requires
+a fresh scan. Before sending, Mint checks live eligibility and the receipt.
+
 ## Recipient input storage
 
 `paos_inbox.py` reads the Home selector and owns stored communication facts.

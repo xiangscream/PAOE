@@ -198,7 +198,7 @@ def execute_phase(args, installation, identity, cat_client):
             raise ValueError("--stable 仅用于 startup、resume 或 compact 恢复读取")
         guide_root = Path(__file__).resolve().parents[4] / "Guide"
         workflow_root = ""
-        if reason == "turn" or (reason == "request" and any(x.startswith("workflow:") for x in args.source or ())):
+        if reason in {"turn", "request"}:
             library = load_library_roots(resolve_library_roots_path(installation=descriptor), validate_roots=False)
             workflow_root = posix_windows_drive_locator(library["workflow_root"])
         result = read_context(

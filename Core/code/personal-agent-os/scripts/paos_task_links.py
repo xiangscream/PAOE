@@ -424,9 +424,9 @@ def summary(doc, task, allowed, data):
     return view
 
 
-def _index_locators(text):
+def _index_locators(text, issues=None):
     """Read the current list only. Keep old examples and fenced text out of it."""
-    current = False
+    current = found = False
     fence = ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -437,9 +437,12 @@ def _index_locators(text):
             fence = line[:len(line) - len(line.lstrip(line[0]))]
         elif line.startswith(("# ", "## ")):
             current = line == "## 当前主线"
+            found |= current
         elif current and line.startswith("- **"):
             locator, separator, _ = line[4:].partition("**")
             yield locator if separator else ""
+    if not found and issues is not None:
+        issues.append({"locator": "INDEX.md#当前主线", "state": "section_missing"})
 
 
 def project_lines(installation, project):
@@ -471,7 +474,7 @@ def project_lines(installation, project):
     def staff(who):
         return staff_number(who, installation_path=installation)
 
-    for locator in _index_locators(index.read_text("utf-8-sig")):
+    for locator in _index_locators(index.read_text("utf-8-sig"), issues):
         try:
             name, ident = split_target(locator)
             owner = name if name in allowed else lookup(installation, name)["home_id"]

@@ -98,7 +98,7 @@ class LinkTests(unittest.TestCase):
 
     def test_local_claim_and_result_keep_handwritten_body_and_other_task_bytes(self):
         path = self.paths[B]
-        body = "  - Keep this   \n    - nested\n\n> Speaker correction\n"
+        body = "  - Keep this   \n    - nested\n- [Draft](Works/draft.md)\n- [[Draft]]\n  - **Decision** Ch.4\n\n> Speaker correction\n"
         text = path.read_text("utf8").replace("Title Y\n", "Title Y\n"+body).replace("Title X", "Title X   ")
         raw = text.replace("\n", "\r\n").encode("utf-8-sig")
         path.write_bytes(raw)
@@ -144,6 +144,12 @@ class LinkTests(unittest.TestCase):
         self.finish(ROOT)
         self.assertEqual(self.lines(index)["lines"],[])
         self.assertEqual(self.lines(f"## 当前主线\n## 历史\n- **{A}/X** · Past")["lines"],[])
+
+    def test_empty_index_and_renamed_heading_are_distinct(self):
+        empty = self.lines("## 当前主线\n")
+        self.assertEqual((empty["lines"], empty["issues"]), ([], []))
+        renamed = self.lines("~~~\n## 当前主线\n~~~\n## 现在的主线\n")
+        self.assertEqual(renamed["issues"][0]["state"], "section_missing")
 
     def test_lines_bad_one_does_not_hide_another(self):
         self.change("--assign", B+"/X")
@@ -540,6 +546,32 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(a['links'][0]['task'], 'X')
         self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})
         self.view(ROOT,ok=False)
+
+    def test_stage_notifications_are_targeted_without_unlocking_waiters(self):
+        from paos_task_links import lookup
+        self.call("task", "update", B, "X", "--present", "Works/course.md")
+        events = [("chapter", A), ("complete", ROOT)]
+        self.write(B, lambda rows: rows[0].update(notify_after=[
+            dict(to=target, when="stage_delivered", source_ref="stage:" + op) for op, target in events]))
+        for op, target in events:
+            self.write(target, lambda rows: rows[0].update(state="waiting", waiting="verify " + op))
+        runner = MintRunner(self.f.install, wake=self.wake)
+        self.assertEqual(runner.step(), [])
+        for op, target in events:
+            deliver(self.f.data, lookup(self.f.install, B), task_id="X", operation=op,
+                    artifacts=["proof.md"], intents=["proof.md"], result="ready",
+                    next_action="next", waiting="", current=False)
+            runner.changed(self.paths[B])
+            runner.step()
+            self.wake.assert_called_once()
+            self.assertEqual(self.wake.call_args.args[1]["home_id"], target)
+            self.assertEqual(read_todo(self.paths[target])["tasks"][0]["waiting"], "verify " + op)
+            self.wake.reset_mock()
+            runner = MintRunner(self.f.install, wake=self.wake)
+            self.assertEqual(runner.step(), [])
+            self.wake.assert_not_called()
+        task = read_todo(self.paths[B])["tasks"][0]
+        self.assertEqual((task["present"], task["artifact_ref"]), ("Works/course.md", "proof.md"))
 
     def test_member_only_refresh_reaches_unedited_waiter_and_deduplicates_after_restart(self):
         from paos_task_links import lookup
