@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from paos_content import changes_db, pack, read_changes_db
 from paos_installation import effective_data_root, load_installation_descriptor
-from runtime_injection import InjectionError, InjectionUncertain, confirm_submission, inject
+from paos_wake_receipt import failure_receipt
+from runtime_injection import InjectionError, confirm_submission, inject
 
 
 def delivery_data(root, installation):
@@ -70,24 +71,13 @@ def _submit(target, message, model, request_id, sender):
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
     try:
         receipt = sender(target=target, message=message, model=model, request_id=request_id)
-    except InjectionUncertain as error:
-        return {**error.details(), "state": "uncertain", "reason": str(error), "accepted": None}
     except InjectionError as error:
-        state, reason = {
-            "native_busy": ("not_submitted", "busy"),
-            "native_stopped": ("not_submitted", "stopped"),
-            "native_unreachable": ("not_submitted", "offline"),
-            "native_unavailable": ("not_submitted", "offline"),
-            "receiver_connection_refused": ("not_submitted", "offline"),
-            "dsh_session_not_found": ("binding_lost", "session_not_found"),
-            "opencode_session_not_found": ("binding_lost", "session_not_found"),
-            "native_session_not_found": ("binding_lost", "session_not_found"),
-        }.get(error.code, ("not_submitted", "rejected"))
-        return {**error.details(), "state": state, "reason": reason, "accepted": False, "error": str(error)}
+        return failure_receipt(error)
     except ValueError as error:
         return {"state": "not_submitted", "reason": "invalid_target", "accepted": False, "error": str(error)}
     except OSError as error:
         return {"state": "uncertain", "reason": str(error), "accepted": None}
+    # 原生发送以异常表示明确拒绝。普通返回值缺少肯定答复时不能据此重发。
     if not isinstance(receipt, dict) or receipt.get("accepted") is not True:
         return {"state": "uncertain", "reason": "missing_acceptance", "accepted": None}
     return {**receipt, "state": "submitted", "accepted": True}
@@ -127,8 +117,8 @@ def deliver(data, home, reminder_key, target, message, *, model=None, source_ref
         db.execute("BEGIN IMMEDIATE")
         previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
-            # Recheck under the writer transaction. A bundled Mint attempt
-            # owns its sources and must never be retried as a single Mail.
+            # 只有云桥可凭原绑定和明确的 busy/offline 拒绝申请重试。
+            # 不从旧诊断推断资格，也不能拆开 Mint 合并送出的来源。
             if (not retry_unsubmitted or not reminder_key.startswith("mail:dot-re-")
                     or previous["state"] != "not_submitted" or previous.get("accepted") is not False
                     or previous.get("reason") not in {"busy", "offline"}):

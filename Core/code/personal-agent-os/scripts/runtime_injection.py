@@ -46,6 +46,11 @@ class InjectionError(RuntimeError):
         self.diagnostic = transport_fields(diagnostic)
 
     def details(self):
+        """返回原生诊断，供 CLI 和跨环境调用逐字段传递。
+
+        state 描述宿主现场，error_code 标明具体失败点。投递账使用
+        paos_wake_receipt 解释这些证据，不能把宿主状态直接当成提交结果。
+        """
         return {"error_code": self.code, "state": self.state, "repair_owner": self.repair_owner,
                 "next_action": self.next_action, "retry": False,
                 **({"diagnostic": self.diagnostic} if self.diagnostic else {})}

@@ -409,6 +409,35 @@ class MintTests(unittest.TestCase):
             self.assertEqual(self.runner().step(self.now + timedelta(days=1)), [])
         self.assertEqual(self.wake.call_count, 2)
 
+    def test_recheck_reads_historical_and_projected_rejections(self):
+        from paos_mint import finish, reserve
+        cases = (
+            ({"state": "native_busy"}, False),
+            ({"error_code": "native_busy"}, False),
+            ({"state": "not_submitted", "reason": "busy"}, False),
+            ({"state": "binding_lost", "reason": "session_not_found"}, False),
+            ({"state": "binding_lost", "reason": "binding_changed"}, False),
+            ({"state": "not_submitted", "reason": "offline"}, True),
+            ({"state": "not_submitted", "reason": "rejected"}, True),
+        )
+        for index, (receipt, eligible) in enumerate(cases):
+            with self.subTest(receipt=receipt):
+                key = f"checkpoint-{index}"
+                self.assertTrue(reserve(self.f.data, self.ident, key, request_id="first"))
+                finish(self.f.data, self.ident, key, {"accepted": False, **receipt})
+                self.assertFalse(reserve(self.f.data, self.ident, key, request_id="first"))
+                self.assertFalse(reserve(self.f.data, self.ident, key))
+                self.assertEqual(reserve(self.f.data, self.ident, key, request_id="second"), eligible)
+
+    def test_legacy_manual_receipts_are_definite_rejections(self):
+        for state in ("manual_required", "not_configured"):
+            self.point(state)
+            self.wake.return_value = {"state": state}
+            row, = self.runner().step(self.now)
+            self.assertEqual(row["status"], "rejected")
+            self.assertIs(row["receipt"]["accepted"], False)
+            self.assertEqual(row["receipt"]["state"], state)
+
     def test_interrupted_reservation_stays_unknown_without_resend(self):
         from paos_content import pack
         from paos_mint import reserve
