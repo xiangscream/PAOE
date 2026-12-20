@@ -1,25 +1,57 @@
-# PAOE
+# PAOE · 个人 Agent 协作环境
 
-PAOE 是一个人和多名 Agent 持续协作的本地工作环境。Human 决定要解决什么问题、做关键取舍；Agent 在固定工位按岗位独立推进，需要配合时直接找同事。换人或换会话后，接手者能直接从项目原件看懂做到哪一步、为什么这样决定。
+上周定好的标题，今天换一个 AI 会话，还能接着改吗？
 
-初次使用从[安装与升级](UPGRADE.md)开始。想学源码，从[一封校对意见](Core/code/personal-agent-os/CODE-TOUR.md)跟到 TODO、提醒、画板和收尾。两项实验都可以在临时目录运行。
+在 PAOE 里，项目首页写当前结论，负责人的待办保留你的原话、打算和下一步。校对的人接下意见、改完交回，你在画板上点开同一份稿件就能继续讨论。换到另一家客户端时，接手者还可以从这些文件恢复工作。
 
-## 内容库与运行数据如何配合
+[快速开始](#quick-start) · [术语表](Learning/GLOSSARY.md) · [安装与升级](UPGRADE.md) · [从一封校对意见读源码](Core/code/personal-agent-os/CODE-TOUR.md)
 
-| 位置 | 在工作中管什么 |
-| --- | --- |
-| **System** | 运行规则、工位登记、CLI、CAT、模板与联系同事的工具。 |
-| **Projects** | 每个项目独立保存业务主题、当前口径（`INDEX`）、成员分工（`TEAM`）、材料与成果。 |
-| **Libraries** | 跨项目复用的工作流、技能与本机工具入口（`Tool Catalog`），遇到熟悉问题直接沿用现行主方法。 |
-| **EXM** | 共同背景、经历、原话与取舍演变。用关键词或向量检索找到相关经历，再回到原件上下文。 |
-| **Data / PAOE-History** | `Data` 保存本机索引、游标、Contact 与机器运行记录；已结束的过程件与旧稿移出活跃库，归入库外 `PAOE-History` 供回查。 |
+## Quick Start
 
-## 一项工作如何接下去
+先在本机跑一次校稿交接。Windows 上准备 Python 3.10 或更高版本和 Git，打开 PowerShell。演练只用 Python 标准库，无需配置模型、Obsidian 或已有个人资料。
 
-- **普通任务直接推进**：成员从本人工位恢复当前目标，直接查三库原件与现成方法推进，阶段交付后自动接好成果关联、变化登记与重读。
-- **0 类综合工作先组织再开工**：以 `0` 开头的多人综合目标，先拟团队计划经 Human 第一次放行建专用 CAT，再完善临时角色卡（职责、本轮 TODO 与成果链接）经 Human 第二次放行后全员开工；验收通过后自动关闭该目标专用房。
-- **清楚的联系与提醒**：用 `paos --json mail status <项目号> <消息号>` 查原信。收件人接入 TODO 后，`deliveries[].handoff.state` 为 `claimed`，`task_id` 指向接手的任务。提醒被客户端受理只说明提示送到了这一层。
+```powershell
+git clone https://github.com/xiangscream/PAOE.git
+cd PAOE
+python -B -X utf8 Learning/first_handoff.py
+```
 
-想开始工作，先从项目名册找到负责人和工位；想了解 Agent 如何恢复、协作、交付和整理经历，读公共运行指南。
+已有这份源码时，在含有 `Learning/first_handoff.py` 的仓库根目录运行最后一行即可。也可以[下载主分支源码](https://github.com/xiangscream/PAOE/archive/refs/heads/main.zip)，解压后再运行。早于此示例的发行包不含这个文件。
 
-[项目与同事](PROJECTS.md) · [Agent 运行指南](Project-Template/AGENTS.md) · [操作指南](Guide/guide-paos-cat-operations.md) · [体系详解](SYSTEM.md) · [安装、配置与升级](UPGRADE.md)
+脚本在临时目录登记两个工位，分别运行命令行程序。它扮演发件和校对双方，模拟人做出的修改。任务、信件和回执都会实际写入，退出时临时目录自动清理。你会看到以下几个变化。
+
+| 观察点 | 回显 | 说明 |
+| --- | --- | --- |
+| 发件人提出校对要求 | `awaiting_claim` | 意见已送到，还没人接手 |
+| 校对人认领 | `claimed` 和任务号 | 打印的 `[/]` 来自校对人 TODO 的原文，表示正在做 |
+| 校对人交稿 | `resolved done` | 这封意见已办，专为它新建的任务也完成了 |
+
+**如果校对意见属于一个已经存在的改稿任务呢？** 办完一封信，整份稿子仍可能在改。运行下面这组[对照实验](Core/tests/test_mail_claim.py)，看两种情况如何分别验证。末尾应显示两项测试通过和 `OK`。
+
+```powershell
+python -B -X utf8 -m unittest discover -s Core/tests -p test_mail_claim.py -v
+```
+
+## 把工作留在自己的项目里
+
+第一次正式使用，从[新机器安装](UPGRADE.md#新机器安装)开始，按[项目与工位模板](Project-Template/README.md)登记项目。常驻运行还需要配置本机数据目录和相应的宿主接收器。画板是可选的 Obsidian 桌面插件，启用后按 Ctrl+P 选择「打开项目画板」。
+
+- 在 `INDEX.md` 看这个项目现在要做什么。`TEAM.md` 说明谁能做，`HISTORY.md` 记录重要取舍。
+- 从本人工位的 `ENTRY.md` 进来，沿 `TODO.md` 找原话、任务号和成果。要另一人接手才发信。发件人按原号看回执。
+- 不知道怎么做，查已有方法。忘了为什么这样定，回读经历和原件。还需要你决定时，负责人把具体问题和作品放在一起。
+
+### 哪些东西需要一起带走
+
+| 位置 | 保存什么 | 换机器时留意 |
+| --- | --- | --- |
+| System | 公共规则、模板、命令和接入程序 | 从版本对应的发行包安装 |
+| Projects | 每个项目的正文、项目首页、团队与工位 | 连同引用的外置素材保留 |
+| Libraries | 复用的方法和工具说明 | 库独立保存，在本机登记实际位置 |
+| EXM | 有价值的原话、经历和判断依据 | 保留原始出处及引用关系 |
+| Data 与库外历史 | 登记、收件库、提醒记录与旧稿 | 仅复制 Markdown 会漏掉运行记录。先读[收件记录迁移](UPGRADE.md#0337-收件记录迁移) |
+
+完整的个人环境需要自己的项目、方法库和会话绑定。这里公开的是协作程序、模板与示例。想了解工作约定可读[公共指南](Guide/AGENTS.md)，想接着开发可读[工程原则](Core/code/personal-agent-os/docs/DEVELOPMENT-PRINCIPLES.md)。
+
+## 许可
+
+PAOE 自有代码和文档采用 [MIT 许可](LICENSE)。随附依赖保留各自许可，见[前端依赖](Core/front/THIRD-PARTY-NOTICES.md)、[Markdown 渲染器](Core/front/vendor/MARKDOWN-IT-LICENSE)和 [Obsidian 类型声明](Core/obsidian/types/OBSIDIAN-API-LICENSE)。
