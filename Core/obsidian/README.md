@@ -1,6 +1,10 @@
 # PAOE Obsidian 插件包
 
-首版包含两个独立插件，共用同一套 Vue 组件与单次进程桥：
+当前项目使用[通用项目画板](board/README.md)，在项目库内打开 INDEX、任务、作品和 CAT。构建产物在 `paoe-board-readonly/`，部署步骤见[安装指南](../../Guide/guide-upgrade-adoption.md#在项目库启用画板)。
+
+## 早期双插件的维护说明
+
+以下内容仅适用于早期双插件。两个插件共用 Vue 组件与单次进程桥。
 
 - `project-panel/`：项目库打开后显示本项目团队画板。
 - `system-cat/`：System 库提供原生 CAT 页签。
@@ -13,7 +17,7 @@
 - 完整 UI 样式在 `paos-ui.css`，由插件读取后注入每个视图的 shadow root；不把 `html/body/*`、Tailwind/Daisy 规则挂到 Obsidian 全局。
 - 视图卸载时同时卸载 Vue 实例、主题观察器、SSE 和 resize/visibility 监听。
 
-## 设置
+## 早期插件设置
 
 两个插件都需要：
 
@@ -24,7 +28,7 @@
 
 项目面板另需 System 库名称或 ID，用于 `obsidian://paos-cat` 的 `vault` 参数。使用真实 System 库名或 Obsidian 的 16 位库 ID；不要填绝对路径。
 
-## 使用
+## 早期插件用法
 
 - 项目库：插件在 layout ready 后调用 `/api/obsidian/context`，确认当前库是已登记项目后打开面板。画板拖动、布局保存、Library 右键、连线 Mail/Chat 都走原桥和原 writer。
 - System 库：命令/ribbon 打开 CAT；项目面板发起 Chat 后，以 `obsidian://paos-cat?vault=<System库名或ID>&room=<room_id>` 请求 System 库打开同一 CAT 页签并定位房间。
@@ -32,7 +36,7 @@
 - 项目面板不加载 CAT 视图、people 或 room 消息；只有 System CAT 使用全局 CAT 入口。项目面板的协作仍经原桥作用域，不能读写另一个 Project。
 - 桥失败、未知提交、房间不含当前库时保留原 room_id/message_id，不伪造成功、不自动重发。
 
-## 构建与检查
+## 早期插件构建与检查
 
 在 `Core/front/ui`（已有 `npm ci` 的 node_modules）执行：
 

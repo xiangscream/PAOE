@@ -18,7 +18,9 @@
 
 云桥先把 S033 的定向回件存到原工位。对同一封回件，只有原绑定明确返回忙或离线、确认未提交时，云桥才能再次提醒。已受理、结果不明、换绑、STOP、已认领或已处理时均不再提交。旧铸币记录占用同一来源时保留原请求号和回执。普通邮件和 CAT 仍按原规则去重。
 
-先升级 System，再由云桥维护人接入 `wake trigger` 的 `--retry-unsubmitted`。该选项只供系统来源的 `mail:dot-re-…` 回件使用。唤醒项目成员用其登记项目，唤醒 Rooter 用 `rooter rooter-001`。回退前停用云桥的新调用，保留收件库、绑定和提醒记录，避免重投。
+先升级 System，再由云桥维护人接入 `wake trigger` 的 `--retry-unsubmitted`。本版只认 `--source-kind system` 和 `mail:dot-re-…` 来源，原信必须是项目 `3002` 的 `S033` 发给该工位的定向回件。这两个值是[当前实现](Core/code/personal-agent-os/scripts/paos.py)中 `_verify_wake_source` 的固定限制。命令里的项目号则取收件人的登记项目，唤醒 Rooter 用 `rooter rooter-001`。不得另传 `--root` 或 `--model`。
+
+回退前停用云桥的新调用，保留收件库、绑定和提醒记录，避免重投。
 
 ## 0.3.42 主线与交接
 
