@@ -27,7 +27,8 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import paos_inbox as inbox
 from paos_registry import ProjectRegistry, RegistryProblem
-from paos_library import search_library_resources, _validate_tool_catalog_file
+from paos_inbox_cli import execute_inbox
+from paos_library_cli import execute_library
 
 from paos_workstation import posix_windows_drive_locator, WorkstationProblem, render_fixed_entry, ensure_fixed_workstation, read_fixed_workstation
 from paos_guide import GuideProblem, build_guide_diff
@@ -96,16 +97,7 @@ from paos_wake_delivery import (  # noqa: E402
 )
 from paos_wakeup import WakeProblem, bind_wakeup  # noqa: E402
 from paos_contact import load_native_targets, runtime_contact, save_native_targets
-from paos_library import (  # noqa: E402
-    LibraryProblem,
-    ensure_skill_library,
-    ensure_workflow_library,
-    load_library_roots,
-    record_skill_use,
-    refresh_skill_catalog,
-    refresh_workflow_catalog,
-    register_library_roots,
-)
+from paos_library import LibraryProblem, load_library_roots
 from paos_installation import (
     effective_data_root,  # noqa: E402
     InstallationProblem,
@@ -115,7 +107,6 @@ from paos_installation import (
     write_installation_descriptor,
 )
 ORIENT_SCHEMA = "paos-orient/v1"
-INBOX_SCHEMA = "paos-inbox/v1"
 from paos_agent_numbers import (
     NumbersProblem,
     agent_id_for_staff_number,
@@ -401,8 +392,13 @@ def todo_text_arg(value: str | None, label: str, *, required: bool = False) -> s
     return text
 
 
-def get_session_detail(registry, project_id, session_id):
-    project = registry.read(project_id)
+def get_session_detail(registry: ProjectRegistry, project_id: str, session_id: str) -> dict[str, Any]:
+    """读取项目登记，返回指定工位的信息。没有该成员时报告 home_agent_unknown。"""
+    return _session_detail(registry.read(project_id), session_id)
+
+
+def _session_detail(project: dict[str, Any], session_id: str) -> dict[str, Any]:
+    """在同一份项目登记中核对成员。这里的 session 表示固定工位，不代表在线。"""
     session = next((item for item in project["sessions"] if item["id"] == session_id), None)
     if session is None:
         raise CliError("工位成员未登记。", error_code="home_agent_unknown")
@@ -837,134 +833,6 @@ def _inject_from_contact_store(
     message = f"{sender_id} 发来新消息：{subject}\n请读原信，接着处理。\n（原信：{message_id}）"
     return deliver(delivery_data(contact_home_root, installation_path), agent_id, source, target,
                    message, source_refs=(source,), sender=native_inject)
-
-
-def _mail_item_pending(item: dict[str, Any]) -> bool:
-    if str(item.get("input_state") or "") in {"pending", "handled"}:
-        return str(item.get("input_state")) == "pending"
-    return not bool(item.get("handled"))
-
-
-def _rank_inbox_mail_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Pending input first, both groups newest-first by created_at."""
-
-    def newest_first(item: dict[str, Any]) -> str:
-        return str(item.get("created_at") or "")
-
-    pending = sorted(
-        (item for item in items if _mail_item_pending(item)),
-        key=newest_first,
-        reverse=True,
-    )
-    handled = sorted(
-        (item for item in items if not _mail_item_pending(item)),
-        key=newest_first,
-        reverse=True,
-    )
-    return pending + handled
-
-
-def execute_inbox(
-    args: argparse.Namespace,
-    registry: ProjectRegistry,
-) -> Any:
-    project = registry.read(args.project_id)
-    if not isinstance(project, dict):
-        raise CliError("Project response is missing project", error_code="invalid_response")
-    get_session_detail(registry, args.project_id, args.agent_id)
-    root_raw = str(args.root or project.get("root_path") or "").strip()
-    durable_mail: dict[str, Any] = {
-        "state": "unavailable",
-        "path": "",
-        "count": 0,
-        "items": [],
-    }
-    if root_raw:
-        root = Path(posix_windows_drive_locator(root_raw)).expanduser()
-        try:
-            workstation = read_fixed_workstation(
-                root,
-                args.agent_id,
-                tolerate_todo_errors=True,
-            )
-            todo_schema = str((workstation.get("todo") or {}).get("schema") or "")
-            if todo_schema == "paos-todo/v4":
-                listed = attention_list_project_mail_inputs(
-                    root=root,
-                    project=project,
-                    agent_id=args.agent_id,
-                )
-                pending_count = int(
-                    listed.get("unresolved_count")
-                    if listed.get("unresolved_count") is not None
-                    else listed.get("pending_count") or 0
-                )
-                path_value = str(root / "Workstations" / args.agent_id / "mailbox")
-            else:
-                listed = list_mail(root, args.agent_id)
-                pending_count = int(listed.get("unhandled_count") or 0)
-                path_value = str(listed.get("mailbox_path") or "")
-            ranked = _rank_inbox_mail_items(listed.get("items", []) or [])
-            shown = ranked[:6]
-            pending_shown = sum(1 for item in shown if _mail_item_pending(item))
-            durable_mail = {
-                "state": "ready",
-                "path": path_value,
-                "count": listed.get("count", 0),
-                "unhandled_count": pending_count,
-                "items": shown,
-                "items_shown": len(shown),
-                "unhandled_hidden": max(0, pending_count - pending_shown),
-                "omitted": max(0, int(listed.get("count", 0)) - 6),
-                "ordering": "pending first, then by created_at descending",
-                "expand_with": f"paos mail list {args.project_id} {args.agent_id}",
-            }
-        except (MailProblem, AttentionServiceProblem, WorkstationProblem) as problem:
-            durable_mail.update(
-                {
-                    "state": "missing" if problem.code == "mailbox_missing" else "unreadable",
-                    "error_code": problem.code,
-                    "detail": str(problem),
-                    "path": (problem.details or {}).get("path", ""),
-                }
-            )
-    else:
-        durable_mail["detail"] = "Project 未登记 root_path，且未提供 --root。"
-
-    payload = {
-        "ok": durable_mail["state"] == "ready",
-        "schema": INBOX_SCHEMA,
-        "project_id": args.project_id,
-        "agent_id": args.agent_id,
-        "project_revision": project.get("revision"),
-        "durable_mail": durable_mail,
-        "runtime_reachability": {"state": "unknown", "checked": False},
-        "message_consumption": {"state": "not_observed", "source": "inbox read does not inspect CAT Exchanges or native Runtime turns"},
-        "business_result_delivery": {"state": "not_inferred"},
-        "business_acceptance": {"state": "not_inferred"},
-        "expand": {
-            "mail_list": f"paos mail list {args.project_id} {args.agent_id}",
-            "project": f"paos project show {args.project_id}",
-        },
-    }
-    if args.json_output:
-        return payload
-    lines = [
-        f"PAOS inbox — {args.agent_id} @ {args.project_id}",
-        f"Durable Workstation Mail: {durable_mail.get('state')} ({durable_mail.get('count', 0)})；未处理 {durable_mail.get('unhandled_count', 0)}；其余用 {durable_mail.get('expand_with', 'paos mail list …')} 查看",
-        "Runtime reachability: unknown (not probed)",
-        "Message consumption/reply: not observed by this read",
-        "Business result delivery/acceptance: not inferred from Mail presence",
-    ]
-    for item in durable_mail.get("items") or []:
-        marker = " [未处理]" if _mail_item_pending(item) else ""
-        lines.append(f"  Mail{marker} · {item.get('message_id')}: {item.get('subject') or ''}")
-    if durable_mail.get("omitted"):
-        lines.append(
-            f"  …其余 {durable_mail['omitted']} 封用 {durable_mail.get('expand_with', 'paos mail list …')} 查看"
-            f"（未处理隐藏 {durable_mail.get('unhandled_hidden', 0)} 封）"
-        )
-    return "\n".join(lines)
 
 
 def _validate_new_staff_homes(registry: ProjectRegistry, project_id: str, homes: list[str],
@@ -2682,99 +2550,6 @@ def execute_mail(
         error_code="unsupported_command",
     )
 
-def execute_library(
-    args: argparse.Namespace,
-    installation_path: Path,
-    registry: ProjectRegistry,
-) -> dict[str, Any]:
-    """Workflow / Skill helpers share the same installed local roots."""
-    try:
-        if args.library_command == "search":
-            roots = _load_roots(installation_path)
-            return {"ok": True, **search_library_resources(roots, args.query,
-                                                          kind=args.kind, limit=args.limit)}
-
-        if args.library_command == "tools":
-            roots = _load_roots(installation_path)
-            path = _validate_tool_catalog_file(roots.get("tool_catalog") or "")
-            text = Path(posix_windows_drive_locator(path)).read_text(encoding="utf-8")
-            return {"ok": True, "path": path, "raw_markdown": text}
-        if args.library_command == "roots":
-            installation = load_installation_descriptor(installation_path)
-            config_path = resolve_library_roots_path(
-                installation=installation,
-                explicit=args.roots_config,
-            )
-            if args.roots_command == "show":
-                return {
-                    "ok": True,
-                    **load_library_roots(config_path),
-                }
-            result = register_library_roots(
-                config_path,
-                workflow_root=Path(str(args.workflow_root)).expanduser(),
-                skill_root=Path(str(args.skill_root)).expanduser(),
-                tool_catalog=getattr(args, "tool_catalog", None),
-            )
-            return {
-                "ok": True,
-                **result,
-            }
-
-        root = Path(posix_windows_drive_locator(str(args.root))).expanduser()
-        if args.library_command == "init":
-            result = (
-                ensure_workflow_library(root)
-                if args.kind == "workflow"
-                else ensure_skill_library(root)
-            )
-            catalog = (
-                refresh_workflow_catalog(root)
-                if args.kind == "workflow"
-                else refresh_skill_catalog(root)
-            )
-            return {
-                "ok": True,
-                "schema": "paos-library-init/v1",
-                **result,
-                "catalog": catalog,
-            }
-
-        if args.library_command == "catalog":
-            catalog = (
-                refresh_workflow_catalog(root)
-                if args.kind == "workflow"
-                else refresh_skill_catalog(root)
-            )
-            return {"ok": True, **catalog}
-
-        if args.library_command == "skill-use":
-            result = record_skill_use(
-                root,
-                skill_id=args.skill_id,
-                score=float(args.score),
-                project_id=str(args.project_id or ""),
-                agent_id=str(args.agent_id or ""),
-                work_id=str(args.work_id or ""),
-                note=str(args.note or ""),
-            )
-            return {
-                "ok": True,
-                "schema": "paos-skill-use-recorded/v1",
-                **result,
-            }
-    except (LibraryProblem, InstallationProblem) as problem:
-        raise CliError(
-            str(problem),
-            error_code=getattr(problem, "code", "library_error"),
-            details=problem.details,
-        ) from None
-
-    raise CliError(
-        f"Unsupported library command: {args.library_command}",
-        error_code="unsupported_command",
-    )
-
 def execute(
     args: argparse.Namespace,
     registry: ProjectRegistry,
@@ -2882,13 +2657,17 @@ def execute(
         return execute_status(args, registry, resolved_installation_path)
 
     if args.command == "inbox":
-        return execute_inbox(args, registry)
+        project = registry.read(args.project_id)
+        if not isinstance(project, dict):
+            raise CliError("Project response is missing project", error_code="invalid_response")
+        _session_detail(project, args.agent_id)
+        return execute_inbox(args, project)
 
     if args.command in {"team", "peers"}:
         return execute_roster(args, registry)
 
     if args.command == "library":
-        return execute_library(args, resolved_installation_path, registry)
+        return execute_library(args, resolved_installation_path)
 
 
     if args.command == "attention":
@@ -3006,11 +2785,6 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ.pop("PAOS_LIBRARY_ROOTS_CONFIG", None)
             else:
                 os.environ["PAOS_LIBRARY_ROOTS_CONFIG"] = previous_roots
-
-
-def _load_roots(installation_path):
-    installation = load_installation_descriptor(installation_path)
-    return load_library_roots(resolve_library_roots_path(installation=installation))
 
 
 if __name__ == "__main__":

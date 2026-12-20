@@ -367,6 +367,65 @@ class HeadlessTests(unittest.TestCase):
         self.assertTrue((self.vault/'Workstations/3002-s002/mailbox/mail-unknown-001.md').exists())
         self.assertIsNone(first['reminders'][0]['accepted'])
 
+    def test_library_init_and_catalog_keep_distinct_receipts_and_authored_files(self):
+        """建库报告本次创建的路径。刷新目录不会把作者改过的首页换回模板。"""
+        for kind in ('workflow', 'skill'):
+            with self.subTest(kind=kind):
+                root = self.root / ('新库 ' + kind)
+                args = (kind, '--root', str(root))
+                first = self.call('library', 'init', *args)[1]
+                self.assertEqual(first['schema'], 'paos-library-init/v1')
+                self.assertIn(str(root / 'README.md'), first['created_paths'])
+                self.assertEqual(first['catalog']['kind'], kind)
+                readme = root / 'README.md'
+                readme.write_text('我的首页', encoding='utf-8')
+                self.assertEqual(self.call('library', 'init', *args)[1]['created_paths'], [])
+                catalog = self.call('library', 'catalog', *args)[1]
+                saved = json.loads((root / '.paos/catalog.json').read_text(encoding='utf-8'))
+                self.assertEqual(catalog, {'ok': True, **saved})
+                self.assertEqual(readme.read_text(encoding='utf-8'), '我的首页')
+
+                handwritten = root / 'CATALOG.md'
+                handwritten.write_text('手写索引', encoding='utf-8')
+                code, error = self.call('library', 'catalog', *args, ok=False)
+                self.assertEqual((code, error['error_code']), (1, 'library_catalog_conflict'))
+                self.assertEqual(handwritten.read_text(encoding='utf-8'), '手写索引')
+
+    def test_inbox_lists_six_without_marking_read_or_treating_read_as_handled(self):
+        """一封已读未办和六封未读都算未办。查看列表不改变任何收件事实。"""
+        who = ('3002', '3002-s002')
+        for i in range(8):
+            self.send(f'inbox-example-{i}')
+        def notice(index):
+            return self.call('attention', 'source-status', *who, '--source-kind', 'mail',
+                             '--source-ref', f'inbox-example-{index}')[1]['notice']
+        self.call('attention', 'read', *who, notice(1)['notice_id'])
+        self.call('attention', 'handle', *who, notice(7)['notice_id'],
+                  '--resolution', '已核', '--action-ref', 'Works/result.md')
+        home = self.vault / 'Workstations' / who[1]
+        def snapshot():
+            return {path: path.read_bytes() for path in home.rglob('*') if path.is_file()}
+        before = snapshot()
+        mail = self.call('inbox', *who)[1]['durable_mail']
+        self.assertEqual(snapshot(), before)
+        self.assertEqual((mail['count'], mail['items_shown'], mail['omitted']), (8, 6, 2))
+        self.assertEqual((mail['unhandled_count'], mail['unhandled_hidden']), (7, 1))
+        self.assertTrue(all(item['input_state'] == 'pending' for item in mail['items']))
+        self.assertTrue(notice(1)['read'])
+        self.assertFalse(notice(6)['read'])
+
+    def test_inbox_missing_mailbox_is_not_an_empty_mailbox(self):
+        """没有来信和读不到信箱，需要调用者采取不同的动作。"""
+        who = ('3002', '3002-s002')
+        empty = self.call('inbox', *who)[1]['durable_mail']
+        self.assertEqual((empty['state'], empty['count']), ('ready', 0))
+        mailbox = self.vault / 'Workstations' / who[1] / 'mailbox'
+        mailbox.rmdir()
+        code, unavailable = self.call('inbox', *who, ok=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(unavailable['durable_mail']['state'], 'missing')
+        self.assertFalse(mailbox.exists())
+
     def test_library_search_runs_on_existing_filesystem_helper(self):
         r=self.call('library','search','会议')[1]
         self.assertIn('daily-intake',json.dumps(r,ensure_ascii=False))
