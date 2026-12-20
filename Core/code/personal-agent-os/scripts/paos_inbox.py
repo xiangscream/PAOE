@@ -8,6 +8,8 @@ in the read path creates a database, changes the selected store or sends mail.
 from __future__ import annotations
 
 import json
+import os
+import uuid
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -67,6 +69,62 @@ def put(path: Path, text: str, *, replace=False) -> bool | None:
                   if replace else "NOTHING")
     with connect(home, db, write=True) as conn:
         return conn.execute(statement, (key, text.encode("utf8"), time.time_ns())).rowcount == 1
+
+
+def _write_exclusive(path: Path, text: str) -> bool:
+    """不支持硬链接的文件系统仍要保证先到的原件不会被覆盖。
+
+    O_EXCL 只保证独占创建，不能让整段文字一次可见。若本次写入中断，
+    只清理自己刚创建的半份文件。遇到同名文件立即返回，不能删别人的原件。
+    """
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    except FileExistsError:
+        return False
+    complete = False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        complete = True
+        return True
+    finally:
+        if not complete:
+            path.unlink(missing_ok=True)
+
+
+@contextmanager
+def staging_file(path: Path):
+    """同目录暂存。清理临时文件失败时，目标可能早已发布成功。
+
+    调用方只把发布过程的异常解释成写入失败。退出这里若中断，保留原始
+    文件系统异常，迁移程序才能按实际落盘情况接续，避免误报为未投递。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
+    try:
+        yield staged
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def publish_file(staged: Path, path: Path, text: str, *, replace: bool) -> bool:
+    """原信和独立回执只能创建一次，只有允许修订的处理记录可以替换。
+
+    在同目录写完再发布。同名返回 False，能否复用现有原件由 Mail 或
+    Notice 按业务身份判断。启用数据库的工位由 put 处理，不经过这里。
+    """
+    staged.write_text(text, encoding="utf-8", newline="\n")
+    if replace:
+        os.replace(staged, path)
+        return True
+    try:
+        os.link(staged, path)
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        # 文件系统不支持硬链接时，独占创建依然保住先到的原件。
+        return _write_exclusive(path, text)
 
 
 def exists(path: Path) -> bool:

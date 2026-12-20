@@ -90,7 +90,12 @@ class WakeDeliveryTests(TestCase):
 
     def test_ambiguous_reply_is_never_a_bridge_refusal(self):
         target = {"session_id": self.session, "runtime": "codex"}
-        for index, result in enumerate((InjectionUncertain("busy"), TimeoutError("offline"),
+        # 错误文本中出现 busy 也不能当作拒绝。注入层保留宿主诊断，
+        # 投递账负责给调用者一个跨宿主可比较的结论。
+        lost = InjectionUncertain("busy")
+        self.assertEqual(lost.details()["state"], "delivery_uncertain")
+        self.assertEqual(lost.details()["error_code"], "delivery_not_confirmed")
+        for index, result in enumerate((lost, TimeoutError("offline"),
                                         {"accepted": False, "state": "native_busy"}, None)):
             with self.subTest(result=result):
                 sender = Mock(side_effect=[result])

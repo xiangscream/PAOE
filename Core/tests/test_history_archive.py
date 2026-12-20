@@ -136,6 +136,94 @@ class HistoryArchiveTests(unittest.TestCase):
             '--resolution', '已处理', '--action-ref', 'Works/test.md',
         )
 
+    def test_rooter_requires_both_read_and_handled_before_archive(self):
+        """Rooter 和项目工位一样，投递成功不能代替本人读信和处置。"""
+        mid = 'rooter-read-first'
+        self.call('attention', 'send', '3002', '--to', 'rooter-001',
+                  '--subject', '复核', '--body', '两行反馈', '--message-id', mid)
+        nid = list_notices(self.rooter)['items'][0]['notice_id']
+        history = self.root / 'history'
+        original = self.rooter / 'mailbox' / (mid + '.md')
+        body = original.read_bytes()
+        for reason in ('attention_history_unread', 'attention_history_unhandled'):
+            with self.subTest(reason=reason):
+                code, result = self.call('attention', 'rooter-archive-input',
+                                         '--message-id', mid, '--history-root', str(history), ok=False)
+                self.assertNotEqual(0, code)
+                self.assertEqual(reason, result['error_code'])
+                self.assertFalse(history.exists())
+                self.assertEqual(body, original.read_bytes())
+            if reason == 'attention_history_unread':
+                self.call('attention', 'rooter-read', nid)
+
+    def test_project_and_rooter_each_keep_their_history_boundary(self):
+        """项目禁止写入整个项目库，安装工位禁止写回本人目录。"""
+        for args, parent, error in [
+            (['archive-input', '3002', '3002-s002'], self.vault,
+             'attention_history_root_inside_project'),
+            (['rooter-archive-input'], self.rooter, 'attention_history_root_inside_home'),
+        ]:
+            with self.subTest(scope=args[0]):
+                destination = parent / 'archive'
+                code, result = self.call('attention', *args, '--message-id', 'no-such-id',
+                                         '--history-root', str(destination), ok=False)
+                self.assertNotEqual(0, code)
+                self.assertEqual(error, result['error_code'])
+                self.assertFalse(destination.exists())
+
+    def test_last_notice_conflict_does_not_move_the_first_mail(self):
+        """同一批中的晚发现冲突也不能移走前面的原件。"""
+        mid = 'late-conflict'
+        notice_id = self.send(mid)['notices']['items'][0]['notice_id']
+        self.mark_done(notice_id)
+        history = self.root / 'history'
+        rel = Path('Workstations/3002-s002')
+        conflict = history / rel / 'notices' / (notice_id + '.md')
+        conflict.parent.mkdir(parents=True)
+        conflict.write_bytes(b'unrelated evidence')
+        mail = rel / 'mailbox' / (mid + '.md')
+        original = (self.vault / mail).read_bytes()
+        code, result = self.call('attention', 'archive-input', '3002', '3002-s002',
+                                  '--message-id', mid, '--history-root', str(history), ok=False)
+        self.assertNotEqual(0, code)
+        self.assertEqual('attention_history_conflict', result['error_code'])
+        self.assertEqual(b'unrelated evidence', conflict.read_bytes())
+        self.assertEqual(original, (self.vault / mail).read_bytes())
+        self.assertFalse((history / mail).exists())
+
+    def test_file_storage_without_hardlinks_keeps_first_copy_for_both_inputs(self):
+        import paos_mail
+        import paos_notice
+        with patch('os.link', side_effect=OSError('links unavailable')):
+            for writer, directory in [(paos_mail, 'mailbox'), (paos_notice, 'notices')]:
+                with self.subTest(store=directory):
+                    path = self.rooter / directory / 'source.md'
+                    self.assertTrue(writer._atomic_create(path, '原件\n'))
+                    self.assertFalse(writer._atomic_create(path, '重试'))
+                    self.assertEqual('原件\n'.encode(), path.read_bytes())
+                    self.assertFalse(list(path.parent.glob('*.staging-*')))
+
+    def test_failed_archive_reports_remaining_files_and_keeps_source(self):
+        """复制过程出现真实 I/O 错误，回执必须暴露进度，调用者才知道从哪接手。"""
+        mid = 'copy-error'
+        nid = self.send(mid)['notices']['items'][0]['notice_id']
+        self.mark_done(nid)
+        history = self.root / 'history'
+        mail = Path('Workstations/3002-s002/mailbox') / (mid + '.md')
+        original = (self.vault / mail).read_bytes()
+        with patch('shutil.copy2', side_effect=OSError('destination offline')):
+            code, result = self.call('attention', 'archive-input', '3002', '3002-s002',
+                                     '--history-root', str(history), '--message-id', mid, ok=False)
+        self.assertNotEqual(code, 0)
+        self.assertEqual('attention_history_move_failed', result['error_code'])
+        self.assertEqual([], result['details']['moved'])
+        self.assertIn(str(mail), result['details']['remaining'])
+        self.assertEqual(original, (self.vault / mail).read_bytes())
+        self.assertFalse((history / mail).exists())
+        self.call('attention', 'archive-input', '3002', '3002-s002',
+                  '--history-root', str(history), '--message-id', mid)
+        self.assertEqual(original, (history / mail).read_bytes())
+
     def test_handled_mail_moves_with_notice_and_can_be_read_back(self):
         sent = self.send()
         notice_id = sent['notices']['items'][0]['notice_id']

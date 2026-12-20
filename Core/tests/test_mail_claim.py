@@ -40,8 +40,10 @@ class MailClaimTests(unittest.TestCase):
         self._make_home("S010", "sender", "sender")
         self._make_home("S032", "receiver", "receiver")
         self.project = self.registry.read("1001")
+        # 发件与查询共用这份安装描述。只传项目路径会写入另一处旧式信封目录，
+        # 收件人仍可读信，但发件人执行 mail status 就找不到原始投递。
         send_mail_source(
-            root=self.project_root, project=self.project,
+            root=self.project_root, project=self.project, installation_path=self.install,
             subject="需要接手", body="原信正文", recipients=["S032"],
             sender_kind="agent", sender_id="S010",
             message_id="claim-source-001", request_activation=False)
@@ -78,6 +80,10 @@ class MailClaimTests(unittest.TestCase):
         self.assertTrue(claimed["notice"]["read"])
         self.assertTrue(claimed["notice"]["claimed"])
         self.assertEqual(claimed["notice"]["claimed_by_home_id"], "S032")
+        # 发件人从原消息号查到责任，不需要读接手人的完整 TODO。
+        status = self._cli("mail", "status", "1001", "claim-source-001")
+        handoff = status["deliveries"][0]["handoff"]
+        self.assertEqual((handoff["state"], handoff["task_id"]), ("claimed", "T-EXIST"))
         self.assertEqual(before, len(list((self.project_root / "Workstations/S032/mailbox").glob("*.md"))))
         again = self._cli("mail", "claim", "1001", "S032",
                           "claim-source-001", "--task", "T-EXIST")

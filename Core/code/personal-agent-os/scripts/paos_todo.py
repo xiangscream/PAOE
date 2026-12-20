@@ -526,7 +526,12 @@ def focus_task(doc, target):
 
 
 def update_task(path, fingerprint, doc, task, *, plan=None, present=None, focus=False):
-    """One owner edit. Keep handoff, delivery and acceptance as separate operations."""
+    """工位本人调整打算、展示入口或当前焦点。画板下次从这里读。
+
+    一份设计稿可以保持同一个 Present 地址反复修改。某次实际交付用
+    Artifact 留证，改链接不会顺带交付或验收。只有唯一焦点的打算
+    变动才同步 Current，避免改一条支线时把眼下的主线挤掉。
+    """
     if plan is None and present is None and not focus:
         _bad("请指定 --plan、--present 或 --focus。")
     if task["state"] in {"done", "cancelled"}:
@@ -552,7 +557,12 @@ def update_task(path, fingerprint, doc, task, *, plan=None, present=None, focus=
 
 
 def _patch_tasks(raw, previous, doc):
-    """Splice owned fields by ID. Leave other rows, editable prose and BOM intact."""
+    """按稳定任务号定位，局部替换机器维护的字段。
+
+    人可以在任务标题下补充原话、判断和试过的办法。行号会随手写内容
+    改变，所以只在本次读取的文本里用行号切片。未改的任务整段沿用，
+    改动项保留第一个工具字段之前的正文。删除责任另走退表入口。
+    """
     lines = raw.decode("utf-8-sig").splitlines(keepends=True)
     eol = "\r\n" if b"\r\n" in raw else "\n"
     current = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == "# Current")
@@ -604,10 +614,12 @@ def _patch_tasks(raw, previous, doc):
 def write_todo(path: Path, text: str | dict, *, create_only: bool = False,
                expected_fingerprint: str | None = None, closeout_data=None,
                accepted_task="", start_home=None, installation_file=None) -> dict:
-    """Validate and publish TODO before recording synchronous task guidance.
+    """先写工位原件，再登记本次应返回的开工或收尾提示。
 
-    Compare the caller's SHA-256 with the live file to detect a human edit
-    made after reading. This is file-level optimistic concurrency, like CAS.
+    传入字典表示局部编辑，依据读取时的文件指纹检查中途是否有人手改。
+    冲突时重新读现稿再做决定，不能用旧内容整份覆盖。传入文本则是
+    整份 TODO，适用于创建或显式替换。下面只处理本次状态变化，普通
+    改字不应让同事再收到一次开工提示。
     """
     patch = isinstance(text, dict)
     with todo_lock(path):

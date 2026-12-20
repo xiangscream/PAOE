@@ -21,7 +21,6 @@ from __future__ import annotations
 import paos_inbox as inbox
 import hashlib
 import json
-import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -416,53 +415,29 @@ def _atomic_create(path: Path, text: str) -> bool:
     stored = inbox.put(path, text)
     if stored is not None:
         return stored
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
-    try:
-        staged.write_text(text, encoding="utf-8", newline="\n")
+    with inbox.staging_file(path) as staged:
         try:
-            os.link(staged, path)
-            return True
-        except FileExistsError:
-            return False
-        except OSError:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            try:
-                fd = os.open(path, flags)
-            except FileExistsError:
-                return False
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(text)
-            except Exception:
-                path.unlink(missing_ok=True)
-                raise
-            return True
-    except OSError as exc:
-        raise NoticeProblem(
-            "notice_write_failed",
-            f"无法创建 Notice：{path}",
-            {"path": str(path), "os_error": str(exc)},
-        ) from exc
-    finally:
-        staged.unlink(missing_ok=True)
+            return inbox.publish_file(staged, path, text, replace=False)
+        except OSError as exc:
+            raise NoticeProblem(
+                "notice_write_failed",
+                f"无法创建 Notice：{path}",
+                {"path": str(path), "os_error": str(exc)},
+            ) from exc
 
 
 def _atomic_replace(path: Path, text: str) -> None:
     if inbox.put(path, text, replace=True) is not None:
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.parent / f".{path.name}.staging-{uuid.uuid4().hex}"
-    try:
-        staged.write_text(text, encoding="utf-8", newline="\n")
-        os.replace(staged, path)
-    except OSError as exc:
-        staged.unlink(missing_ok=True)
-        raise NoticeProblem(
-            "notice_write_failed",
-            f"无法更新 Notice：{path}",
-            {"path": str(path), "os_error": str(exc)},
-        ) from exc
+    with inbox.staging_file(path) as staged:
+        try:
+            inbox.publish_file(staged, path, text, replace=True)
+        except OSError as exc:
+            raise NoticeProblem(
+                "notice_write_failed",
+                f"无法更新 Notice：{path}",
+                {"path": str(path), "os_error": str(exc)},
+            ) from exc
 
 
 def _frontmatter_line(key: str, value: Any) -> str:
