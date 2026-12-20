@@ -467,22 +467,17 @@ def _add_roster(sub):
         help="Find registered Project colleagues (TEAM role, TODO) plus installation Rooter without probing",
         epilog="Example: paos peers 3002 S032; send via agent send 3002 --to S029, or --to S035 (Rooter). Read TEAM.md for roles not shown.",
     )
-    peers.add_argument("project_id")
-    peers.add_argument("agent_id")
-    peers.add_argument("--root", help="Override Project root when root_path is missing")
-    peers.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
-    peers.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
-
     team = sub.add_parser(
         "team",
         help="Read registered Project team, TEAM roles and separately registered installation Rooter",
         epilog="Example: paos team 3002 S032; TEAM.md owns expertise; the installation Rooter is listed separately. Contact is not live availability.",
     )
-    team.add_argument("project_id")
-    team.add_argument("agent_id")
-    team.add_argument("--root", help="Override Project root when root_path is missing")
-    team.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
-    team.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
+    for command in (peers, team):
+        command.add_argument("project_id")
+        command.add_argument("agent_id")
+        command.add_argument("--root", help="Override Project root when root_path is missing")
+        command.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
+        command.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
 
 
 def _add_mail_sender(command):

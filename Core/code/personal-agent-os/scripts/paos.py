@@ -95,10 +95,7 @@ from paos_wake_delivery import (  # noqa: E402
     deliver, delivery_data, read_reminder, target_for_home as _native_target_for_home,
 )
 from paos_wakeup import WakeProblem, bind_wakeup  # noqa: E402
-from paos_contact import (  # noqa: E402
-    load_native_targets,
-    save_native_targets,
-)
+from paos_contact import load_native_targets, runtime_contact, save_native_targets
 from paos_library import (  # noqa: E402
     LibraryProblem,
     ensure_skill_library,
@@ -127,14 +124,7 @@ from paos_agent_numbers import (
     resolve_numbers_path,
     staff_number as agent_staff_number,
 )
-from paos_contact import (  # noqa: E402
-    CONTACT_SCHEMA,
-    build_team_rows,
-    summarize_team_row,
-    team_member_statuses,
-    parse_team_payload,
-    runtime_contact,
-)
+from paos_roster_cli import execute_roster
 from paos_cli_parser import build_parser
 from paos_cat_cli import execute_cat  # noqa: E402
 from paos_phase_cli import execute_phase  # noqa: E402
@@ -143,7 +133,6 @@ from paos_team_plan_cli import execute_team_actions
 from paos_input_cleanup import execute_cleanup
 from paos_todo import TodoProblem
 from sqlite3 import Error as SqliteError
-PEERS_SCHEMA = "paos-peers/v2"
 
 from paos_orient import (
     _orient_source_root, _orient_library_roots, _orient_next_action,
@@ -975,190 +964,6 @@ def execute_inbox(
             f"  …其余 {durable_mail['omitted']} 封用 {durable_mail.get('expand_with', 'paos mail list …')} 查看"
             f"（未处理隐藏 {durable_mail.get('unhandled_hidden', 0)} 封）"
         )
-    return "\n".join(lines)
-
-
-def _roster_root(
-    args: argparse.Namespace,
-    registry: ProjectRegistry,
-) -> tuple[Path, dict[str, Any]]:
-    project = registry.read(args.project_id)
-    root_raw = str(getattr(args, "root", None) or project.get("root_path") or "").strip()
-    if not root_raw:
-        raise CliError(
-            "未提供 --root，且 Project 没有 root_path；无法定位 Workstations。",
-            error_code="contact_project_root_missing",
-        )
-    root = Path(posix_windows_drive_locator(root_raw)).expanduser()
-    return root, project
-
-
-def _apply_fresh_probe(root: Path, entry: dict[str, Any]) -> None:
-    """Workless: no automatic probing；状态保持 never probed。"""
-    runtime = entry["runtime_contact"]
-    runtime.update({"state_basis": "probe_never_run", "checked_at": None})
-
-
-def _installation_support_contacts(registry: ProjectRegistry,
-                                   numbers_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """Expose the registered Rooter locator, not a fake Project member or live status."""
-    descriptor = load_installation_descriptor(registry.installation_path)
-    raw = str(descriptor.get("rooter_home") or "").strip()
-    if not raw:
-        return []
-    home = Path(posix_windows_drive_locator(raw)).expanduser()
-    entry = home / "ENTRY.md"
-    rooter_label = (numbers_map or {}).get("rooter-001") or "rooter-001"
-    return [{
-        "agent_id": "rooter-001",
-        "home_kind": "rooter",
-        "scope": "installation",
-        "purpose": "安装、Runtime 入口与恢复维护",
-        "home_path": str(home),
-        "entry_path": str(entry),
-        "entry_exists": entry.is_file(),
-        "runtime_state": "not_probed",
-        "send_hint": f"agent send <本人项目ID> --to {rooter_label} --remind",
-        "contact_hint": f"wake status rooter {rooter_label}",
-    }]
-
-
-def execute_team(
-    args: argparse.Namespace,
-    registry: ProjectRegistry,
-) -> Any:
-    root, project = _roster_root(args, registry)
-    numbers_map = _staff_numbers_map(args)
-    agents = build_team_rows(project, root, installation_path=registry.installation_path, numbers_map=numbers_map)["agents"]
-    if bool(getattr(args, "summary", False)):
-        statuses = team_member_statuses(
-            str(root / "TEAM.md"), [str(entry.get("agent_id") or "") for entry in agents],
-            numbers_map=numbers_map)
-        agents = [summarize_team_row(entry, statuses) for entry in agents]
-    for entry in agents:
-        if bool(getattr(args, "probe", False)):
-            _apply_fresh_probe(root, entry)
-    installation = load_installation_descriptor(registry.installation_path)
-    payload = {
-        "ok": True,
-        "schema": CONTACT_SCHEMA,
-        "project_id": args.project_id,
-        "agent_id": args.agent_id,
-        "roster_filter": "fixed_workstation",
-        "roster_scope": "project_registry",
-        "agents": agents,
-        "coordinator_home_id": project.get("coordinator_home_id"),
-        "team_source": {"path": str(root / "TEAM.md"), "exists": (root / "TEAM.md").is_file()},
-        "installation_support": _installation_support_contacts(registry, numbers_map),
-        "meta": {
-            "backend": "local_files",
-            "installation": installation,
-            "note": (
-                "TEAM=长期固定工位名册，与 Session 状态分离；本读面不探测原生 Runtime，"
-                "--probe 是兼容性 no-op；Contact 只显示已登记的事实，不据此声称在线或实际接手。"
-                "人工打开会话与实际提醒分开；本命令不启动 Harness。"
-            ),
-        },
-    }
-    if bool(getattr(args, "summary", False)):
-        payload["summary"] = True
-    if args.json_output:
-        return payload
-    return render_contact(
-        payload, include_self=True,
-        subject_label=numbers_map.get(str(args.agent_id)) or "员工号未登记")
-
-
-def execute_peers(args: argparse.Namespace, registry: ProjectRegistry) -> Any:
-    root, project = _roster_root(args, registry)
-    numbers_map = _staff_numbers_map(args)
-    # peers 与 team 共用 TEAM 长期固定工位名册（fixed_workstation 接线），
-    # 排除请求本人；既有 JSON 读面键保留。Session 状态退为历史事实
-    # （completed/abandoned 但正式 Home 在 → 仍列出）；名册在场不冒称在线
-    # （无 --probe 不探测/启动模型、online 状态保持未知）。读面不写数据。
-    roster = build_team_rows(project, root, installation_path=registry.installation_path, numbers_map=numbers_map)["agents"]
-    if bool(getattr(args, "summary", False)):
-        statuses = team_member_statuses(
-            str(root / "TEAM.md"), [str(entry.get("agent_id") or "") for entry in roster],
-            numbers_map=numbers_map)
-        roster = [summarize_team_row(entry, statuses) for entry in roster]
-    peers: list[dict[str, Any]] = [
-        entry
-        for entry in roster
-        if str(entry.get("agent_id") or "") != str(args.agent_id)
-    ]
-    if bool(getattr(args, "probe", False)):
-        for entry in peers:
-            _apply_fresh_probe(root, entry)
-    payload = {
-        "ok": True,
-        "schema": PEERS_SCHEMA,
-        "project_id": args.project_id,
-        "agent_id": args.agent_id,
-        "roster_filter": "fixed_workstation",
-        "roster_scope": "project_registry",
-        "peers": peers,
-        "coordinator_home_id": project.get("coordinator_home_id"),
-        "team_source": {"path": str(root / "TEAM.md"), "exists": (root / "TEAM.md").is_file()},
-        "installation_support": _installation_support_contacts(registry, numbers_map),
-    }
-    if bool(getattr(args, "summary", False)):
-        payload["summary"] = True
-    if args.json_output:
-        return payload
-    return render_contact(
-        payload, include_self=False,
-        subject_label=numbers_map.get(str(args.agent_id)) or "员工号未登记")
-
-
-def _staff_numbers_map(args: argparse.Namespace) -> dict[str, str]:
-    """Read-only staff-number lookup for contact rows; unknown agents stay blank."""
-    try:
-        resolved_installation_path = resolve_installation_path(
-            getattr(args, "installation_file", None)
-        )
-        numbers_path = resolve_numbers_path(
-            getattr(args, "agent_numbers_file", None),
-            resolved_installation_path,
-        )
-        from paos_agent_numbers import load_numbers
-
-        return load_numbers(numbers_path)
-    except Exception:
-        return {}
-
-
-def render_contact(payload: dict[str, Any], *, include_self: bool,
-                   subject_label: str = "") -> str:
-    label = "team" if (payload.get("schema") or "") == CONTACT_SCHEMA else "peers"
-    agents = payload.get("agents") if include_self else (payload.get("peers") or [])
-    body = dict(payload)
-    body["agents"] = agents
-    body["agent_id"] = payload.get("agent_id")
-    filter_note = payload.get("roster_filter") or "unknown"
-    lines = [
-        f"PAOS {label} — {subject_label or payload.get('agent_id')} @ {payload.get('project_id')}",
-        f"Roster ({filter_note}): {len(agents)}",
-    ]
-    parse_team_payload(body, lines)
-    source = payload.get("team_source") or {}
-    if source.get("path"):
-        lines.append(f"TEAM roles source: {source['path']} (exists={source.get('exists', False)})")
-    for support in payload.get("installation_support") or []:
-        lines.append(
-            f"Installation support: {support['agent_id']} ({support['purpose']}); "
-            f"ENTRY={support['entry_path']} (exists={support['entry_exists']}); "
-            f"contact={support['contact_hint']}; runtime={support['runtime_state']}"
-        )
-    meta = payload.get("meta") or {}
-    installation = meta.get("installation") or {}
-    if isinstance(installation, dict) and installation:
-        lines.append(f"Installation locator: {installation.get('path') or 'not configured'}")
-        if installation.get("source_root"):
-            lines.append(f"Source root: {installation.get('source_root')}")
-    note = str(meta.get("note") or "")
-    if note:
-        lines.append(f"Note: {note}")
     return "\n".join(lines)
 
 
@@ -3079,12 +2884,8 @@ def execute(
     if args.command == "inbox":
         return execute_inbox(args, registry)
 
-    if args.command == "peers":
-        return execute_peers(args, registry)
-
-    if args.command == "team":
-        return execute_team(args, registry)
-
+    if args.command in {"team", "peers"}:
+        return execute_roster(args, registry)
 
     if args.command == "library":
         return execute_library(args, resolved_installation_path, registry)
