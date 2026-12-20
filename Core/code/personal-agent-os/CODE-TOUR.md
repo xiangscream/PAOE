@@ -71,6 +71,30 @@ mail result 1001 S032 claim-source-001 --result "step done"
 
 查看一次真正的协作操作，从 [action.py](../../obsidian/board/action.py) 追到命令回执。讨论入口在 [Pages.vue](../../obsidian/board/Pages.vue) 和 [CatPanel.vue](../../obsidian/board/CatPanel.vue)。[旧工作台](../../front/)和早期双插件的调用路径只供维护对应版本时查阅。
 
+## 先读一个小功能，再读写入路径
+
+一个问题就能读完一条命令路径。比如 `team` 列出项目全员，`peers` 为什么少了一个人？从 [`_add_roster`](scripts/paos_cli_parser.py) 看参数，再找 [`execute_roster`](scripts/paos_roster_cli.py) 怎样排除查询者。暂停承担工作的成员仍可出现在名册中，不能靠一个工位是否登记来判断本轮会话是否活跃。
+
+再换两个问题。想知道为什么已读的信仍排在第一屏，读 [`_mail_item_pending`](scripts/paos_inbox_cli.py)。想知道什么时候会写方法库，读 [`_catalog`](scripts/paos_library_cli.py) 里 `initialize` 分支。这些入口可以独立打开，不用先读完整个命令行程序。
+
+## 第一个写入实验
+
+在仓库根目录运行。它只操作临时工位。
+
+```powershell
+python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwritten -v
+```
+
+先猜结果。你打开两扇窗口。第一扇准备写入「先校对标题」，第二扇先保存「只改标题，不动正文」。两次保存完全错开，是否还会丢字？看[实验](../../tests/test_todo.py)中的 `test_handwritten_instruction_survives_an_edit_from_an_old_copy`，再对照 [paos_todo.py](scripts/paos_todo.py)。
+
+| 想避免的具体问题 | 当前做法 | 这一步单独做不到什么 |
+| --- | --- | --- |
+| 两个程序同时写同一个工位 | `todo_lock` 让遵守约定的写入者排队 | 让手动编辑器也排队 |
+| 先后保存时，后写的人还拿着旧稿 | `write_todo` 核对读取时留的指纹 | 自动决定两处修改如何合并 |
+| 正在写一半就中断 | `_write_locked` 先写暂存文件，再替换目标 | 判断新内容是否来自旧稿 |
+
+这次实验只验证第二行。它没有证明每次更新都需要比较整份文件，也没有证明每一层保护都该保留。下一步可以在副本里只改同事负责范围以外的一段，观察能否保留两处修改，同时避免不必要的重读。
+
 ## 按职责查源码
 
 ### 定位与推进
@@ -91,7 +115,7 @@ mail result 1001 S032 claim-source-001 --result "step done"
 | [`paos_exm_originals.py`](scripts/paos_exm_originals.py), [`paos_exm_publish.py`](scripts/paos_exm_publish.py) | 导入选定的原话，发布后推进游标 | 注明原话缺口，保留人工修订 |
 | [`paos_library.py`](scripts/paos_library.py), [`paos_guide.py`](scripts/paos_guide.py) | 找方法、对照指南差异 | 方法正文由对应库维护 |
 | [`paos_team_overview.py`](scripts/paos_team_overview.py) | 汇总项目与团队 | 来自登记和原文件，修改回到来源 |
-| [`paos.py`](scripts/paos.py) team/peers `--summary` | 只查同事和分工摘要 | 完整历史从原件读 |
+| [`paos_roster_cli.py`](scripts/paos_roster_cli.py) team/peers `--summary` | 只查同事和分工摘要 | 完整历史从原件读 |
 
 ### 通信与接续
 

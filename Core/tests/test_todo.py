@@ -112,6 +112,30 @@ class TodoV4Tests(unittest.TestCase):
         self.assertFalse(result['changed'])
         self.assertEqual(self.path.read_bytes(),before)
 
+    def test_handwritten_instruction_survives_an_edit_from_an_old_copy(self) -> None:
+        """演练同一个人用两扇窗口改稿。没有并发，第二次保存仍可能用到旧内容。"""
+        write_todo(self.path, self.source, create_only=True)
+        old_version = fingerprint_todo(self.path)
+        draft = parse_todo(self.source)
+        draft["tasks"][0]["plan"] = "先校对标题"
+
+        # 文件编辑器先保存一条人工要求。程序手里还拿着上一步读到的版本。
+        edited = self.source.replace("# Pinned", "# Pinned\n\n只改标题，不动正文。")
+        self.path.write_bytes(edited.encode("utf-8"))
+        with self.assertRaises(TodoProblem) as conflict:
+            write_todo(self.path, draft, expected_fingerprint=old_version)
+        self.assertEqual(conflict.exception.code, "todo_fingerprint_conflict")
+        self.assertEqual(self.path.read_bytes(), edited.encode("utf-8"))
+
+        # 回到原件，只重新应用这一处修改。两次修改都在同一文件中。
+        current = self.path.read_bytes()
+        revised = parse_todo(current.decode("utf-8"))
+        revised["tasks"][0]["plan"] = draft["tasks"][0]["plan"]
+        write_todo(self.path, revised, expected_fingerprint=hashlib.sha256(current).hexdigest())
+        saved = parse_todo(self.path.read_text(encoding="utf-8"))
+        self.assertIn("只改标题，不动正文。", saved["pinned"])
+        self.assertEqual(saved["tasks"][0]["plan"], "先校对标题")
+
     def test_stale_fingerprint_does_not_write(self):
         write_todo(self.path,self.source,create_only=True)
         before=self.path.read_bytes()
