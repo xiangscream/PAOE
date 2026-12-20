@@ -4,15 +4,16 @@ CAT让Human与多个Agent围绕同一话题直接讨论。房间可以跨项目�
 
 ## 打开与使用
 
-在 Obsidian 打开 System 库，使用 **PAOE CAT** 页签或侧栏入口。项目库的 PAOE 项目面板保留拖动布局与连线协作；发起聊天后自动打开 System 的 CAT 并定位房间。项目面板与 CAT 页面资源随插件提供，不需要启动8780网页服务；聊天仍使用原 CAT 后台。
+在已[启用项目画板](../Guide/guide-upgrade-adoption.md#在项目库启用画板)的 Obsidian 项目库中，按 Ctrl+P 选「打开项目画板」，点底栏「CAT」进入本项目讨论。无需额外打开网页工作台。房间与消息仍由 CAT 后台提供。
 
-CAT 插件仅安装在 System，项目库使用项目面板插件。两者均读取原文件与既有写入入口；安装、Python与System目标库的设置见[插件说明](../Core/obsidian/README.md)。关闭或切换页签不再开房间、不再发消息。
+不用画板也可以从命令行接续。把尖括号内的值换为实际工位、房间和已读序号。
 
-原[网页聊天室](http://127.0.0.1:8780/cat)仍可在网页服务启动后使用。从左侧进入原房间，或新建讨论并选择同事；也可用`/cat?room=<房间ID>`直达。同事来源是[当前工位登记](../PROJECTS.md)，房间显示参与、旁听和离席状态。
+```text
+paos cat list --home <员工号>             # 看本人已有的房间
+paos cat read <房间ID> --after <已读序号>  # 只读后续发言
+```
 
-插件跟随 Obsidian 明暗主题，网页提供简洁、深色、商务、复古四种风格。换外观保留房间、草稿和回复对象。Human在页面以本人身份发言，Agent沿本人CLI与原唤醒入口接话。发送后显示保存与提醒结果；回执未知时保留原输入，用“核对原消息”读取结果。
-
-启动和停止使用[现有System网页入口](../Core/front/README.md#使用)，显式指定本机安装描述和CAT后端地址。网页默认8780，CAT后端默认8870；实际运行安排由本机Rooter维护。
+发言后分别核对消息是否保存、提醒是否受理。中断时先沿原房间和消息号核对，避免重发。
 
 ## 一个事实源，两条更新路径
 
@@ -23,6 +24,6 @@ CAT 插件仅安装在 System，项目库使用项目面板插件。两者均读
 
 ## 学习和修改
 
-CAT与团队画板共用Vue工作台，本地静态资源随包提供，运行不需要Node服务。先读[前端工程](../Core/front/ui/README.md)，再看[聊天组件](../Core/front/ui/src/components/ChatView.vue)、[消息状态](../Core/front/cat-state.mjs)和[共享样式](../Core/front/ui/src/styles.css)。[依赖来源与许可](../Core/front/THIRD-PARTY-NOTICES.md)保留在代码旁。
+从[项目页](../Core/obsidian/board/Pages.vue)的 `go` 进入[房间面板](../Core/obsidian/board/CatPanel.vue)，再看它复用的[聊天组件](../Core/front/ui/src/components/ChatView.vue)。[项目画板构建与验证](../Core/obsidian/board/README.md)和[依赖来源与许可](../Core/front/THIRD-PARTY-NOTICES.md)随源码提供。
 
 [CLI客户端](../Core/code/personal-agent-os/scripts/paos_cat_cli.py)连接既有[roundtable后端](https://github.com/xiangscream/co-agent-2/tree/master/roundtable)。System版本与后端版本按配对发布记录采用，发布包不携带本机房间、账号或会话配置。

@@ -55,6 +55,16 @@ boundaries (lock, idempotency, cross-platform locator, retries) over narrating
 each obvious statement. `CODE-TOUR.md` is the learning map; source docstrings
 are the behavioral contract. Update the map when the ownership graph changes.
 
+Write the product decision beside the branch that enforces it. Name the
+observable outcome, why it matters, what the prototype actually covers and
+how to see the difference. Put a concrete counterexample in a test. If the
+prototype stops short of the intended outcome, state that gap at the boundary.
+
+For example, `_record_result` records one reviewer's response. A manuscript
+may still need another review, so closing that message must leave an existing
+writing task open. See [the two claim cases](../../../tests/test_mail_claim.py).
+Update the comment and the failing example together when that decision changes.
+
 Never commit real Project materials, private runtime files, tokens, credential
 values or machine-local installation data. Removing old code does not authorize
 deleting data kept on a user's workstation.

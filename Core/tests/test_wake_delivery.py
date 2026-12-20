@@ -54,6 +54,60 @@ class WakeDeliveryTests(TestCase):
         self.assertEqual(receipt["state"], "submitted")
         self.assertEqual(len(read_deliveries(self.f.data, self.home)), 1)
 
+    def test_native_failures_keep_their_evidence_and_original_request(self):
+        # A host's native_unavailable may mean preflight failed. Only known
+        # refusal codes grant the bridge its narrower offline classification.
+        cases = (
+            ("native_busy", "native_busy", "not_submitted", "busy"),
+            ("native_stopped", "native_stopped", "not_submitted", "stopped"),
+            ("native_unreachable", "native_unavailable", "not_submitted", "offline"),
+            ("native_unavailable", "native_unavailable", "not_submitted", "offline"),
+            ("receiver_connection_refused", "receiver_offline", "not_submitted", "offline"),
+            ("dsh_unavailable", "native_unavailable", "not_submitted", "rejected"),
+            ("codex_preflight_failed", "native_unavailable", "not_submitted", "rejected"),
+            ("dsh_session_not_found", "binding_lost", "binding_lost", "session_not_found"),
+            ("opencode_session_not_found", "binding_lost", "binding_lost", "session_not_found"),
+            ("native_session_not_found", "native_rejected", "binding_lost", "session_not_found"),
+        )
+        target = {"session_id": self.session, "runtime": "codex"}
+        for code, raw, state, reason in cases:
+            with self.subTest(code=code):
+                failure = InjectionError("refusal", code=code, state=raw, diagnostic={"http_status": 503})
+                sender = Mock(side_effect=failure)
+                key = "mail:dot-re-" + code
+                first = deliver(self.f.data, self.home, key, target, "Test", sender=sender)
+                self.assertEqual(failure.details()["state"], raw)
+                self.assertEqual((first["state"], first["reason"]), (state, reason))
+                self.assertIs(first["accepted"], False)
+                for field in ("error_code", "diagnostic", "retry", "next_action", "repair_owner"):
+                    self.assertEqual(first[field], failure.details()[field])
+                # No opt-in for busy/offline. Even an explicit bridge check
+                # must leave every other refusal untouched.
+                replay = deliver(self.f.data, self.home, key, target, "Test", sender=sender,
+                                 retry_unsubmitted=reason not in {"busy", "offline"})
+                self.assertEqual(replay["request_id"], first["request_id"])
+                sender.assert_called_once()
+
+    def test_ambiguous_reply_is_never_a_bridge_refusal(self):
+        target = {"session_id": self.session, "runtime": "codex"}
+        # 错误文本中出现 busy 也不能当作拒绝。注入层保留宿主诊断，
+        # 投递账负责给调用者一个跨宿主可比较的结论。
+        lost = InjectionUncertain("busy")
+        self.assertEqual(lost.details()["state"], "delivery_uncertain")
+        self.assertEqual(lost.details()["error_code"], "delivery_not_confirmed")
+        for index, result in enumerate((lost, TimeoutError("offline"),
+                                        {"accepted": False, "state": "native_busy"}, None)):
+            with self.subTest(result=result):
+                sender = Mock(side_effect=[result])
+                key = f"mail:dot-re-unknown-{index}"
+                row = deliver(self.f.data, self.home, key, target, "Test", sender=sender)
+                self.assertEqual(row["state"], "uncertain")
+                self.assertIsNone(row["accepted"])
+                replay = deliver(self.f.data, self.home, key, target, "Test", sender=sender,
+                                 retry_unsubmitted=True)
+                self.assertEqual(replay["request_id"], row["request_id"])
+                sender.assert_called_once()
+
     def test_cli_mail_cat_and_manual_share_outcomes_and_request_lookup(self):
         self.bind()
         case = [

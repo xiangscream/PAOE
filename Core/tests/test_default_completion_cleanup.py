@@ -200,6 +200,36 @@ class DefaultCompletionTests(unittest.TestCase):
         self.artifact.rename(self.f.vault / 'moved-result.md')
         self.assertTrue(self.f.call('input-cleanup', '3002-s002', '--task', task, '--preserved-ref', 'out.md')[1]['complete'])
 
+    def test_rooter_followup_uses_one_task_and_replay_preserves_owner_edits(self):
+        def send(mid):
+            self.f.call('agent', 'send', '3002', '--to', 'rooter-001', '--sender-kind', 'agent',
+                        '--sender-id', '3002-s001', '--subject', 'Review', '--body', 'Input',
+                        '--message-id', mid)
+
+        send('draft')
+        task = self.f.call('mail', 'rooter-claim', 'draft')[1]['task_id']
+        send('comments')
+        first = self.f.call('mail', 'rooter-claim', 'comments', '--task', task)[1]
+        self.assertFalse(first['task_auto_created'])
+        self.assertNotIn('mail', first)
+        path = self.f.rooter / 'TODO.md'
+        doc = read_todo(path)
+        doc['current']['waiting'] = 'Waiting for comments and final layout'
+        next(t for t in doc['tasks'] if t['id'] == task)['result'] = 'Draft delivered'
+        path.write_text(render(doc), encoding='utf-8')
+        before = path.read_bytes()
+        self.f.call('mail', 'rooter-claim', 'comments', '--task', 'wrong', ok=False)
+        again = self.f.call('mail', 'rooter-claim', 'comments', '--task', task)[1]
+        self.assertFalse(again['claim_changed'])
+        self.assertNotIn('checkpoint_schedule', again)
+        args = ('mail', 'rooter-result', 'comments', '--result', 'Comments addressed')
+        result = self.f.call(*args)[1]
+        self.assertEqual(result['task_state'], 'doing')
+        self.assertEqual(result['notice']['state'], 'handled')
+        self.assertTrue(self.f.call(*args)[1]['replayed'])
+        self.f.call('mail', 'rooter-result', 'comments', '--result', 'Other result', ok=False)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_rooter_auto_task_uses_registered_project_artifact(self):
         self.f.call('agent', 'send', '3002', '--to', 'rooter-001', '--sender-kind', 'agent',
             '--sender-id', '3002-s001', '--subject', 'Rooter work', '--body', 'Input', '--message-id', 'rooter-default')

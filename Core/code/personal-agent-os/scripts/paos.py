@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Command-line boundary: parse -> dispatch -> narrow writer -> response.
+"""从命令到业务回执。第一次读代码，可沿一封来信走一遍。
 
-Learning path: read ``build_parser`` and ``main`` first, then inspect only the
-handler for the command you need.  This is a *controller*, not a second place
-to store Project facts. Normal Home work and Library search use files, not an
-HTTP dashboard; only explicit CAT/native operations use external transports.
+paos_cli_parser.build_parser 定义允许的参数。main 负责解析和输出，
+execute 选择业务入口。比如 execute_mail 先找对工位，再交给
+paos_mail_claim 写入接手人的 TODO。改某一条行为时，从对应入口继续
+往下读，避免把工位身份、业务规则和输出格式混在同一处分支里。
 """
 from __future__ import annotations
 
@@ -135,24 +135,15 @@ from paos_contact import (  # noqa: E402
     parse_team_payload,
     runtime_contact,
 )
-from paos_cat_cli import add_cat_parser, execute_cat  # noqa: E402
-from paos_phase_cli import add_phase_parsers, execute_phase  # noqa: E402
-from paos_data_cli import add_data_parsers, execute_data
-from paos_team_plan_cli import add_team_parsers, execute_team_actions
-from paos_input_cleanup import add_cleanup_parser, execute_cleanup
+from paos_cli_parser import build_parser
+from paos_cat_cli import execute_cat  # noqa: E402
+from paos_phase_cli import execute_phase  # noqa: E402
+from paos_data_cli import execute_data
+from paos_team_plan_cli import execute_team_actions
+from paos_input_cleanup import execute_cleanup
 from paos_todo import TodoProblem
 from sqlite3 import Error as SqliteError
 PEERS_SCHEMA = "paos-peers/v2"
-
-BODY_HELP = (
-    "Markdown body, @FILE, or '-' for stdin. Windows .cmd: use a UTF-8 "
-    "@FILE for multiline content; programmatic multiline literals must call "
-    "the Python entry directly, not the batch file.")
-CAT_BODY_HELP = (
-    "CAT message body, @FILE, or '-' for stdin. Windows .cmd: use a UTF-8 "
-    "@FILE for multiline content; programmatic multiline literals must call "
-    "the Python entry directly, not the batch file.")
-
 
 from paos_orient import (
     _orient_source_root, _orient_library_roots, _orient_next_action,
@@ -1714,7 +1705,11 @@ def execute_agent(
     registry: ProjectRegistry,
     installation_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Agent-first durable communication (durable delivery + persisted intent only); an independent wake trigger is executed once by a legitimate native caller."""
+    """让接收人有可追溯的原信，并按请求决定是否提醒原会话。
+
+    发信和提醒有各自的回执。要判断同事是否接手，沿原号查认领记录。
+    遇到宿主忙或失去响应，不要换一个消息号再发一封相同的信。
+    """
     if args.agent_command == "resolve":
         return _resolve_agent_identity(
             str(args.identity), installation_path=installation_path)
@@ -1808,8 +1803,8 @@ def execute_agent(
                             "error": str(error), "message_id": message_id_used,
                             "next_action": f"paos mail track {args.project_id} {mail_sender_id} {message_id_used} --task {lead_task} --assign"}
                 send_result["assignment"] = {k: v for k, v in linked.items() if k != "dispatch"}
-            # **本次真实新投递集合**（S010 窄修 #2）：external_routes 中
-            # `already_delivered` 是已收件的同 ID replay 件不进入再提醒集合。
+            # 同一封信可能只送达了部分收件人。补投时只提醒本次新收到信的人，
+            # 已收到信的项目成员和外部收件人都保留原回执，避免接到两次相同提醒。
             normal_delivered: set[str] = set()
             for entry in (send_result.get("mail") or {}).get("deliveries") or []:
                 if isinstance(entry, dict):
@@ -2053,14 +2048,87 @@ def execute_agent(
     )
 
 
+def _apply_attention_action(args, action, home, installation_path, recipient_aliases):
+    """两种工位共用的操作。调用方先核身份，本层只解释动作和参数。
+
+    read 记录已读，handle 记录处置，takeover 才把接手动作写入 TODO。
+    这三件事可以发生在不同时间。给人看一封信不能顺手替他完成任务。
+    """
+    if action == "show":
+        view = attention_read_home_state(home)
+        if getattr(args, "resume_owner", False):
+            view.update(_resume_owner(installation_path, home))
+        return view
+    if action == "archive-input":
+        inputs = dict(home_ref=home, history_root=str(args.history_root),
+                      message_id=str(args.message_id or ""), notice_id=str(args.notice_id or ""))
+        if home["home_kind"] == "rooter":
+            return attention_archive_rooter_input(**inputs)
+        return attention_archive_input(**inputs, recipient_aliases=recipient_aliases)
+    if action == "read":
+        return attention_mark_input_read(home_ref=home, notice_id=str(args.notice_id),
+                                         recipient_aliases=recipient_aliases)
+    if action == "handle":
+        return attention_handle_input(
+            home_ref=home, notice_id=str(args.notice_id),
+            resolution=text_arg(args.resolution, "resolution"),
+            action_ref=text_arg(args.action_ref, "action ref"),
+        )
+    if action == "notice-update":
+        # 未给出这两个选项时保留原归档状态，不能按 False 处理。
+        archived = True if args.archive else False if args.restore else None
+        return attention_organize_input(
+            home_ref=home, notice_id=str(args.notice_id),
+            summary=(text_arg(args.summary, "notice summary", required=True)
+                     if args.summary is not None else None),
+            sort_order=args.sort_order, archived=archived,
+            operation_id=str(args.operation_id or ""),
+        )
+    if action in {"takeover", "todo-update"}:
+        change = dict(home_ref=home, updates=_parse_todo_update_sets(args.sets),
+                      expected_fingerprint=getattr(args, "expected_fingerprint", None))
+        if action == "takeover":
+            return attention_takeover_input(**change, notice_id=str(args.notice_id),
+                                            recipient_aliases=recipient_aliases)
+        return attention_update_home_todo_fields(**change)
+    if action == "todo-write":
+        # 整表恢复仍走唯一写入口。收尾提醒随成功写入返回，不能由 CLI 猜测。
+        saved = attention_write_home_todo(
+            home_ref=home, text=todo_text_arg(args.body, "TODO markdown", required=True),
+            expected_fingerprint=getattr(args, "expected_fingerprint", None),
+            installation_file=installation_path,
+            closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
+        )
+        return _todo_write_receipt(saved)
+    if action == "source-register":
+        return attention_register_direct_input(
+            home_ref=home, source_ref=str(args.source_ref),
+            summary=text_arg(args.summary, "source summary", required=True),
+            request_activation=bool(args.activate),
+            activation_request_id=str(args.activation_request_id or ""),
+        )
+    if action == "source-status":
+        return attention_read_source_status(
+            home_ref=home, source_kind=str(args.source_kind),
+            source_ref=str(args.source_ref), installation_file=str(installation_path),
+        )
+    raise CliError(f"Unsupported attention command: {args.attention_command}",
+                   error_code="unsupported_command")
+
+
 def execute_attention(
     args: argparse.Namespace,
     registry: ProjectRegistry,
     installation_path: Path,
 ) -> dict[str, Any]:
-    """V1.3 Home service; public paths persist facts but never submit native turns."""
+    """先确定去哪里读写，再执行动作。此入口可以登记提醒请求，不直接提交原生会话。
+
+    历史件按归档时的身份读取。日常工位按现在的登记定位。Rooter 没有所属项目，
+    不能让命令从最近打开的项目猜它的路径。
+    """
+    command = args.attention_command
     recipient_aliases = None
-    if args.attention_command != "history-read":
+    if command != "history-read":
         if getattr(args, "agent_id", None):
             args.agent_id, recipient_aliases = _canonical_identity_and_aliases(
                 str(args.agent_id), installation_path)
@@ -2081,126 +2149,6 @@ def execute_attention(
                     dict(getattr(problem, "details", {}) or {}),
                 ) from problem
             return {"ok": True, **history}
-
-        if args.attention_command.startswith("rooter-"):
-            home_ref = _registered_rooter_home(
-                installation_path,
-                home_id=str(getattr(args, "home_id", None) or "rooter-001"),
-                require_todo_current=(args.attention_command != "rooter-todo-write"),
-            )
-            if args.attention_command == "rooter-show":
-                result = {"ok": True, **attention_read_home_state(home_ref)}
-                if getattr(args, "resume_owner", False):
-                    result.update(_resume_owner(installation_path, home_ref))
-                return result
-            if args.attention_command == "rooter-archive-input":
-                return {
-                    "ok": True,
-                    **attention_archive_rooter_input(
-                        home_ref=home_ref,
-                        history_root=str(args.history_root),
-                        message_id=str(args.message_id or ""),
-                        notice_id=str(args.notice_id or ""),
-                    ),
-                }
-            if args.attention_command == "rooter-read":
-                return {
-                    "ok": True,
-                    **attention_mark_input_read(
-                        home_ref=home_ref,
-                        notice_id=str(args.notice_id),
-                    ),
-                }
-            if args.attention_command == "rooter-handle":
-                return {
-                    "ok": True,
-                    **attention_handle_input(
-                        home_ref=home_ref,
-                        notice_id=str(args.notice_id),
-                        resolution=text_arg(args.resolution, "resolution"),
-                        action_ref=text_arg(args.action_ref, "action ref"),
-                    ),
-                }
-            if args.attention_command == "rooter-notice-update":
-                return {
-                    "ok": True,
-                    **attention_organize_input(
-                        home_ref=home_ref,
-                        notice_id=str(args.notice_id),
-                        summary=(
-                            text_arg(args.summary, "notice summary", required=True)
-                            if args.summary is not None
-                            else None
-                        ),
-                        sort_order=args.sort_order,
-                        archived=(
-                            True if args.archive
-                            else (False if args.restore else None)
-                        ),
-                        operation_id=str(args.operation_id or ""),
-                    ),
-                }
-            if args.attention_command == "rooter-takeover":
-                return {
-                    "ok": True,
-                    **attention_takeover_input(
-                        home_ref=home_ref,
-                        notice_id=str(args.notice_id),
-                        updates=_parse_todo_update_sets(args.sets),
-                        expected_fingerprint=getattr(args, "expected_fingerprint", None),
-                    ),
-                }
-            if args.attention_command == "rooter-todo-update":
-                return {
-                    "ok": True,
-                    **attention_update_home_todo_fields(
-                        home_ref=home_ref,
-                        updates=_parse_todo_update_sets(args.sets),
-                        expected_fingerprint=getattr(
-                            args, "expected_fingerprint", None
-                        ),
-                    ),
-                }
-            if args.attention_command == "rooter-todo-write":
-                return {
-                    "ok": True,
-                    **_todo_write_receipt(
-                        attention_write_home_todo(
-                            home_ref=home_ref,
-                            text=todo_text_arg(
-                                args.body,
-                                "TODO markdown",
-                                required=True,
-                            ),
-                            expected_fingerprint=getattr(
-                                args, "expected_fingerprint", None
-                            ),
-                            installation_file=installation_path,
-                            closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
-                        )
-                    ),
-                }
-            if args.attention_command == "rooter-source-register":
-                return {
-                    "ok": True,
-                    **attention_register_direct_input(
-                        home_ref=home_ref,
-                        source_ref=str(args.source_ref),
-                        summary=text_arg(args.summary, "source summary", required=True),
-                        request_activation=bool(args.activate),
-                        activation_request_id=str(args.activation_request_id or ""),
-                    ),
-                }
-            if args.attention_command == "rooter-source-status":
-                return {
-                    "ok": True,
-                    **attention_read_source_status(
-                        home_ref=home_ref,
-                        source_kind=str(args.source_kind),
-                        source_ref=str(args.source_ref),
-                        installation_file=str(installation_path),
-                    ),
-                }
 
         if args.attention_command == "history-read":
             identity = str(args.agent_id)
@@ -2231,6 +2179,15 @@ def execute_attention(
                 history = attention_read_history_input(agent_id=alternate, **request)
             return {"ok": True, **history}
 
+        if command.startswith("rooter-"):
+            home = _registered_rooter_home(
+                installation_path,
+                home_id=str(getattr(args, "home_id", None) or "rooter-001"),
+                require_todo_current=(command != "rooter-todo-write"),
+            )
+            return {"ok": True, **_apply_attention_action(
+                args, command.removeprefix("rooter-"), home, installation_path, None)}
+
         project = registry.read(args.project_id)
         root_raw = str(
             getattr(args, "root", None)
@@ -2243,136 +2200,6 @@ def execute_attention(
                 error_code="attention_project_root_missing",
             )
         root = Path(posix_windows_drive_locator(root_raw)).expanduser()
-
-        if args.attention_command in {
-            "show",
-            "handle",
-            "read",
-            "archive-input",
-            "takeover",
-            "notice-update",
-            "todo-write",
-            "todo-update",
-            "source-register",
-            "source-status",
-        }:
-            home_ref = attention_resolve_project_home(
-                project=project,
-                agent_id=args.agent_id,
-                root_override=str(root),
-                # 写口修复：旧 TODO 破损不能挡合法 v3 恢复载荷（真实 Home 定位
-                # 保留，新载荷合同在 write_home_todo 校验）。todo-update 同理由
-                # update_home_todo_fields 对坏/旧 TODO 给明确恢复写口引导。
-                require_todo_current=(args.attention_command not in {"todo-write", "todo-update"}),
-            )
-            if args.attention_command == "show":
-                return {"ok": True, **attention_read_home_state(home_ref)}
-            if args.attention_command == "handle":
-                handled = {"ok": True, **attention_handle_input(
-                    home_ref=home_ref,
-                    notice_id=str(args.notice_id),
-                    resolution=text_arg(args.resolution, "resolution"),
-                    action_ref=text_arg(args.action_ref, "action ref"),
-                )}
-                return handled
-            if args.attention_command == "read":
-                marked = {"ok": True, **attention_mark_input_read(
-                    home_ref=home_ref,
-                    notice_id=str(args.notice_id),
-                    recipient_aliases=recipient_aliases,
-                )}
-                return marked
-            if args.attention_command == "archive-input":
-                return {
-                    "ok": True,
-                    **attention_archive_input(
-                        home_ref=home_ref,
-                        history_root=str(args.history_root),
-                        message_id=str(args.message_id or ""),
-                        notice_id=str(args.notice_id or ""),
-                        recipient_aliases=recipient_aliases,
-                    ),
-                }
-            if args.attention_command == "notice-update":
-                return {
-                    "ok": True,
-                    **attention_organize_input(
-                        home_ref=home_ref,
-                        notice_id=str(args.notice_id),
-                        summary=(
-                            text_arg(args.summary, "notice summary", required=True)
-                            if args.summary is not None
-                            else None
-                        ),
-                        sort_order=args.sort_order,
-                        archived=(
-                            True if args.archive
-                            else (False if args.restore else None)
-                        ),
-                        operation_id=str(args.operation_id or ""),
-                    ),
-                }
-            if args.attention_command == "todo-write":
-                return {
-                    "ok": True,
-                    **_todo_write_receipt(
-                        attention_write_home_todo(
-                            home_ref=home_ref,
-                            text=todo_text_arg(
-                                args.body,
-                                "TODO markdown",
-                                required=True,
-                            ),
-                            expected_fingerprint=getattr(
-                                args, "expected_fingerprint", None
-                            ),
-                            installation_file=installation_path,
-                            closeout_data=effective_data_root(load_installation_descriptor(installation_path)),
-                        )
-                    ),
-                }
-            if args.attention_command == "takeover":
-                return {
-                    "ok": True,
-                    **attention_takeover_input(
-                        home_ref=home_ref,
-                        notice_id=str(args.notice_id),
-                        updates=_parse_todo_update_sets(args.sets),
-                        expected_fingerprint=getattr(args, "expected_fingerprint", None),
-                        recipient_aliases=recipient_aliases,
-                    ),
-                }
-            if args.attention_command == "todo-update":
-                return {
-                    "ok": True,
-                    **attention_update_home_todo_fields(
-                        home_ref=home_ref,
-                        updates=_parse_todo_update_sets(args.sets),
-                        expected_fingerprint=getattr(
-                            args, "expected_fingerprint", None
-                        ),
-                    ),
-                }
-            if args.attention_command == "source-register":
-                return {
-                    "ok": True,
-                    **attention_register_direct_input(
-                        home_ref=home_ref,
-                        source_ref=str(args.source_ref),
-                        summary=text_arg(args.summary, "source summary", required=True),
-                        request_activation=bool(args.activate),
-                        activation_request_id=str(args.activation_request_id or ""),
-                    ),
-                }
-            return {
-                "ok": True,
-                **attention_read_source_status(
-                    home_ref=home_ref,
-                    source_kind=str(args.source_kind),
-                    source_ref=str(args.source_ref),
-                    installation_file=str(installation_path),
-                ),
-            }
 
         if args.attention_command == "send":
             return {
@@ -2404,17 +2231,16 @@ def execute_attention(
                     activation_request_id=str(args.activation_request_id or ""),
                 ),
             }
-    except AttentionServiceProblem as problem:
-        raise CliError(
-            str(problem),
-            error_code=problem.code,
-            details=problem.details,
-        ) from None
 
-    raise CliError(
-        f"Unsupported attention command: {args.attention_command}",
-        error_code="unsupported_command",
-    )
+        # 项目的整表写入允许修复旧稿。局部更新由写入者检查原表能否解析。
+        home = attention_resolve_project_home(
+            project=project, agent_id=args.agent_id, root_override=str(root),
+            require_todo_current=(command not in {"todo-write", "todo-update"}),
+        )
+        return {"ok": True, **_apply_attention_action(
+            args, command, home, installation_path, recipient_aliases)}
+    except AttentionServiceProblem as problem:
+        raise CliError(str(problem), error_code=problem.code, details=problem.details) from None
 
 DEFAULT_WAKE_PROMPT = "检查 Workstation mailbox 或 CAT，并从当前工位继续。"
 
@@ -2687,6 +2513,11 @@ def _canonical_identity_and_aliases(
 
 
 def _cleanup_mail_result(result, args, installation):
+    """办完一封信时只评估关联任务。其他依赖或保留条件由清理模块核对。
+
+    调用者要分别读取 task_state 和 cleanup。比如成果暂时打不开，
+    一项工作可以已经完成，输入仍留在原位等待补足可追溯的去向。
+    """
     from paos_input_cleanup import cleanup_completed_task
     from paos_guidance import with_guidance_hint
     result["cleanup"] = (cleanup_completed_task(result["home"], result["task_id"],
@@ -2701,7 +2532,11 @@ def execute_mail(
     registry: ProjectRegistry,
     installation_path: Path | None = None,
 ) -> dict[str, Any]:
-    """V1.3 Mail UX backed by immutable Mail + unified Notice handling."""
+    """按收件人找原件。项目工位由项目登记定位，Rooter 由安装描述定位。
+
+    二者在查信和登记处理结果时使用不同的身份核对方式。认领是否新建
+    TODO、何时结束任务、何时保留输入，都应共用同一套业务判断。
+    """
     original_agent_id = str(getattr(args, "agent_id", "") or "").strip()
     agent_aliases = {original_agent_id}
     if original_agent_id:
@@ -3297,863 +3132,6 @@ def execute(
 
 
     raise CliError("unsupported command", error_code="unsupported_command")
-
-
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="paos",
-        description=(
-            "PAOS local Agent workbench: Home, Mail, Notice, Library and explicit native/CAT actions. Text values accept "
-            "literal text, @FILE, or '-' for UTF-8 stdin (use @@... for a literal leading @)."
-        ),
-    )
-    p.add_argument(
-        "--installation-file",
-        help="Override the installation descriptor path (default ~/.paos/installation.json)",
-    )
-    p.add_argument(
-        "--library-roots-config",
-        help="Pin the Library roots registry for this CLI invocation, overriding PAOS_LIBRARY_ROOTS_CONFIG",
-    )
-    p.add_argument(
-        "--agent-numbers-file",
-        help=(
-            "Override the unique staff-number registry path (default: AgentNumBers locator from installation descriptor)"
-        ),
-    )
-    p.add_argument(
-        "--json",
-        dest="json_output",
-        action="store_true",
-        help="Emit machine-readable JSON, including structured errors",
-    )
-    p.add_argument(
-        "--full-result",
-        dest="full_result",
-        action="store_true",
-        default=None,
-        help=(
-            "Show the full Mail/CAT result instead of the compact default."
-        ),
-    )
-    sub = p.add_subparsers(dest="command", required=True)
-    add_phase_parsers(sub)
-    add_data_parsers(sub)
-    add_team_parsers(sub)
-    add_cleanup_parser(sub)
-    add_cat_parser(sub)
-    from paos_mint import add_parser as add_mint_parser
-    add_mint_parser(sub)
-
-    sub.add_parser("health", help="Check local installation (not Runtime availability)")
-
-    orient = sub.add_parser(
-        "orient",
-        help="Recover identity, current TODO, Mail and entry points",
-    )
-    orient.add_argument("project_id")
-    orient.add_argument("agent_id")
-    orient.add_argument("--root", help="Override Project root when root_path is missing")
-    orientation = orient.add_mutually_exclusive_group()
-    orientation.add_argument("--read", dest="read_originals", action="store_true",
-                             help="Print the current Project AGENTS, Home AGENTS, INDEX, ENTRY and TODO source text")
-    orientation.add_argument("--resume", dest="resume_owner", action="store_true",
-                             help="Prepare your registered Codex receiver and read your recovery source text")
-
-    status = sub.add_parser(
-        "status",
-        help="Show installation, current responsibility, contact and handoff evidence",
-    )
-    status.add_argument("project_id")
-    status.add_argument("agent_id")
-    status.add_argument("--root", help="Override Project root when root_path is missing")
-    status.add_argument("--message-id", help="Inspect one outgoing durable Mail dispatch")
-
-    inbox = sub.add_parser(
-        "inbox",
-        help="Read durable Workstation Mail and its Notice handling state",
-    )
-    inbox.add_argument("project_id")
-    inbox.add_argument("agent_id")
-    inbox.add_argument("--root", help="Override Project root when root_path is missing")
-
-    attention = sub.add_parser(
-        "attention",
-        help="Local Home TODO/Notice/source operations; no inline native turn",
-    )
-    attention_sub = attention.add_subparsers(dest="attention_command", required=True)
-
-    x = attention_sub.add_parser("show", help="Read one Project Agent Home TODO/NOTICE state")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser("handle", help="Handle one Notice through the unified input state")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("notice_id")
-    x.add_argument("--resolution")
-    x.add_argument("--action-ref")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "read",
-        help="Explicitly mark one Notice read; reading/listing alone never changes read state",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("notice_id")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "archive-input",
-        help=(
-            "Move one already-read, handled Mail/Notice to an explicit external "
-            "history batch; use history-read with that batch to read it back"
-        ),
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    target = x.add_mutually_exclusive_group(required=True)
-    target.add_argument("--message-id", help="Archive Mail and its mapped Notice together")
-    target.add_argument("--notice-id", help="Archive a non-Mail Notice and its sidecars")
-    x.add_argument("--history-root", required=True, help="Absolute external batch directory")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "history-read",
-        help=(
-            "Read moved Mail/Notice from the explicit external batch supplied by "
-            "the caller; archived IDs are not auto-discovered by active-mail reads"
-        ),
-    )
-    x.add_argument("--history-root", required=True)
-    x.add_argument("--agent-id", required=True)
-    target = x.add_mutually_exclusive_group(required=True)
-    target.add_argument("--message-id")
-    target.add_argument("--notice-id")
-
-    x = attention_sub.add_parser(
-        "takeover",
-        help=(
-            "Read one Notice source, explicitly mark it read, then switch only "
-            "the submitted Current fields of this exact Home"
-        ),
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("notice_id")
-    x.add_argument(
-        "--set",
-        dest="sets",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE",
-        help="Repeatable Current field update; at least one is required",
-    )
-    x.add_argument("--expected-fingerprint", help="Refuse if the TODO changed since this sha256")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "notice-update",
-        help="Edit Notice summary/order/archive metadata without changing source or handling",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("notice_id")
-    x.add_argument("--summary", help="Edit Notice attention summary only; source body is unchanged")
-    x.add_argument("--sort-order", type=int, help="Manual display order; lower values sort first")
-    view = x.add_mutually_exclusive_group()
-    view.add_argument(
-        "--archive",
-        action="store_true",
-        help="Presentation-only archive; does not handle/cancel or clear activation intent",
-    )
-    view.add_argument(
-        "--restore",
-        action="store_true",
-        help="Restore an archived Notice to the active presentation group",
-    )
-    x.add_argument("--operation-id", help="Stable idempotency key for this organize update")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "todo-write",
-        help="Replace this exact Project Agent Home TODO v4 after identity validation",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--body", required=True, help="TODO Markdown, @FILE, or '-' for stdin")
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "todo-update",
-        help=(
-            "Update only the named Current fields of this Home's one TODO v4; "
-            "metadata, unmentioned Current fields and the whole Task body are kept"
-        ),
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument(
-        "--set",
-        dest="sets",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE",
-        help=(
-            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
-            "context_refs, result_refs. List refs: repeat --set key=value. "
-            "Pinned and Tasks: use a fingerprint-guarded full todo-write."
-        ),
-    )
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "source-register",
-        help="Register one already-durable direct source for an exact Project Agent Home",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument(
-        "--source-ref",
-        required=True,
-        help="Existing durable carrier locator: absolute/UNC path or http(s) URL",
-    )
-    x.add_argument("--summary", required=True, help="Short attention summary; not the body")
-    x.add_argument("--activate", action="store_true")
-    x.add_argument("--activation-request-id")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "source-status",
-        help="Read Notice progress by stable source identity",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--source-kind", required=True, choices=["mail", "cat", "direct", "system"])
-    x.add_argument("--source-ref", required=True)
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "send",
-        help="Persist Mail + Notice; optionally request activation without waking inline",
-    )
-    x.add_argument("project_id")
-    recipients = x.add_mutually_exclusive_group(required=True)
-    recipients.add_argument("--to", action="append", help="Global staff number Sxxx or exact Home id; repeatable")
-    recipients.add_argument("--broadcast", action="store_true")
-    x.add_argument("--subject", required=True)
-    x.add_argument("--body", required=True, help=BODY_HELP)
-    x.add_argument(
-        "--sender-kind",
-        default="human",
-        choices=["human", "system", "coordinator", "agent", "external"],
-    )
-    x.add_argument("--sender-id", help="Global staff number Sxxx or exact sender Home id")
-    x.add_argument("--message-id")
-    x.add_argument(
-        "--activate",
-        action="store_true",
-        help="Persist one activation intent (durable, no inline wake); a separate wake by a legitimate caller wakes the Runtime once",
-    )
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "notify",
-        help="Persist one activation intent for an existing Mail source (durable; no inline wake — a separate legitimate caller trigger wakes the Runtime once)",
-    )
-    x.add_argument("project_id")
-    x.add_argument("message_id")
-    x.add_argument("--agent", dest="agents", action="append")
-    x.add_argument("--activation-request-id")
-    x.add_argument("--root")
-
-    x = attention_sub.add_parser(
-        "rooter-show",
-        help="Read the registered Rooter Home without creating a Project Session",
-    )
-    x.add_argument("--home-id", default="rooter-001")
-    x.add_argument("--resume", dest="resume_owner", action="store_true",
-                   help="Prepare your registered Codex receiver during Rooter recovery")
-
-    x = attention_sub.add_parser(
-        "rooter-archive-input",
-        help="Move one already-read, handled Rooter Mail/Notice to an external history batch",
-    )
-    target = x.add_mutually_exclusive_group(required=True)
-    target.add_argument("--message-id")
-    target.add_argument("--notice-id")
-    x.add_argument("--history-root", required=True, help="Absolute external batch directory")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-history-read",
-        help="Read moved Rooter input from the explicit external history batch",
-    )
-    x.add_argument("--history-root", required=True)
-    target = x.add_mutually_exclusive_group(required=True)
-    target.add_argument("--message-id")
-    target.add_argument("--notice-id")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-read",
-        help="Explicitly mark one Notice read in the registered Rooter Home",
-    )
-    x.add_argument("notice_id")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-handle",
-        help="Handle one Notice in the registered Rooter Home",
-    )
-    x.add_argument("notice_id")
-    x.add_argument("--resolution")
-    x.add_argument("--action-ref")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-notice-update",
-        help="Edit registered Rooter Notice summary/order/archive metadata",
-    )
-    x.add_argument("notice_id")
-    x.add_argument("--summary", help="Edit Notice attention summary only; source body is unchanged")
-    x.add_argument("--sort-order", type=int, help="Manual display order; lower values sort first")
-    view = x.add_mutually_exclusive_group()
-    view.add_argument(
-        "--archive",
-        action="store_true",
-        help="Presentation-only archive; does not handle/cancel or clear activation intent",
-    )
-    view.add_argument(
-        "--restore",
-        action="store_true",
-        help="Restore an archived Notice to the active presentation group",
-    )
-    x.add_argument("--operation-id", help="Stable idempotency key for this organize update")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-takeover",
-        help="Take over one registered Rooter Notice and switch only submitted Current fields",
-    )
-    x.add_argument("notice_id")
-    x.add_argument("--set", dest="sets", action="append", default=[], metavar="FIELD=VALUE")
-    x.add_argument("--expected-fingerprint")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-todo-update",
-        help=(
-            "Update only the named Current fields of the registered Rooter Home's "
-            "one TODO v4; metadata, unmentioned Current fields and the whole Task body are kept"
-        ),
-    )
-    x.add_argument(
-        "--set",
-        dest="sets",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE",
-        help=(
-            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
-            "context_refs, result_refs. List refs: repeat --set key=value. "
-            "Pinned and Tasks: use a fingerprint-guarded full todo-write."
-        ),
-    )
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-todo-write",
-        help="Replace registered Rooter TODO v4 after identity validation",
-    )
-    x.add_argument("--body", required=True, help="TODO Markdown, @FILE, or '-' for stdin")
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-source-register",
-        help="Register one already-durable direct source in the registered Rooter Home",
-    )
-    x.add_argument(
-        "--source-ref",
-        required=True,
-        help="Existing durable carrier locator: absolute/UNC path or http(s) URL",
-    )
-    x.add_argument("--summary", required=True, help="Short attention summary; not the body")
-    x.add_argument("--activate", action="store_true")
-    x.add_argument("--activation-request-id")
-    x.add_argument("--home-id", default="rooter-001")
-
-    x = attention_sub.add_parser(
-        "rooter-source-status",
-        help="Read registered Rooter Notice progress by stable source identity",
-    )
-    x.add_argument("--source-kind", required=True, choices=["mail", "cat", "direct", "system"])
-    x.add_argument("--source-ref", required=True)
-    x.add_argument("--home-id", default="rooter-001")
-
-    peers = sub.add_parser(
-        "peers",
-        help="Find registered Project colleagues (TEAM role, TODO) plus installation Rooter without probing",
-        epilog="Example: paos peers 3002 S032; send via agent send 3002 --to S029, or --to S035 (Rooter). Read TEAM.md for roles not shown.",
-    )
-    peers.add_argument("project_id")
-    peers.add_argument("agent_id")
-    peers.add_argument("--root", help="Override Project root when root_path is missing")
-    peers.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
-    peers.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
-
-    team = sub.add_parser(
-        "team",
-        help="Read registered Project team, TEAM roles and separately registered installation Rooter",
-        epilog="Example: paos team 3002 S032; TEAM.md owns expertise; the installation Rooter is listed separately. Contact is not live availability.",
-    )
-    team.add_argument("project_id")
-    team.add_argument("agent_id")
-    team.add_argument("--root", help="Override Project root when root_path is missing")
-    team.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
-    team.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
-
-    agent = sub.add_parser(
-        "agent",
-        help=(
-            "Agent durable communication: Mail/CAT persists and records an activation intent; "
-            "an explicit one-shot native reminder uses --remind"
-        ),
-    )
-    agents = agent.add_subparsers(dest="agent_command", required=True)
-
-    x = agents.add_parser(
-        "resolve",
-        help=("Read-only identity resolution for an independent CAT backend: "
-              "old Home or Sxxx -> current home_id/project_id/home_kind"),
-    )
-    x.add_argument("identity", help="Historical Home id or current global staff number Sxxx")
-
-    x = agents.add_parser(
-        "send",
-        help=(
-            "Persist Workstation Mail to stable Agent(s). Default: durable delivery + activation "
-            "intent only (no inline wake). With --remind: also send one native reminder via Contact/"
-            "runtime_injection; no polling or retry."
-        ),
-        epilog=("Example: paos agent send 3002 --to S035 --sender-kind agent "
-                "--sender-id S032 --subject '安装协助' --body @request.md "
-                "--message-id unique-001 --remind. First positional Project is sender context; "
-                "Sxxx is resolved through the installation staff registry; the target may be "
-                "another Project or installation Rooter. Mail saved != reminder accepted != task completed."),
-    )
-    x.add_argument("project_id")
-    recipients = x.add_mutually_exclusive_group(required=True)
-    recipients.add_argument(
-        "--to",
-        action="append",
-        help="Global staff number Sxxx or exact Home id; repeatable",
-    )
-    recipients.add_argument(
-        "--broadcast",
-        action="store_true",
-        help="Freeze all non-historical Project Agents as the durable recipient set",
-    )
-    x.add_argument("--subject", required=True)
-    x.add_argument(
-        "--body",
-        required=True,
-        help=BODY_HELP,
-    )
-    x.add_argument(
-        "--sender-kind",
-        default="human",
-        choices=["human", "system", "coordinator", "agent", "external"],
-    )
-    x.add_argument("--sender-id", help="Global staff number Sxxx or exact sender Home id")
-    x.add_argument("--message-id", help="Stable idempotency key for the whole Agent message")
-    x.add_argument("--task", help="Link this Agent assignment to the sender's existing task")
-    x.add_argument(
-        "--remind",
-        action="store_true",
-        help="显式一次原生提醒：Mail 持久投递后，按 Contact 与 runtime_injection 对每个正常投递 Home 一次性注入；回报传输结果；不做后台轮询或自动补投。",
-    )
-    x.add_argument("--root")
-
-    x = agents.add_parser(
-        "chat",
-        help="Persist CAT Exchange and register a Notice activation intent; whether the target Runtime turns is decided by its own native loop",
-    )
-    x.add_argument("project_id")
-    x.add_argument("--room", required=True, help="CAT Room id with activation_owner=paos")
-    x.add_argument("--to", required=True, help="Global staff number Sxxx or exact Home id")
-    x.add_argument("--body", required=True, help=CAT_BODY_HELP)
-    x.add_argument("--from-agent", help="Stable sender Agent id; omit for human")
-    x.add_argument("--message-id", help="Stable idempotency key for CAT send + Agent activation")
-    x.add_argument("--reply-to", help="Optional exact CAT Exchange id being replied to")
-    x.add_argument(
-        "--cat-base",
-        help="CAT origin; default CAT_BASE_URL or http://127.0.0.1:8770",
-    )
-    x.add_argument("--root")
-
-    x = agents.add_parser(
-        "notify",
-        help="Notify stable Agent recipients from one already-persisted durable source",
-    )
-    x.add_argument("project_id")
-    source = x.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--mail",
-        dest="mail_message_id",
-        help="Existing Workstation Mail message id; frozen recipients are reused",
-    )
-    source.add_argument(
-        "--cat-exchange",
-        dest="cat_exchange_ref",
-        help="Existing CAT source as <room-id>:<exchange-id>",
-    )
-    x.add_argument(
-        "--agent",
-        dest="agents",
-        action="append",
-        help=(
-            "Optional global staff number Sxxx or exact Home expected from the durable source. "
-            "Repeatable for Mail; CAT accepts at most one."
-        ),
-    )
-    x.add_argument(
-        "--cat-base",
-        help="CAT origin for --cat-exchange; default CAT_BASE_URL or http://127.0.0.1:8770",
-    )
-    x.add_argument(
-        "--activation-request-id",
-        help="Stable V1.3 activation intent id for safe retry; omit for a new explicit cycle",
-    )
-    x.add_argument("--root")
-
-    wake = sub.add_parser(
-        "wake",
-        help="Native receiver preparation, Contact bind/status/unbind and one-shot reminders",
-    )
-    wakes = wake.add_subparsers(dest="wake_command", required=True)
-
-    wakes.add_parser(
-        "prepare-current",
-        help="Prepare only this Codex Desktop Owner's registered receiver; reuse a healthy instance, send no reminder",
-    )
-
-    x = wakes.add_parser(
-        "bind",
-        help="Store the Contact native target (runtime/session/… from --driver-config) for one Agent",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--driver", required=True, help="原生 runtime 名（codex / opencode / workbuddy / antigravity / dsh）")
-    x.add_argument("--runtime-id")
-    x.add_argument("--native-session-id")
-    x.add_argument(
-        "--driver-config",
-        help="Optional UTF-8 JSON file containing native target config (base_url/…)",
-    )
-    x.add_argument("--root")
-
-    x = wakes.add_parser("status")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--request-id", help="Read and, where supported, verify the original request")
-    x.add_argument("--root")
-
-    x = wakes.add_parser(
-        "trigger",
-        help="Submit one native reminder and record its transport outcome",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--retry-unsubmitted", action="store_true",
-                   help="S033 bridge replies only. Retry busy or offline refusals on the original Contact.")
-    x.add_argument("--prompt", help="Literal, @FILE or '-' inject message")
-    x.add_argument("--source-kind", default="manual", choices=["manual", "system"])
-    x.add_argument("--source-id", help="Use mail:<id> or cat:<room>:<exchange> to reuse a durable reminder identity")
-    x.add_argument(
-        "--model",
-        help='Human-specified model only; omit to inherit the target model. OpenCode: JSON '
-             '{"providerID":"opencode","modelID":"MODEL_ID"}; '
-             'Codex/WorkBuddy: native model string.',
-    )
-    x.add_argument("--root")
-
-    x = wakes.add_parser("unbind", help="Drop the Contact native target for one Agent")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--root")
-
-    mail = sub.add_parser(
-        "mail",
-        help="Durable Markdown mail in Project-local Agent Workstations",
-    )
-    mails = mail.add_subparsers(dest="mail_command", required=True)
-
-    x = mails.add_parser("send", help="Persist targeted or broadcast Workstation Mail")
-    x.add_argument("project_id")
-    recipients = x.add_mutually_exclusive_group(required=True)
-    recipients.add_argument("--to", action="append", help="Global staff number Sxxx or exact Home ID; repeatable")
-    recipients.add_argument(
-        "--broadcast",
-        action="store_true",
-        help="Freeze all non-historical Project Agents as the recipient set",
-    )
-    x.add_argument("--subject", required=True)
-    x.add_argument(
-        "--body",
-        required=True,
-        help=BODY_HELP,
-    )
-    x.add_argument(
-        "--sender-kind",
-        default="human",
-        choices=["human", "system", "coordinator", "agent", "external"],
-    )
-    x.add_argument("--sender-id", help="Global staff number Sxxx or exact sender Home id")
-    x.add_argument("--message-id", help="Stable idempotency key for retry")
-    x.add_argument("--root")
-
-    x = mails.add_parser(
-        "claim",
-        help="Quietly claim one Mail into this Agent's TODO and Notice",
-        epilog=("Example: paos mail claim 3002 S032 mail-001 --task T-...; "
-                "claim is quiet and idempotent; follow with mail result or a targeted reminder."),
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("message_id")
-    x.add_argument("--task", help="Existing Task ID to link; omit to create one")
-    x.add_argument("--title", help="Title when creating a new Task")
-
-    x = mails.add_parser(
-        "result",
-        help="Record a result on the claimed Mail's Task and Notice",
-    )
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("message_id")
-    x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
-    x.add_argument("--task", help="Task ID; omit to use the Task linked by claim")
-    x.add_argument("--artifact-ref", help="Result artifact path or durable ref")
-
-    x = mails.add_parser(
-        "rooter-claim",
-        help="Quietly claim one Mail in the installation Rooter Home",
-    )
-    x.add_argument("message_id")
-    x.add_argument("--task", help="Existing Rooter Task ID to link")
-    x.add_argument("--title", help="Title when creating a new Rooter Task")
-
-    x = mails.add_parser(
-        "rooter-result",
-        help="Record a result on a claimed Rooter Mail Task",
-    )
-    x.add_argument("message_id")
-    x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
-    x.add_argument("--task", help="Rooter Task ID; omit to use the linked Task")
-    x.add_argument("--artifact-ref", help="Result artifact path or durable ref")
-
-    for command in (mails.choices["result"], mails.choices["rooter-result"]):
-        command.add_argument("--cleanup-inputs", action="store_true", help="Explicit synonym: completed inputs are evaluated for cleanup by default")
-        command.add_argument("--preserved-ref", help="Explicit preservation locator; overrides the Task artifact used by default")
-
-    x = mails.add_parser("reply", help="Reply to an Agent Mail in this Agent's inbox")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("in_reply_to")
-    x.add_argument("--body", required=True, help=BODY_HELP)
-    x.add_argument("--subject", help="Override the default Re: subject")
-    x.add_argument("--message-id", help="Stable idempotency key for retry")
-    x.add_argument("--root")
-
-    x = mails.add_parser("list", help="List durable Markdown mail for one Agent")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("--root")
-
-    x = mails.add_parser("read", help="Read one durable Markdown mail file")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("message_id")
-    x.add_argument("--root")
-
-    x = mails.add_parser("handle", help="Record that one received Mail was handled")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("message_id")
-    x.add_argument("--state", choices=["handled", "incorporated"], default="handled")
-    x.add_argument("--reason", help="Short reason for the handling marker")
-    x.add_argument("--root")
-
-    x = mails.add_parser(
-        "status",
-        help="Read delivery, claim and result for the original Mail",
-    )
-    x.add_argument("project_id")
-    x.add_argument("message_id")
-    x.add_argument("--root")
-
-    x = mails.add_parser("track", help="Link a sent Mail to the sender's existing TODO Task")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("message_id")
-    x.add_argument("--task", required=True, help="Existing Task ID")
-    x.add_argument("--assign", action="store_true", help="Retain this assignment until the lead releases it")
-    x.add_argument("--root")
-
-    x = mails.add_parser("task-status", help="Read outstanding Mail for the sender's Task")
-    x.add_argument("--links", action="store_true", help="Read project-scoped task links and their evidence")
-    x.add_argument("project_id")
-    x.add_argument("agent_id")
-    x.add_argument("task")
-    x.add_argument("--root")
-
-    lib = sub.add_parser(
-        "library",
-        help="Manage filesystem-only Workflow / Skill libraries",
-    )
-    libs = lib.add_subparsers(dest="library_command", required=True)
-
-    for name in ("init", "catalog"):
-        x = libs.add_parser(name)
-        x.add_argument("kind", choices=["workflow", "skill"])
-        x.add_argument("--root", required=True)
-
-    x = libs.add_parser("tools", help="Read the registered local Tool Catalog (read-only)",
-                        epilog="Catalog lists candidate tools, not proof that a tool is installed, authorized or callable.")
-
-    x = libs.add_parser(
-        "search",
-        help="Find active Workflow/Skill source files in the registered Libraries",
-        epilog="Example: paos library search '工程变更' --kind workflow. Open source_path (current runtime-readable file); source_locator is its stable registered location. Read the source before using it. For tools use: paos library tools.",
-    )
-    x.add_argument("query", help="1–200 character query; all distinct whitespace-separated terms must match")
-    x.add_argument("--kind", choices=["all", "workflow", "skill"], default="all")
-    x.add_argument("--limit", type=int, choices=range(1, 51), default=20)
-
-    x = libs.add_parser(
-        "skill-use",
-        help="Record one Skill use and rebuild derived Skill catalog stats",
-    )
-    x.add_argument("--root", required=True)
-    x.add_argument("--skill-id", required=True)
-    x.add_argument("--score", required=True, choices=["0", "0.3", "0.5", "1"])
-    x.add_argument("--project-id")
-    x.add_argument("--agent-id")
-    x.add_argument("--work-id")
-    x.add_argument("--note")
-
-
-    roots = libs.add_parser(
-        "roots",
-        help="Register/show canonical machine-local Workflow and Skill roots",
-    )
-    roots_sub = roots.add_subparsers(dest="roots_command", required=True)
-
-    x = roots_sub.add_parser("show")
-    x.add_argument("--config", dest="roots_config")
-
-    x = roots_sub.add_parser("set")
-    x.add_argument("--workflow-root", required=True)
-    x.add_argument("--skill-root", required=True)
-    x.add_argument("--tool-catalog", help="Absolute path to the registered paos-tool-catalog/v1 file")
-    x.add_argument("--config", dest="roots_config")
-
-    install = sub.add_parser(
-        "install",
-        help="Inspect or configure machine-local PAOS installation locators",
-    )
-    installs = install.add_subparsers(dest="install_command", required=True)
-    installs.add_parser("show", help="Show the installation descriptor and Library registry state")
-    x = installs.add_parser("configure", help="Write the machine-local installation descriptor")
-    x.add_argument("--source-root", required=True)
-    x.add_argument(
-        "--data-root",
-        help="Absolute installation data root; omit only to keep an existing registered value",
-    )
-    x.add_argument("--library-roots-config", required=True)
-    x.add_argument(
-        "--rooter-home",
-        help="Optional absolute path of the registered installation-level Rooter Home",
-    )
-
-    pr = sub.add_parser("project", help="Read local project registration or project experience")
-    prs = pr.add_subparsers(dest="project_command", required=True)
-    x = prs.add_parser("register", help="Register one existing OB project root and Coordinator Home; never overwrite")
-    x.add_argument("project_id")
-    x.add_argument("--root", required=True, help="Existing absolute project vault directory")
-    x.add_argument("--coordinator", required=True, help="Current Coordinator global staff number or Home ID, e.g. S010")
-    x.add_argument("--home", action="append", help="Additional registered Home ID; repeatable")
-    x = prs.add_parser("home-add", help="Append one Home to an existing registration; preserve root and Coordinator")
-    x.add_argument("project_id")
-    x.add_argument("home_id")
-    x.add_argument("--expected-fingerprint", required=True, help="SHA-256 of the current registration file's raw bytes")
-    for name in ("show", "experience"):
-        x = prs.add_parser(name)
-        x.add_argument("project_id")
-
-    w = sub.add_parser("workstation", help="Create or read a registered fixed Home")
-    ws = w.add_subparsers(dest="workstation_command", required=True)
-
-    x = ws.add_parser(
-        "init",
-        help="Create or repair the stable Project-local Agent Workstation",
-    )
-    x.add_argument("project_id")
-    x.add_argument("session_id")
-    x.add_argument("--root")
-    x.add_argument("--objective")
-    x.add_argument("--workflow-library")
-    x.add_argument(
-        "--guide-root",
-        help=(
-            "Optional System/Guide directory; otherwise infer it only from the "
-            "standard System/Core/code source layout. Never fall back to a Workflow Library."
-        ),
-    )
-    x.add_argument(
-        "--protocols-root",
-        help="Retired; specify --guide-root instead (old directory must not be reused).",
-    )
-    x.add_argument("--entry-template", help="ENTRY 母本文件；标准 System 安装默认定位 Project-Template，独立源码须显式提供。")
-    x.add_argument("--skill-library")
-
-    x = ws.add_parser(
-        "show",
-        help="Read the stable Agent Workstation TODO and mailbox state",
-    )
-    x.add_argument("project_id")
-    x.add_argument("session_id")
-    x.add_argument("--root")
-
-    x = ws.add_parser(
-        "guide-diff",
-        help="Compare one reviewed candidate GUIDE file against its canonical source",
-    )
-    x.add_argument("project_id")
-    x.add_argument("session_id")
-    x.add_argument("--candidate", required=True, help="Candidate GUIDE.md path")
-    x.add_argument("--canonical", required=True, help="Canonical GUIDE.md path")
-    x.add_argument("--root")
-    return p
 
 
 def render_plain_error(exc: CliError) -> str:

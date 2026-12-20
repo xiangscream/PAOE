@@ -5,7 +5,7 @@ title: PAOS 操作指南：联系、当前页与运行
 description: 按需操作：正常留信与提醒、维护本人当前页、查看版本和排查阻碍。
 tags: paos, cat, cli, operations
 status: active
-version: 103
+version: 104
 ---
 
 # PAOS 操作指南
@@ -39,11 +39,12 @@ Mail、正式 Requests 和已配置 CAT 分开读取。读取失败不是零消�
 
 需要同事接续时，用 `agent send <本人项目ID> --to <目标Sxxx> --remind`：员工号按本机安装登记定位到 `Workstations/Sxxx`，保存 Mail 与 Notice、沿目标 Contact 提醒一次；Rooter 沿其安装级工位接收。旧项目式 ID 保留在历史来源中，正常交接不继续使用。第一个项目参数是发送上下文，不是目标所属 Project；因此项目同事、跨项目同事、安装级 Rooter 均用已有接口，不另建项目。先从本人 Current 取得成果原件，再编写简短 UTF-8 交接正文，说明结论、接续动作和原件的实际路径；正文用 `@` 读取文件，例如 `--body '@完整UTF-8文件路径'`。Windows批处理入口的多行正文使用该文件方式；内联多行可能在批处理转发时丢失正文和后续参数。
 
-普通交接保存成果后，用 `agent send --remind` 交付、`attention todo-update` 校准本人当前页；下游回告后直接读其成果并继续。解除等待的验收回告也属于需要接续的交付。对方没有回流或报告失败时，再用 `status --message-id` 定位。已有原件和回告即可引用，无须另写一份收件证明或逐级重查全部状态。记录完成状态或回告时，把当前结论写在前，再接续动作和原件。
+普通交接保存成果后，用 `agent send --remind` 交付、`attention todo-update` 校准本人当前页；下游回告后直接读其成果并继续。解除等待的验收回告也属于需要接续的交付。对方没有回流或报告失败时，再用 `paos --json mail status <项目号> <消息号>` 定位。已有原件和回告即可引用，无须另写一份收件证明或逐级重查全部状态。记录完成状态或回告时，把当前结论写在前，再接续动作和原件。
 
 ### 邮件接手、TODO 联动与提醒边界
 
-- **先接手再交付**：收件人实读原信后，只要满足① 职责归本人（对照 TEAM）、② 交付物与落盘位置清楚、③ 起步的核心输入可读，即使局部边界还有模糊或当场就能办完，也应先安静接手。接手静默且幂等，优先把原信关联进本人已有 Task（省略 `--task` 时按 `--title` 新建 Task）；**Mail 与本人 Task 关联即向发件人显示「已接手」**，**个人 Current 始终由本人按当前优先级自行管理**（立即处理时同步切 Current，暂排后面的责任留在 Tasks 中）。
+- **接手**　实读原信，确认职责、交付位置和起步材料。已有任务就用 `--task` 指定。省略时系统先按原信找关联，找不到才新建。`--title` 只给新任务命名。认领保持静默，由本人决定何时切换当前工作。
+- **读回执**　按收件人看 `deliveries[].handoff`。`awaiting_claim` 表示尚未认领，`claimed` 表示已接手，`task_id` 指向责任。`resolved` 表示这封交接已办，原有大任务可能仍在推进。`unobserved` 表示缺少可核的处理记录。已清理的输入还可能显示处置方式，沿 `preserved_ref` 查去向。
 - **发件人任务视图与解除等待**：发件人用 `mail track` 把已发原信挂到本人已有 Task 后，可用 `mail task-status` 和 `mail status` 随时查看投递、接手与结果回执。发件人任务视图直接从对应原信的收件回执解除该项等待，不自动覆盖双方手动 Current。
 - **回告采用后随手清理**：收件人办结普通来信后清本人输入；发件人实读成果、接回后续责任或解除等待后，清自己收到的普通回信和Notice。原话与成果先归位，未完或待审输入有真实入口，具体沿[阶段交付与回信收尾](input-cleanup.md#阶段交付与回信收尾)。不为清理再向对方发一轮确认或新建报告。
 - **提醒边界与简明唤醒文案（PAOE 0.1）**：接手（`claim` / `rooter-claim`）与普通进展保持静默，不打断发件人。仅在**需要对方回答（范围局部含糊先查 EXM，仍影响动笔再提具体问题并记 `Waiting`）、明确接不了（职责不符或缺失核心前提）、或交付结果需下游接续**时，使用 `agent send --remind` 定向提醒一次。发件人标题应写清业务含义（避免只剩内部代号）；原生唤醒注入词由系统复用现有字段直接拼装（不临时调模型润色），先说清“谁发来什么、下一步做什么”，原信/房间编号退到末行，不堆砌“durable mail”“原输入合同”“本提醒只是……”等内部术语与防御性声明：
@@ -86,16 +87,16 @@ paos agent send 3002 --to S010 --sender-kind agent --sender-id S032 --subject "�
 
 读取投递和提醒各自的结果。需要下游接续的正式交付，将该次完整回执保存在既有任务成果旁；保留目标、时间、message_id和提醒结果，不只截取delivered或next_action。留信成功不等于对方被提醒；原生受理不等于业务完成，最终看对方实际读取与产物。需要接续的新交付使用首次提醒，即使对方正在工作；省略 `--remind` 仅用于不要求接续的留档告知。相同 message-id 的高层重放保留已完成提醒，不再第二次注入；正文或目标改变时是新输入，使用新标识。
 
-OpenCode 正在工作也可以受理新的交付；accepted 时不因 busy 重试。manual_required、native_rejected、离线或 STOP 按回执处理，并保留原件、所需结果和接续人；不循环发送同一输入。delivery_uncertain / network_unconfirmed 表示原生回执未知，accepted 为 null，不得重发或失败后换路。已送达或结果不明时先核原消息状态。
+分别看原信和提醒。普通邮件发给已登记活跃的绑定会话时，符合延迟条件的提醒会先记为 `deferred`，原信已存。客户端若已明确受理，即使仍在工作也不要重复发。提交后回执未知，保留原号核实。
 
 | 失败类别 | 事实与边界 | 下一动作 |
 | --- | --- | --- |
-| `receiver_stale_registration` | 目标登记的接收进程不存在；Mail 可已落盘，但本次提醒明确未受理。 | 普通发送者按回执交 `repair_owner`/目标本人处理，不查凭据/PID、不代启、不自动重投；安装维护者可沿正常维护入口排查。恢复后按原 message_id 与原文正常接续。 |
+| `receiver.state=process_not_running` | 查询时发现已登记的接收进程退出。只凭这次查询无法判断先前的投递。 | 交接收人恢复原入口，沿原消息号核对。 |
 | `receiver_offline` | 本次提醒未接通；可能是连接拒绝、目标离线等原因，不能仅凭此断言是死 PID。 | 保留 Mail；交目标本人或回执的 `repair_owner` 核查正常入口。恢复后按原信接续，不自动重投。 |
 | `receiver_not_registered` / `receiver_not_prepared` | 当前发送所需的目标侧扩展/准备入口缺失；只说明本次发送入口不足，不是所有 Runtime 都不支持原生提醒。 | 保留 Mail；交目标配置或准备正常入口。有可用的既有正式入口再按原信接续。 |
 | `attach_undefined_for_driver` | 人工 attach/navigation 未定义；出自联系读面，不是一次原生发送失败。Codex 也可能返回该字段。 | 不据此判该 Runtime 无法原生提醒；改看实际提醒回执与接收状态。 |
 | `native_unavailable` 且 `phase=status_read` | 原生状态读取未成功，本次提醒明确未受理；`prepared` 只证明接收器就绪。 | 保留已到 Mail，交原Owner/Rooter核原会话错误。容量失败沿原Home/Thread的已有恢复入口接续，配置沿当前授权；恢复后读原信，不因503重建接收器或重投业务。 |
-| `delivery_uncertain` / `network_unconfirmed` | **提醒结果未知，`accepted=null`**；Mail 是否已落盘按 delivery 回执独立判断，不能因提醒未知就写 Mail 未确认。 | 先核原消息/delivery 回执与 reminder 记录；不重发、不换通道、不改身份。 |
+| 注入层 `delivery_uncertain`（`delivery_not_confirmed`），投递记录 `state=uncertain` | `accepted=null` 表示宿主是否受理仍未知。原信是否落盘查对应的 `delivery`。 | 核对原消息号和提醒记录。保留原通道，不重发。 |
 | `native_busy` / `native_rejected` / STOP / 明确离线 | 本次提醒被明确拒绝或停止；不等于 Mail 未保存。 | 按回执的 `repair_owner` / `next_action` 处理；不循环重试。 |
 | Mail delivered / reminder accepted | 只证明保存与本次受理，不等于同事已读取、已处理或业务已完成。 | 等实际读取/产物；需要接续时按原信继续，不重复发送。 |
 

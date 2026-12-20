@@ -23,6 +23,7 @@ from paos_registry import ProjectRegistry, RegistryProblem
 from paos_stage import task_snapshot
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
 from paos_wake_delivery import deferred_mail, deliver, prior_reminder, target_for_home
+from paos_wake_receipt import legacy_wake_receipt, rejection_kind
 from paos_contact import load_native_targets
 
 
@@ -144,6 +145,11 @@ def handoff_seen(db, home, key):
 
 
 def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
+    """在同一写事务中占用检查点及其共享来源。返回 True 才能继续本次处理。
+
+    request_id 标识本次检查，和投递账里的原生请求号分开。先记结果未知再提交，
+    这样即使进程在发送后退出，同一来源也不会因缺少成功记录被再次唤醒。
+    """
     with ledger(data) as db:
         db.execute('BEGIN IMMEDIATE')
         if sleep_turn and db.execute('SELECT 1 FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
@@ -160,8 +166,8 @@ def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
                                (home, k)).fetchone() for k in keys]
         if any(previous):
             outcomes = [json.loads(row['receipt']) for row in previous if row and row['status'] == 'rejected']
-            if any(outcome.get('reason') == 'busy' or outcome.get('state') in {'native_busy', 'binding_lost'}
-                   or outcome.get('error_code') == 'native_busy' for outcome in outcomes):
+            # 新检查号可以复核一般拒绝。宿主已报忙或原绑定失效时，仍保留原次记录。
+            if any(rejection_kind(outcome) in {'busy', 'binding_lost'} for outcome in outcomes):
                 return False
             auto_recheck = (not request_id and previous[0] and not any(previous[1:])
                             and previous[0]['status'] == 'suppressed'
@@ -416,7 +422,8 @@ class MintRunner:
                 rows.append(item)
 
         from paos_presence import bound_target, read as read_presence
-        busy = set()
+        # 本人报活跃时尚未发送，检查点留待休眠。宿主实际拒绝 busy 才会留下拒绝回执。
+        active_homes = set()
         for target, key, source, task_id, cancelled, request_source in self.candidates(now):
             if only_home is not None and target != only_home:
                 continue
@@ -450,11 +457,9 @@ class MintRunner:
                 self.observed.add(observed)
 
             home = resolve_home_by_registry(target, installation_file=str(self.installation))
-            # Do not reserve, mark observed or consume a due point while busy.
-            # The original checkpoint/stage remains durable across restarts.
             paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
             if not (paused or cancelled):
-                if target in busy:
+                if target in active_homes:
                     continue
                 try:
                     binding = bound_target(self.installation, home)
@@ -462,7 +467,7 @@ class MintRunner:
                     binding = None  # The existing delivery path reports unbound targets.
                 presence = read_presence(self.data, target, binding['session_id']) if binding else None
                 if presence and presence['state'] == 'active':
-                    busy.add(target)
+                    active_homes.add(target)
                     continue
             targets[target] = home
             try:
@@ -611,9 +616,7 @@ class MintRunner:
                     receipt = self.wake(self.installation, home, prompt)
             except (OSError, ValueError) as error:
                 receipt = {'accepted': None, 'state': 'uncertain', 'error': str(error), 'retry': False}
-            # Missing/not-configured is a rejection, not an invented success.
-            if receipt.get('state') in {'not_configured', 'manual_required'}:
-                receipt = {**receipt, 'accepted': False}
+            receipt = legacy_wake_receipt(receipt)
             for key, _, shared, _ in points:
                 row = finish(self.data, target, key, {**receipt, 'prompt_bytes': byte_count(prompt),
                                                        'guidance_expanded': excerpts[key]})
