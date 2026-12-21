@@ -1930,7 +1930,8 @@ def load_driver_config(path: str | None) -> dict[str, Any]:
     return data
 
 
-def _verify_wake_source(registry, installation, home_id, kind, source_ref, *, retry_project=None):
+def _verify_wake_source(registry: ProjectRegistry, installation: Path, home_id: str, kind: str,
+                        source_ref: str, *, retry_project: str | None = None) -> None:
     """A typed manual reminder can only point to an existing input for this Home."""
     if not source_ref:
         raise CliError("唤醒来源必须包含原件定位。", error_code="wake_source_missing")
@@ -2180,7 +2181,7 @@ def _canonical_identity_and_aliases(
     return canonical, aliases
 
 
-def _cleanup_mail_result(result, args, installation):
+def _cleanup_mail_result(result: dict[str, Any], args: argparse.Namespace, installation: Path | None) -> dict[str, Any]:
     """办完一封信只评估本信。其他输入仍由本人处理。
 
     调用者要分别读取 task_state 和 cleanup。比如成果暂时打不开，

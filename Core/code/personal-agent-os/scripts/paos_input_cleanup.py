@@ -8,6 +8,7 @@ import paos_inbox as inbox
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 
 
 SCHEMA = "paoe-input-deleted/v1"
@@ -388,7 +389,14 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             "replayed": replayed, "removed": removed}
 
 
-def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installation_file=None, message_id=""):
+def cleanup_task(home: dict, task_id: str, preserved_ref: str | None = "", *,
+                 source_roots: Sequence[str | Path] = (), installation_file: str | Path | None = None,
+                 message_id: str = "") -> dict:
+    """按已办事实逐组处理输入，返回每组去向与整体是否清完。
+
+    指定消息号时只查这一封。整项收尾也不能把已读或认领当成已办。
+    前一组删除后，后一组仍可能受依赖保护。重入沿原删除标记接续。
+    """
     from paos_attention_service import AttentionServiceProblem, _source_home_aliases
     from paos_todo import read_todo, TodoProblem
     from paos_mail import MailProblem
@@ -500,7 +508,9 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
             "complete": all(r["state"] in {"deleted", "archived_retained"} for r in results)}
 
 
-def cleanup_completed_task(home, task_id, preserved_ref="", *, source_roots=(), installation=None, message_id=""):
+def cleanup_completed_task(home: dict, task_id: str, preserved_ref: str | None = "", *,
+                           source_roots: Sequence[str | Path] = (), installation: Path | None = None,
+                           message_id: str = "") -> dict:
     """A committed business result survives a pending input cleanup."""
     from paos_todo import TodoProblem
     from paos_registry import RegistryProblem

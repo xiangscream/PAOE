@@ -485,6 +485,7 @@ def todo_lock(path: Path, *, timeout: float = LOCK_TIMEOUT_SECONDS):
 
 def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
                   expected_fingerprint: str | None = None) -> None:
+    """在调用方持锁时暂存并替换。替换前失败保留旧文件，退出时移除临时文件。"""
     current = hashlib.sha256(path.read_bytes()).hexdigest() if expected_fingerprint is not None and path.exists() else None
     if expected_fingerprint is not None and current != expected_fingerprint:
         raise TodoProblem("todo_fingerprint_conflict", "TODO 已被其他写者修改，请重新读取。",
@@ -504,7 +505,7 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
         stage.unlink(missing_ok=True)
 
 
-def focus_task(doc, target):
+def focus_task(doc: dict[str, Any], target: dict[str, Any]) -> None:
     """Move an unambiguous legacy wait before changing the task pointer."""
     current = doc["current"]
     refs = current["context_refs"]
@@ -540,12 +541,13 @@ def parse_home_task(home: dict, task_id: str, raw: bytes) -> tuple[dict, dict]:
     return doc, task
 
 
-def update_task(home: dict, task_id: str, *, plan=None, present=None, focus=False) -> dict:
-    """Apply an owner's requested fields to the latest text under the existing writer lock.
+def update_task(home: dict[str, Any], task_id: str, *, plan: str | None = None,
+                present: str | None = None, focus: bool = False) -> dict[str, Any]:
+    """按任务号更新指定字段，返回是否写入以及最后的计划和展示入口。
 
-    Another writer may have changed a different task while we waited. Only
-    overlapping edits need the owner's decision. A stale snapshot is never
-    used as the output document.
+    锁前读取用来发现同字段冲突，锁内读取才是修改底稿。无关编辑随底稿保留。
+    冲突在替换前返回现值和拟改值。外部编辑器不受此锁约束，最后读取到替换
+    之间发生的手改仍可能被覆盖。
     """
     path = Path(home["home_path"]) / "TODO.md"
     updates = {key: _scalar(value, key) for key, value in (("plan", plan), ("present", present))
@@ -594,7 +596,7 @@ def update_task(home: dict, task_id: str, *, plan=None, present=None, focus=Fals
                     plan=task["plan"], present=task["present"])
 
 
-def _patch_tasks(raw, previous, doc):
+def _patch_tasks(raw: bytes, previous: dict, doc: dict) -> str:
     """按稳定任务号定位，局部替换机器维护的字段。
 
     人可以在任务标题下补充原话、判断和试过的办法。行号会随手写内容

@@ -678,6 +678,55 @@ class MintTests(unittest.TestCase):
         self.assertEqual(result['message_id'], 'original-id')
         self.assertEqual(client.request.call_count, 1)
 
+    def test_waiting_review_and_sleep_share_one_submission_on_the_independent_task(self):
+        """Reproduce the 14:13 wait and 14:30 readback with isolated data and a fake transport."""
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_bound, set_earliest
+
+        first = datetime.fromisoformat("2026-12-09T14:13:29+08:00")
+        due = first.replace(minute=30, second=32)
+        self.put([dict(id="MAIN", title="Collect results", state="waiting", waiting="Downstream")])
+        self.point("old", task="MAIN", at=first)
+        blocked, = self.runner().step(first)
+        self.assertEqual((blocked["status"], blocked["receipt"]["reason"]),
+                         ("suppressed", "no_executable_task"))
+        self.wake.assert_not_called()
+
+        arrange(self.home, "MAIN", ident="old", cancel=True)
+        self.runner().step(first)
+        tasks = read_todo(self.path / "TODO.md")["tasks"]
+        tasks.append(dict(id="READ", title="Read originals only", state="doing"))
+        self.put(tasks)
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {"runtime": "codex", "session_id": "test-session"}}),
+                         encoding="utf8")
+        turn = report_bound(self.f.install, self.f.data, self.home, "test-session", "active")
+        self.point("review", task="READ", at=due)
+        set_earliest(self.f.data, self.ident, "READ", due.isoformat())
+        report_bound(self.f.install, self.f.data, self.home, "test-session", "sleeping",
+                     generation=turn["generation"])
+        self.assertEqual(self.runner().step(due - timedelta(seconds=1)), [])
+        self.wake.return_value = {"accepted": True, "request_id": "one-review"}
+        rows = self.runner().step(due)
+        self.assertEqual({json.loads(row["checkpoint_id"])[0] for row in rows}, {"at", "sleep"})
+        self.assertEqual([row["receipt"]["request_id"] for row in rows], ["one-review"] * 2)
+        self.assertEqual(self.runner().step(due + timedelta(minutes=1)), [])
+        self.wake.assert_called_once()
+        self.assertEqual(read_todo(self.path / "TODO.md")["tasks"][0]["waiting"], "Downstream")
+
+    def test_due_timer_obeys_the_contact_stop_before_transport(self):
+        stop = self.f.root / "STOP"
+        stop.touch()
+        target = {"runtime": "opencode", "session_id": "test-session", "stop_file": str(stop)}
+        self.point()
+        with patch("paos_mint.load_native_targets", return_value={self.ident: target}), \
+             patch("runtime_injection._opencode") as native:
+            row, = MintRunner(self.f.install).step(self.now)
+        native.assert_not_called()
+        self.assertEqual(row["receipt"]["reason"], "stopped")
+        self.assertFalse(row["receipt"]["accepted"])
+
     def test_waiting_timer_resumes_on_actual_task_transition_not_ordinary_save(self):
         self.put([dict(id='RUN', title='Wait for decision', state='waiting', waiting='Human input')])
         self.point()

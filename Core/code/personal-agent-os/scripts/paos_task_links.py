@@ -1,5 +1,6 @@
 """Typed forward links on the owner's TODO. Reverse views are derived, never stored."""
 import json
+from argparse import Namespace
 from pathlib import Path
 
 from paos_agent_numbers import staff_number
@@ -198,7 +199,12 @@ def compact_mail(installation, home, task_id, *, apply=False, finished=False, ma
             "remove": remove, "kept": kept}
 
 
-def change_link(installation, args):
+def change_link(installation: Path, args: Namespace) -> dict:
+    """从安装登记定位本人任务。分工只写主线 TODO，反向关系从主线读取。
+
+    改派分两步。先关联新任务，再点名解除旧分工。第二步失败时保留两条关系，
+    核对本线已有的接手任务后再解除旧关系。不会改成员的任务。
+    """
     if args.task_command == "lines":
         return project_lines(installation, args.project)
     if args.task_command == "compact":

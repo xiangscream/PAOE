@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any, Callable, Iterable
 from uuid import uuid4
 
 from paos_content import changes_db, pack, read_changes_db
@@ -66,7 +67,9 @@ def prior_reminder(db, home, reminder_key):
     return json.loads(row["receipt"]) if row else None
 
 
-def _submit(target, message, model, request_id, sender):
+def _submit(target: dict | None, message: str, model: str | None, request_id: str,
+            sender: Callable[..., dict]) -> dict:
+    """只调用一次原生发送。没有明确受理或拒绝时保留未知，不能推断为离线。"""
     if not target or not str(target.get("session_id") or "").strip():
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
     try:
@@ -87,7 +90,7 @@ def _binding(target):
     return {key: (target or {}).get(key) for key in ("runtime", "session_id", "base_url", "api_version")}
 
 
-def _settle(data, result):
+def _settle(data: Path, result: dict) -> dict:
     """Commit only new evidence. An observed acceptance cannot become unknown."""
     with changes_db(data) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -100,9 +103,14 @@ def _settle(data, result):
     return result
 
 
-def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), source_keys=(),
-            sender=None, retry_unsubmitted=False):
-    """Reserve before submission. A verified pending input may retry a definite refusal."""
+def deliver(data: Path, home: str, reminder_key: str, target: dict | None, message: str, *,
+            model: str | None = None, source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
+            sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False) -> dict[str, Any]:
+    """先记请求号，再调用宿主，最后按原号记受理结果。此回执不证明对方已读。
+
+    已有记录时沿原号查询。只有调用方核实原输入仍待处理、绑定未变且曾因忙或离线
+    明确拒绝的提醒才可恢复。提交后若进程中断，先核原号，不能直接再发。
+    """
     from paos_presence import read_record
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,

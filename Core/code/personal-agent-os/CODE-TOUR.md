@@ -21,10 +21,6 @@ mail result 1001 S032 claim-source-001 --result "step done"
 
 办完这封信后，原任务仍可接收别的意见。若本次也要结束任务，在首次提交结果时明确写 `--close-task`。已有正式成果和依据时用 `task accept` 单独验收。每封信由收件人分别办理。安装级收件人用 `paos mail read rooter rooter-001 <消息号>` 读取同一收件库。
 
-阶段交付由 `paos_stage._apply` 把阶段号、意图和成果链接到任务，阶段结果沿原交付号回读。主成果由整项验收指定。改派时先用 `task link --assign` 关联已接手的新任务，再用 `task unlink <本人> <主任务> --assign <原工位/原任务> --replaced-by <新工位/新任务>` 解除本线旧分工。
-
-普通计划编辑从 `paos_todo.update_task` 进入，按任务号核对待改字段。可恢复的唤醒以原输入、绑定及投递回执为准。查看 `paos_wake_delivery.deliver` 了解拒绝、延期与已受理的分支。
-
 对照同文件的第二项实验。在第一项实验的 `mail status` 回执里，`handoff.task_id` 就是发件人看到的接手任务号。再比较两次交付后各自的状态。
 
 | 收件时 | 办信后 | 读哪处证据 |
@@ -33,6 +29,38 @@ mail result 1001 S032 claim-source-001 --result "step done"
 | 认领时新建任务，交结果时指定 `--close-task` | 本人明确结束这一项，Current 等待由本人另行维护 | `task_state = done`，再看 TODO 的 `Current` |
 
 **动手改一次。** 在第二项测试副本里去掉 `--close-task`。预测这封信的处理状态和关联任务状态，再看 [_record_result](scripts/paos_mail_claim.py) 的分支。
+
+## 沿一次操作读代码
+
+先看谁改了什么，再看中断后从哪继续。每次只跟一行。
+
+| 操作 | 调用顺序 | 核对结果 |
+| --- | --- | --- |
+| 改一句计划 | [change_link](scripts/paos_task_links.py) → [update_task → _patch_tasks → _write_locked](scripts/paos_todo.py) | 第一次读记住要改的字段，拿到写入权再读一遍。人改了 B 的标题，修改 A 时保留 B。若 A 的计划被改成第三个值，返回现值和拟改值。外部编辑器在最后读取与文件替换之间写入仍可能被覆盖。 |
+| 交一章 | [execute_phase](scripts/paos_phase_cli.py) → [deliver → _apply](scripts/paos_stage.py) → [write_todo](scripts/paos_todo.py) | 章节成果按交付号登记。任务保留整稿入口、长期计划和展示地址，另一章的后台导出仍在。 |
+| 办一封信 | [execute_mail](scripts/paos.py) → [result_mail → _record_result](scripts/paos_mail_claim.py) → [cleanup_task](scripts/paos_input_cleanup.py) | 默认只记本信处理结果。任务仍在进行时返回 `task_unfinished`，跳过整项清理。明确结项时也只评估点名的信。 |
+| 验收整项 | [accept_task → finish_current](scripts/paos_team_plan_cli.py) → [cleanup_completed_task](scripts/paos_input_cleanup.py) | 若房间已验收而 TODO 写入失败，回读后用同一参数接续。输入清理受阻只补清理。 |
+| 中途改派 | [change_link](scripts/paos_task_links.py) | 先用 `task link --assign` 关联已接手的新任务，再用 `task unlink <本人> <主任务> --assign <原工位/原任务> --replaced-by <新工位/新任务>`。第二步失败，两条关系都在，先核对再解除旧关系。 |
+
+### 交到一半，怎么知道要补哪一步
+
+[两个中断实验](../../tests/test_phase_stage.py)分别在写 TODO 前和写后打断程序。同一笔交付用原号、原参数恢复。
+
+- **已保存请求，TODO 还没有阶段标记。** 原件快照已经写入变更库。再执行时先核对版本，原件已变就停下核对，同号不能改成另一份请求。
+- **TODO 已有阶段标记，变更记录还未完成。** 保留现有 TODO，只补登记。若后来编辑了原件，同时记下后续变化。已完成的交付再次执行会返回 `replayed`。
+
+### 同样的操作，实际读写多少次
+
+以下为同一批临时工位从 `paos.main` 进入的实测。前版为 `05412e5`，后版为 `98b93b5` 同行为的阅读修订。只统计以只读方式打开目标 TODO 的次数和原子替换次数。模块数按调用期间实际执行过的 scripts 文件去重，含参数解析和登记查询。数字不包含邮件库的读写次数，也不能换算成耗时。
+
+| 单次操作 | 旧版读 / 换 | 修订版读 / 换 | 调用涉及的模块数 |
+| --- | --- | --- | --- |
+| 改非焦点任务的计划 | 3 / 1 | 2 / 1 | 20 → 19 |
+| 一项五信，办第一封 | 31 / 1 | 3 / 0 | 30 → 27 |
+| 全新工位首次交一章 | 8 / 1 | 8 / 1 | 24 → 24 |
+| 原号重读已完成的交付 | 3 / 0 | 3 / 0 | 24 → 24 |
+
+四行都只需一条命令。五信差异来自取消了隐含的整项办结。旧版把五封都清走，修订版保留未办的四封。阶段交付的变化体现在保留主成果和在途操作。
 
 ## 认领这封信时，代码依次回答哪些问题
 
@@ -65,9 +93,24 @@ mail result 1001 S032 claim-source-001 --result "step done"
 
 [paos_presence.py](scripts/paos_presence.py) 记录绑定会话的自报、最早复核时间和重读登记。`ContentWatcher.step` 把文件变化交给 `MintRunner.changed`。普通编辑更新对应工位，目录订阅变化、事件溢出或重连才需要重扫。业务检查点、云桥重试各按自己的条件决定下一步。
 
+### 预约成功，为什么到点没有提醒
+
+[安全复现实验](../../tests/test_mint.py)用临时工位和模拟接收器。它先把预约挂在仍等下游交付的主任务上，再把可独立做的复核分出来。按这三步追踪。
+
+1. [arrange 与 MintRunner.candidates](scripts/paos_mint.py) 把检查点记入任务，到点后选出候选。看到 `armed` 只能确认预约。
+2. [executable_tasks](scripts/paos_phase_stop.py) 检查任务和焦点的等待。主任务仍有真实等待时，定时复核得到 `suppressed / no_executable_task`。保留这项等待。若可以先查原件，把复核写成独立可执行项。只需等时间时，在该项用 `mint earliest` 限定最早执行时刻，用 `mint arm` 预约同一时刻。原预约失效时按原号取消。
+3. [MintRunner.step](scripts/paos_mint.py) 发现原会话自报活跃时推迟普通预约。本人报休眠后重新核对，同轮定时与休眠可以共用一次[原生投递](scripts/paos_wake_delivery.py)。`mint pause` 让自动提醒暂停，恢复后先查原回执。原生 STOP 在调用宿主前拦截发送。休眠不能解除暂停、STOP 或业务等待。
+
+在仓库根目录运行两个隔离用例。第一项检查两个来源共用一次请求，第二项确认有 STOP 时宿主调用为零。
+
+```powershell
+python -B -X utf8 -m unittest discover -s Core/tests -p test_mint.py -k waiting_review
+python -B -X utf8 -m unittest discover -s Core/tests -p test_mint.py -k contact_stop
+```
+
 ## 画板究竟读到了什么
 
-从[画板读取程序](../../obsidian/board/read.py)的 `snapshot` 进入。`TEAM` 提供角色，[project_lines](scripts/paos_task_links.py) 从 `INDEX` 的主线定位到工位和任务号，再依任务里的指针取分工。`Present` 是持续更新的展示入口，`Artifact` 是某次交付。关闭画板后，仍然可以沿原文件和 CLI 继续。
+从[画板读取程序](../../obsidian/board/read.py)的 `snapshot` 进入。`TEAM` 提供角色，[project_lines](scripts/paos_task_links.py) 从 `INDEX` 的主线定位到工位和任务号，再依任务里的指针取分工。`Present` 是持续更新的展示入口，`Artifact` 是任务主成果。单次交付的材料沿阶段号查。关闭画板后，仍然可以沿原文件和 CLI 继续。
 
 查看一次真正的协作操作，从 [action.py](../../obsidian/board/action.py) 追到命令回执。讨论入口在 [Pages.vue](../../obsidian/board/Pages.vue) 和 [CatPanel.vue](../../obsidian/board/CatPanel.vue)。[旧工作台](../../front/)和早期双插件的调用路径只供维护对应版本时查阅。
 

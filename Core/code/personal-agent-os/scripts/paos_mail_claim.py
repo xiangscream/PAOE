@@ -40,7 +40,8 @@ def _load_todo(path: Path) -> tuple[dict[str, Any], str]:
     return parse_todo(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
 
 
-def has_prior_claim(home, task, source_ref=""):
+def has_prior_claim(home: dict, task: dict, source_ref: str = "") -> bool:
+    """查同项其他原信的接手或已办记录，避免补充材料再次触发开工提示。"""
     for ref in task.get("source_refs", []):
         if ref == source_ref or not re.fullmatch(r"mail:[A-Za-z0-9._-]+", ref):
             continue
@@ -119,6 +120,7 @@ def _rooter_notice(home: dict[str, Any], message_id: str) -> dict[str, Any]:
 
 def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
                       guidance_data: Path, task_id: str = "", title: str = "") -> dict[str, Any]:
+    """从安装级收件库确认原信，再把来源接入 Rooter 本人的任务并登记认领。"""
     home_path = Path(home["home_path"])
     mail_path = home_path / "mailbox" / f"{message_id}.md"
     if not inbox.exists(mail_path):
@@ -132,6 +134,7 @@ def claim_rooter_mail(*, home: dict[str, Any], message_id: str,
 def claim_mail(*, root: Path, project: dict[str, Any], agent_id: str,
                message_id: str, guidance_data: Path, task_id: str = "", title: str = "",
                recipient_aliases: set[str] | None = None) -> dict[str, Any]:
+    """核对项目收件人，返回原信和接手任务。重复认领沿用原任务号。"""
     read = attention_read_project_mail_input(
         root=root, project=project, agent_id=agent_id, message_id=message_id,
         recipient_aliases=recipient_aliases)
@@ -198,8 +201,9 @@ def _claim_input(*, home: dict[str, Any], notice: dict[str, Any], message_id: st
 
 def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
                 message_id: str, result: str, task_id: str = "",
-                artifact_ref: str = "", closeout_data=None, close_task: bool = False,
+                artifact_ref: str = "", closeout_data: Path | None = None, close_task: bool = False,
                 recipient_aliases: set[str] | None = None) -> dict[str, Any]:
+    """办理本信并返回 Notice。显式结项时先写 TODO，若随后中断，用原号和相同结果补回执。"""
     resolution = normalize_notice_resolution(result)
     read = attention_read_project_mail_input(
         root=root, project=project, agent_id=agent_id, message_id=message_id,
@@ -217,8 +221,9 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
 
 
 def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
-                       task_id: str = "", artifact_ref: str = "", closeout_data=None,
+                       task_id: str = "", artifact_ref: str = "", closeout_data: Path | None = None,
                        close_task: bool = False) -> dict[str, Any]:
+    """与项目办信顺序相同，但从登记的安装级工位直接写本信的处理回执。"""
     resolution = normalize_notice_resolution(result)
     notice = _rooter_notice(home, message_id)
     receipt = _record_result(
@@ -234,7 +239,7 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
 
 def _record_result(*, home: dict[str, Any], notice: dict[str, Any], message_id: str,
                    result: str, task_id: str, resolution: str, artifact_ref: str,
-                   closeout_data, close_task: bool = False) -> dict[str, Any]:
+                   closeout_data: Path | None, close_task: bool = False) -> dict[str, Any]:
     """登记一封信的结果。仅在负责人显式要求时办结关联任务。
 
     即使该任务由首封信创建，之后仍可能接入其他工作。默认不改 TODO；

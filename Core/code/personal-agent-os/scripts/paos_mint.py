@@ -4,11 +4,13 @@ TODO owns definitions. The existing content journal owns explicit CAT events;
 mint_runs records attempts, never business completion. Reservation commits
 before native submission; an abandoned reservation stays uncertain.
 """
+from argparse import Namespace
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+from typing import Any, Iterator
 
 from paos_content import changes_db, pack, read_changes_db, record_version
 from paos_installation import effective_data_root, load_installation_descriptor
@@ -270,7 +272,9 @@ def registered_homes(installation, emit=lambda event: None):
     return result
 
 
-def arrange(home, task_id, *, ident, at='', on='manual', source='', cancel=False, guidance=None):
+def arrange(home: dict, task_id: str, *, ident: str, at: str = '', on: str = 'manual',
+            source: str = '', cancel: bool = False, guidance: dict[str, str] | None = None) -> dict[str, Any]:
+    """在指定任务上写入或撤销预约。返回检查点编号，不代表到点时一定可以执行。"""
     path, before, doc, task = task_snapshot(home, task_id)
     point = next((p for p in task['checkpoints'] if p['id'] == ident), None)
     if cancel:
@@ -353,7 +357,8 @@ class MintRunner:
         self.changed_homes.clear()
         self.dirty = False
 
-    def candidates(self, now):
+    def candidates(self, now: datetime) -> Iterator[tuple[str, str, str, str, bool, str]]:
+        """列出已到点或有交付事件的候选。此处不登记尝试，也不调用唤醒器。"""
         events, stages = [], {}
         with read_changes_db(self.data) as db:
             if db is not None:
@@ -404,7 +409,13 @@ class MintRunner:
                 except ValueError as error:
                     self.emit({'home': recipient, 'status': 'invalid_wait', 'error': str(error)})
 
-    def step(self, now=None, monotonic=None, *, request_id='', only_home=None):
+    def step(self, now: datetime | None = None, monotonic: float | None = None, *,
+             request_id: str = '', only_home: str | None = None) -> list[dict]:
+        """检查最新责任和会话状态，按收件工位合并提醒，返回本次处理的回执。
+
+        活跃时正常预约留待后续扫描。暂停或任务不可执行时记录抑制原因。
+        投递前先占用本次尝试，中断后不能把结果未知当成未发送。
+        """
         now = now or datetime.now(timezone.utc)
         if monotonic is not None and monotonic < self.next_tick and not self.dirty:
             return []
@@ -703,7 +714,8 @@ def add_parser(sub):
     reload_list.add_argument('--session', required=True)
 
 
-def execute(args, installation):
+def execute(args: Namespace, installation: Path) -> dict[str, Any]:
+    """按工位执行登记或查询。check 会实际评估并可能投递，不能拿来只读查状态。"""
     if args.mint_command.startswith('sleep-mail'):
         from paos_sleep_mail import command
         return command(args, installation)

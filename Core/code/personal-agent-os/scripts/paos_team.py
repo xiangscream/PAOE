@@ -8,6 +8,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import Sequence
 from urllib.parse import quote
 
 from paos_content import original_version, pack, scoped_file
@@ -250,7 +251,8 @@ def check_registered_handoffs(members, room, resolve_home, carried):
                 raise ValueError("该目标仍登记在途或等待，请给出实际去向：" + target)
 
 
-def check_goal_originals(home, owner, doc, task, evidence, *, source_roots=(), self_review=False):
+def check_goal_originals(home: dict, owner: str, doc: dict, task: dict, evidence: dict, *,
+                         source_roots: Sequence[str | Path] = (), self_review: bool = False) -> None:
     """Check local originals. A self-review may cite an observation or external reference.
 
     Only the owner can interpret a cited session or URL. Formal CAT approvals

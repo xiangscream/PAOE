@@ -338,7 +338,7 @@ class StageCliTests(unittest.TestCase):
         self.assertEqual(got["result"], "First result")
         self.assertEqual(parse_todo((rooter / "TODO.md").read_text(encoding="utf-8"))["tasks"][0]["result"], "")
 
-    def test_failure_after_todo_publishes_each_original_once_on_resume(self):
+    def _stage_input(self):
         home = dict(
             home_kind="project_agent",
             home_id="S010",
@@ -356,6 +356,25 @@ class StageCliTests(unittest.TestCase):
             waiting="",
             current=False,
         )
+        return home, kwargs
+
+    def test_interruption_before_todo_keeps_reservation_for_identical_retry(self):
+        home, kwargs = self._stage_input()
+        before = self.todo.read_bytes()
+        with patch("paos_stage.write_todo", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                deliver(self.data, home, **kwargs)
+        self.assertEqual(self.todo.read_bytes(), before)
+        with self.assertRaisesRegex(ValueError, "同一阶段交付 ID"):
+            deliver(self.data, home, **{**kwargs, "result": "Changed"})
+        self.assertEqual(self.todo.read_bytes(), before)
+        self.assertFalse(deliver(self.data, home, **kwargs)["replayed"])
+        self.assertTrue(deliver(self.data, home, **kwargs)["replayed"])
+        self.assertEqual(self.todo.read_text(encoding="utf8").count("stage:example"), 1)
+        self.assertEqual(len(self.cli("content", "changes")["changes"]), 2)
+
+    def test_failure_after_todo_publishes_each_original_once_on_resume(self):
+        home, kwargs = self._stage_input()
         with patch("paos_stage.record_version", side_effect=sqlite3.OperationalError("interrupted")):
             with self.assertRaises(sqlite3.OperationalError):
                 deliver(self.data, home, **kwargs)

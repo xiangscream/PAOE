@@ -1,7 +1,9 @@
 """Command contracts shared by the four user-facing Harness adapters."""
 
 import os
+from argparse import Namespace
 from pathlib import Path
+from typing import Any, Callable
 
 from paos_attention_service import resolve_home_by_registry
 from paos_cat_activation import CatActivationProblem
@@ -137,7 +139,9 @@ def _stage_failure(context, args):
     }
 
 
-def execute_phase(args, installation, identity, cat_client):
+def execute_phase(args: Namespace, installation: Path, identity: Callable[..., dict],
+                  cat_client: Callable[..., Any]) -> dict:
+    """为当前任务读取原件或登记交付。交付先核对所需上下文，再交给 stage 写入。"""
     descriptor = load_installation_descriptor(installation)
     data = effective_data_root(descriptor)
     if args.command == "search":
