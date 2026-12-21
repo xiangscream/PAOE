@@ -29,6 +29,8 @@ paos mail claim 3002 A002 proof-ch4 --task T2
 ```powershell
 # 稿件有固定入口。下一轮仍在这里改，交一张校对截图不会替换它
 paos task update A001 T1 --plan "核对引文，改回原稿" --present "Works/讲稿.md"
+# 原件在另一项目时改用登记的项目号。仍在本人的任务上写，保留章节位置
+# --present "project:3003/Works/演示.html#转弯"
 # 切回可做的校稿。旧等待归属不清时先明确所等的那项
 paos task update A001 T1 --focus
 # A002 已接手配图 T2。分工关联校稿，等待只放在合稿 T3 上
@@ -36,6 +38,8 @@ paos task link A001 T1 --assign A002/T2
 paos task link A001 T3 --wait-for A002/T2 --condition "插图已核对，可以合稿"
 # 从项目首页读成员各自的责任和依赖。项目号和工位号换成本机登记值
 paos --json task lines 3002
+# 另一库的人也参与时，从同一条主线读回跨库分工与作品地址
+paos --json task lines 3002 --cross-project
 ```
 
 成果入口可用项目相对路径或 HTTPS 地址。填写一次 `--present` 就能在 System 画板看到作品。多人合做时，各自引用同一原件，改稿沿用原入口。批注可只记录，也可点名通知。需要判断版本时保留当时的页码、片段或原文。阶段材料归本次交付。没有指定入口就从项目主题页找原稿。只有明确提出的审阅才需要处理，打开页面、改标题或换视图都不代表通过。一次只对所指版本和范围应用决定，其他部分按原条件继续。
