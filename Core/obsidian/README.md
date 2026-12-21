@@ -1,6 +1,6 @@
 # PAOE Obsidian 插件包
 
-在 [System 总画板](board/README.md)查看跨项目成员、原任务和作品。安装与旧版迁移见[启用总画板](../../Guide/guide-upgrade-adoption.md#启用总画板)。
+在 [System 总画板](system-board/README.md)查看跨项目成员、原任务和作品。安装与旧版迁移见[启用总画板](../../Guide/guide-upgrade-adoption.md#启用总画板)。
 
 ## 早期双插件的维护说明
 

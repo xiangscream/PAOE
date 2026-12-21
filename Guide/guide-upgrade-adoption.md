@@ -36,7 +36,7 @@ System 公共版本通过 GitHub 主仓库与固定 tag 同步；Libraries 使�
 
 ## 启用总画板
 
-工位保留自己的 TODO，项目保留 INDEX、TEAM 和作品。只在 System 库启用[画板插件](../Core/obsidian/board/README.md)。不用画板也可以在原会话办信、交稿和继续工作。
+工位保留自己的 TODO，项目保留 INDEX、TEAM 和作品。只在 System 库启用[画板插件](../Core/obsidian/system-board/README.md)。不用画板也可以在原会话办信、交稿和继续工作。
 
 1. **先试一笔交接。** 关闭画板，用 `paos --json task lines <项目号>` 从项目主线找到经手人。沿原工位办信、交一段成果。确认另一项工作仍能继续。新项目尚无主线时可以为空。
 2. **保留旧现场。** 迁移前保存原插件、配置和窗口里的布局、未发草稿、旧回执与待审入口。先停用旧窗口，保留恢复副本。不要把草稿当成已发消息。
