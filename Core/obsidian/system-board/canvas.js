@@ -77,9 +77,48 @@ module.exports=function mount(root,api){
    return {bar,body,valid:()=>token===epoch}
  }
  function close(){releaseMedia();++epoch;panel.hidden=true;panel.replaceChildren();history=[]}
+ function showDelivery(status,rows,repair){
+   const words={delivered:'已入箱',deleted:'已清理',archived:'已归档',missing:'缺件',unknown:'投递待核，不能补发'}
+   const alerts={registered:'提醒已登记',missing:'提醒未登记',unknown:'提醒待核',closed:'无需再提醒'}
+   status.textContent=rows.map(r=>[r.home,words[r.state]||r.state,alerts[r.alert],
+     ['claimed','resolved','transferred'].includes(r.handoff)?'已接手':''].filter(Boolean).join(' · ')).join('\n')
+   if(rows.some(r=>r.state==='missing')&&rows.every(r=>['delivered','missing','deleted','archived'].includes(r.state)))
+     status.append(button('原号补缺',()=>repair(false)))
+   const missing=rows.filter(r=>r.alert==='missing').map(r=>r.home)
+   if(missing.length)status.append(button('只补提醒 '+missing.join('、'),()=>repair(true)))
+ }
+ function references(body,ref){
+   const box=el('details'),tabs=el('div','row'),items=el('div','list'),read=el('section')
+   box.append(el('summary','','选择参考'),tabs,items,read)
+   let key=0
+   for(const [kind,title] of [['workflow','工作流'],['skill','技能'],['tool','工具'],['local','本机登记']]){
+     tabs.append(button(title,async()=>{
+       const seq=++key,lib=api.methods()
+       items.replaceChildren();read.replaceChildren()
+       if(kind==='local'){
+         const book=await lib.registeredTools()
+         if(seq===key)read.append(el('pre','',book.body))
+         return
+       }
+       const list=await lib.methods(kind)
+       if(seq!==key)return
+       for(const entry of list)items.append(button(entry.title,async()=>{
+         const content=await entry.original()
+         if(seq!==key)return
+         read.replaceChildren(button('附到原话',()=>{
+           if(ref.readOnly)throw Error('本次已经提交')
+           ref.value=[ref.value,entry.title+' · '+entry.path].filter(Boolean).join(' / ')
+           ref.oninput();box.open=false
+         }),el('pre','',content))
+         read.scrollIntoView({block:'nearest'})
+       }))
+     }))
+   }
+   body.append(box)
+ }
  function contact(ids,task='',invite=false){
    const members=people.filter(p=>ids.includes(p.id))
-   if(!members.length)throw Error('请先选中成员，按 Ctrl 可以多选')
+   if(!members.length||members.length!==ids.length)throw Error('请只选中成员，按 Ctrl 可以多选')
    const kind=invite?'加入协作':members.length>1?'邀请协作':'留言'
    const {body}=overlay(kind)
    const lead=el('select'),pid=el('select'),input=el('textarea'),ref=el('input'),status=el('div','line')
@@ -108,28 +147,45 @@ module.exports=function mount(root,api){
      const request={pid:pid.value,id:'board-'+crypto.randomUUID().replaceAll('-',''),kind,
        to:ids,lead:lead.value,notify:targets.filter(v=>v[1].checked).map(v=>v[0]),
        text:input.value,anchor:[task,ref.value].filter(Boolean).join(' · ')}
-     send.disabled=true
-     input.readOnly=ref.readOnly=true
-     api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value,id:request.id,pid:request.pid,to:ids}))
+     freeze(request)
      try{
-       const result=await api.ask('contact',request)
-       status.textContent=result.deliveries.map(v=>v.home+' · '+v.state).join('\n')+'\n'+request.id
-       if(result.deliveries.every(v=>v.state==='delivered'))api.legacy.removeItem(draftKey)
-     }catch(e){status.textContent=request.id+' · '+e.message+'，请查原号'}
+       report(request,(await api.ask('contact',request)).deliveries)
+     }catch(e){lookup(request,e.message)}
    })
+   function freeze(request){
+     for(const control of [send,pid,lead,...targets.map(t=>t[1])])control.disabled=true
+     input.readOnly=ref.readOnly=true
+     api.legacy.setItem(draftKey,JSON.stringify({...request,ref:ref.value}))
+   }
+   function lookup(request,message){
+     status.textContent=message+' · '+request.id
+     status.append(button('查原号',async()=>report(request,await api.ask('contact_status',request))))
+   }
+   function report(request,rows){
+     showDelivery(status,rows,async remind=>{
+       try{
+         const result=await api.ask(remind?'contact_remind':'contact_repair',request)
+         report(request,result.deliveries)
+       }catch(e){lookup(request,e.message)}
+     })
+     status.append('\n'+request.id)
+     if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)&&!['unknown','missing'].includes(r.alert)))
+       api.legacy.removeItem(draftKey)
+   }
    input.oninput=ref.oninput=()=>api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value}))
    if(draft.id){
-     send.disabled=true;input.readOnly=ref.readOnly=true
-     status.textContent='已有未核实提交 '+draft.id
-     status.append(button('查原号',async()=>{
-       const rows=await api.ask('contact_status',draft)
-       status.textContent=rows.map(r=>r.home+' · '+r.state).join(' / ')+' · '+draft.id
-       if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)))api.legacy.removeItem(draftKey)
-     }))
+     if(draft.lead)lead.value=draft.lead
+     pid.value=draft.pid
+     for(const [id,c] of targets)c.checked=draft.notify?.includes(id)||false
+     freeze(draft)
+     if(draft.kind)lookup(draft,'已有待核提交')
+     else status.textContent='旧版缺少完整名单，请按原号人工核对 '+draft.id
    }
    body.append(el('p','',members.map(m=>m.staff).join(' · ')),el('p','',task),pid)
    if(members.length>1)body.append(lead)
-   body.append(input,ref,picks,send,status)
+   body.append(input,ref)
+   if(!draft.id)references(body,ref)
+   body.append(picks,send,status)
  }
 
  function team(){
@@ -157,18 +213,67 @@ module.exports=function mount(root,api){
    view.body.textContent=list.rooms.length?'':'暂无讨论'
    for(const room of list.rooms)view.body.append(button(room.title+' · '+room.message_count,async()=>{
      const thread=overlay(room.title)
-     const reply=await api.ask('cat',room.id)
-     if(!thread.valid())return
-     for(const m of reply.messages){
-       const block=el('section','entry')
-       block.append(el('b','',m.sender_id+' · '+m.seq),el('div','line',m.body))
-       thread.body.append(block)
+     const key='paoe.system.cat.'+room.id
+     const draft=JSON.parse(api.legacy.getItem(key)||'{}')
+     const body=el('textarea'),log=el('div'),status=el('div','line'),quote=el('div','row')
+     body.value=draft.body||'';body.placeholder='在当前房间继续讨论…'
+     let pending=draft.id||'',reply=draft.reply||''
+     function save(){
+       if(body.value||pending||reply)api.legacy.setItem(key,JSON.stringify({body:body.value,id:pending,reply}))
+       else api.legacy.removeItem(key)
+       body.readOnly=!!pending;send.disabled=!!pending||!body.value.trim()
+       quote.replaceChildren()
+       if(reply){
+         quote.append('回复 '+reply)
+         if(!pending)quote.append(button('取消回复',()=>{reply='';save()}))
+       }
      }
-     if(!reply.messages.length)thread.body.textContent='暂无消息'
+     async function read(){
+       const result=await api.ask('cat',room.id)
+       if(!thread.valid())return
+       log.replaceChildren()
+       for(const m of result.messages){
+         const block=el('section','entry')
+         block.append(el('b','',m.sender_id+' · '+m.seq),button('回复',()=>{
+           if(!pending){reply=m.id;save();body.focus()}
+         }),el('div','line',m.body))
+         log.append(block)
+       }
+       if(!result.messages.length)log.textContent='暂无消息'
+       if(pending){
+         const found=result.messages.find(m=>m.id===pending&&m.sender_id==='human')
+         status.textContent=found?'已在原房间读到第 '+found.seq+' 条':'请核对原号，未确认送达 · '+pending
+         if(found)pending=reply=body.value=''
+       }
+       save()
+     }
+     const send=button('发送到原房间 · 不提醒',async()=>{
+       if(pending||!body.value.trim())return
+       pending='board-'+win.crypto.randomUUID().replaceAll('-','')
+       save()
+       status.textContent='核对原号 '+pending
+       await api.ask('cat_post',{id:pending,room:room.id,body:body.value,reply})
+       await read()
+     })
+     body.oninput=save
+     thread.body.append(button('刷新原房',read),log,quote,body,send,status)
+     save();await read()
    }))
  }
- function legacy(){
+ async function legacy(){
    const {body}=overlay('旧版记录 · 只读')
+   for(const window of await api.ask('windows')){
+     const section=el('details')
+     section.append(el('summary','','旧窗口 · '+window.root+' · '+window.name))
+     for(const [key,value] of Object.entries(window.items)){
+       const entry=el('details')
+       const label=key.startsWith('poe.cat.draft.')?'CAT 草稿':key.startsWith('poe.collab.')?'协作草稿':
+         key.includes(':layout')?'布局':key.includes(':receipts:')?'回执':'展示'
+       entry.append(el('summary','',label+' · '+key),el('pre','',value))
+       section.append(entry)
+     }
+     body.append(section)
+   }
    for(const key of Object.keys(api.legacy).filter(k=>k.startsWith('poe.cat.draft.'))){
      const entry=el('details')
      entry.append(el('summary','','CAT 草稿 · '+key.slice(14)),el('pre','',api.legacy.getItem(key)))
@@ -227,15 +332,27 @@ module.exports=function mount(root,api){
  async function preview(pid,ref,base='',scope=null){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
-   view.bar.insertBefore(button('外开 ↗',()=>api.open(d.url)),view.bar.lastChild)
+   const address=new URL(d.url)
+   const positioned=address.protocol==='file:'&&(address.search||address.hash)
+   const launch=()=>api.open(d,!!positioned)
+   if(positioned){
+     const line=el('div','line','此链接带有参数或章节。复制到浏览器可保留定位。仅打开文件会从文件默认位置开始。 ')
+     line.append(button('复制完整链接',async e=>{
+       const btn=e.currentTarget
+       await win.navigator.clipboard.writeText(d.url)
+       btn.textContent='已复制'
+     }))
+     view.body.append(line)
+   }
+   view.bar.insertBefore(button(positioned?'仅打开文件 ↗':'外开 ↗',launch),view.bar.lastChild)
    if(d.kind==='relocated'){
-     view.body.append(el('p','','原入口已迁移。请外开原版，保留配套文件的相对位置。'),button(decodeURI(d.url),()=>api.open(d.url)))
+     view.body.append(el('p','','原入口已迁移。请外开原版，保留配套文件的相对位置。'),el('p','line',decodeURI(d.url)))
      return
    }
    if(d.kind==='md')markdown(view.body,d,scope)
    else if(d.kind==='txt')view.body.append(el('pre','',d.text))
-   else if(d.kind==='url')view.body.append(button('在浏览器打开 '+d.url,()=>api.open(d.url)))
-   else if(d.kind==='pdf')view.body.append(button('用本机阅读器打开 PDF ↗',()=>api.open(d.url)))
+   else if(d.kind==='url')view.body.append(button('在浏览器打开 '+d.url,launch))
+   else if(d.kind==='pdf')view.body.append(el('p','line','请从上方打开 PDF'))
    else if(['html','htm'].includes(d.kind)){
      // Obsidian cannot frame file: URLs. Keep the page opaque, including its scripts.
      const frame=el('iframe')
@@ -263,7 +380,7 @@ module.exports=function mount(root,api){
      media.onload=media.onloadeddata=()=>hint.remove()
      media.src=url;view.body.append(media)
    }
-   if(scope&&api.annotate)api.annotate({view,d,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error})
+   if(scope&&api.annotate)api.annotate({view,d,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
  }
  function detail(c,p){
    const box=el('div','detail')

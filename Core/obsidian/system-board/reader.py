@@ -91,6 +91,16 @@ class Reader:
             raise ValueError('任务表与登记身份不符')
         return raw,doc
 
+    @staticmethod
+    def work_id(pid: str, ref: str) -> str:
+        """Keep decoded filenames distinct from URL query and chapter separators."""
+        explicit,address=split_present(ref)
+        if address.scheme=='https':
+            return ref
+        path=address.path.replace('%','%25').replace('#','%23').replace('?','%3F')
+        return ((explicit or pid)+'/'+path+('?'+address.query if address.query else '')+
+                ('#'+address.fragment if address.fragment else ''))
+
     def refresh(self,who):
         person=self.people[who]
         person.update(tasks=[],error='',focus='')
@@ -113,10 +123,7 @@ class Reader:
                     item['plan']=item['plan'] or cur['next_action']
                     item['waiting']=item['waiting'] or cur['waiting']
                 if item['present']:
-                    explicit,address=split_present(item['present'])
-                    item['work']=item['present'] if address.scheme=='https' else (
-                        (explicit or person['pid'])+'/'+address.path+
-                        ('?'+address.query if address.query else '')+('#'+address.fragment if address.fragment else ''))
+                    item['work']=self.work_id(person['pid'],item['present'])
                 tasks.append(dict(item,links=links))
             person.update(tasks=tasks,focus=focus)
         except ERRORS as exc:
@@ -207,8 +214,9 @@ class Reader:
                 if (not path.is_absolute() or new.startswith(('//',chr(92)*2))
                         or path.suffix.lower()!=file.suffix.lower() or not path.is_file() or path.resolve()!=path):
                     raise ValueError('迁移原件不可用，请复核旧版去向')
-                return dict(kind='relocated',pid=doc['pid'],name=doc['name'],url=path.as_uri()+
-                            ('#'+urlsplit(doc['url']).fragment if doc['anchor'] else ''))
+                suffix=doc['url'].removeprefix(file.as_uri())
+                return dict(kind='relocated',pid=doc['pid'],name=doc['name'],
+                            url=path.as_uri()+suffix,path=str(path))
             raise ValueError('原件暂不可读，请核对来源库及文件位置')
         doc['version']=self.feedback.version(file)
         if doc['kind'] in ('md','txt','html','htm'):
@@ -238,13 +246,20 @@ class Reader:
                 items.append(item)
         return items
 
-    def cat(self,room):
+    def cat(self, room: str, post: dict | None = None) -> dict:
+        """Read the existing room or send one explicit reply. Body stays off argv."""
         args=['read',room,'--after','0'] if room else ['list']
+        if post:
+            if not post['body'].strip() or not room:
+                raise ValueError('请填写消息并指定原房间')
+            args=['send',room,'--from','human','--body','-','--message-id',post['id'],'--no-notify']
+            if post.get('reply'):
+                args+=['--reply-to',post['reply']]
         p=subprocess.run([sys.executable,'-B','-X','utf8',str(SCRIPTS/'paos.py'),
                           '--installation-file',str(self.install),'--json','cat',*args],
-                         capture_output=True,timeout=12,encoding='utf8')
+                         input=post['body'] if post else None,capture_output=True,timeout=12,encoding='utf8')
         if p.returncode:
-            raise ValueError(p.stderr.strip() or 'CAT 暂不可用')
+            raise ValueError(p.stderr.strip() or p.stdout.strip() or 'CAT 暂不可用')
         return json.loads(p.stdout)
 
     def request(self, op: str, value: object) -> object:
@@ -254,10 +269,17 @@ class Reader:
         if op=='preview':return self.preview(value)
         if op=='contact':return self.feedback.contact(value)
         if op=='contact_status':return self.feedback.status(value['pid'],value)
-        if op in ('feedback','history','receipt','resend'):
+        if op in ('contact_repair','contact_remind'):
+            return self.feedback.repair(value['pid'],self.feedback.contact_row(value),op=='contact_remind')
+        if op in ('feedback','history','receipt','resend','remind'):
             return self.feedback.handle(op,value)
         if op=='legacy':return self.legacy(value)
         if op=='cat':return self.cat(value)
+        if op=='cat_post':return self.cat(value['room'],value)
+        if op=='windows':
+            folder=Path(__file__).with_name('legacy-windows')
+            return [dict(name=f.stem,**json.loads(f.read_text('utf-8-sig')))
+                    for f in sorted(folder.glob('*.json')) if f.resolve()==f]
         if op=='place':return layout.patch(move=(value['id'],value['x'],value['y']))
         if op=='measure':return layout.patch(measured=value)
         if op=='layout':return layout.layout()

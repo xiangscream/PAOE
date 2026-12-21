@@ -1,5 +1,5 @@
 // This form has no default broadcast. A draft pins the target visible on first input.
-module.exports=function opinion({view,d,source,scope,people,projects,api,el,button,error}){
+module.exports=function opinion({view,d,source,scope,people,projects,api,el,button,error,showDelivery}){
  const authors=people.flatMap(p=>p.tasks.filter(t=>t.work===scope.work).map(t=>({
    member:p.id,staff:p.staff,task:p.id+'/'+t.id,title:t.title,pid:p.pid
  })))
@@ -83,13 +83,14 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
    all.textContent=count===checks.length?'清空':'全选'
  }
  function receipt(r){
-   const alerts=(r.alerts||[]).filter(a=>a.state==='activation_requested').map(a=>a.agent_id)
-   const words={delivered:'已入箱',deleted:'已清理',archived:'已归档',missing:'缺件',unknown:'待核'}
-   status.textContent=r.deliveries.length?r.deliveries.map(a=>a.home+' · '+(words[a.state]||a.state)+
-     (alerts.includes(a.home)?' · 提醒已登记':'')+(['claimed','resolved','transferred'].includes(a.handoff)?' · 已接手':'')).join('\n'):'已留注，无人收到通知'
-   if(r.deliveries.some(a=>a.state==='missing')){
-     status.append(button('原号补缺',async()=>receipt(await api.ask('resend',{...reference(),id:r.id}))))
+   if(!r.deliveries.length){
+     status.textContent='已留注，无人收到通知'
+     return
    }
+   const req={...reference(),id:r.id}
+   showDelivery(status,r.deliveries,async remind=>{
+     receipt(await api.ask(remind?'remind':'resend',req))
+   })
  }
  function reference(){return {pid:line.value,work:scope.work,note:note.value}}
  async function history(){

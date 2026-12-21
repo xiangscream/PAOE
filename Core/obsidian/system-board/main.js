@@ -65,7 +65,8 @@ class SystemView extends ItemView{
     const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask:(...a)=>current.ask(...a),
       // Only the reader returns a checked local file, never take a path from an HTML frame.
       mediaBytes:file=>fs.promises.readFile(file),
-      open:uri=>shell.openExternal(uri),legacy:win.localStorage,
+      methods:()=>require(path.join(vault,'Core','obsidian','board','methods.mjs')),
+      open:load('open.js')(shell),legacy:win.localStorage,
       refresh:()=>refresh(null)})
     function report(e){board.error(e.message||String(e))}
     async function refresh(changed,onlyLayout=false){

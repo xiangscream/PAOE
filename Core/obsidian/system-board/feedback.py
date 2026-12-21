@@ -7,6 +7,8 @@ from functools import partial
 from pathlib import Path
 import layout
 from paos_attention_service import send_mail_source, request_mail_activation, resolve_home_by_registry
+from paos_attention_service import read_source_status
+from paos_mail import MailProblem, send_mail
 from paos_mail_tracking import handoff_status
 
 HEADER = '<!-- board-opinion '
@@ -69,30 +71,91 @@ class Feedback:
         return file
 
     def status(self, pid: str, row: dict) -> list[dict]:
+        """Read the original dispatch and recipient notices. Missing evidence is unknown."""
         lookup=partial(resolve_home_by_registry,installation_file=str(self.reader.install))
-        status=handoff_status(self.reader.roots[pid],row['id'],lookup,self.reader.install)
-        if set(status['recipients'])!=set(row['to']) or status['sender_kind']!='human':
+        try:
+            status=handoff_status(self.reader.roots[pid],row['id'],lookup,self.reader.install)
+        except MailProblem as exc:
+            if exc.code!='mail_dispatch_missing':
+                raise
+            return [dict(home=h,state='unknown',alert='unknown') for h in row['to']]
+        if (set(status['recipients'])!=set(row['to']) or status['sender_kind']!='human'
+                or status['project_id']!=pid or status['subject']!='画板 · '+row['kind']):
             raise ValueError('原号与收件范围不符')
-        return [dict(home=d['recipient_agent_id'],state=d['state'],handoff=d.get('handoff',{}).get('state'))
-                for d in status['deliveries']]
+        result=[]
+        for delivery in status['deliveries']:
+            who=delivery['recipient_agent_id']
+            handoff=delivery.get('handoff',{})
+            item=dict(home=who,state=delivery['state'],handoff=handoff.get('state'),alert='none')
+            result.append(item)
+            if who not in row['notify'] or delivery['state']!='delivered':
+                continue
+            item['alert']='unknown'
+            if not handoff.get('notice_id'):
+                continue
+            original=read_source_status(home_ref=lookup(who),source_kind='mail',
+                                        source_ref=row['id'],installation_file=str(self.reader.install))
+            notice=original.get('notice')
+            if not notice or notice['notice_id']!=handoff['notice_id']:
+                continue
+            if notice.get('activation_requested_at') or notice.get('activation_request_id') or notice.get('activation_requests'):
+                item['alert']='registered'
+            elif handoff['state']=='awaiting_claim' and notice['state']=='pending' and not notice.get('read') and not notice.get('claimed'):
+                item['alert']='missing'
+            else:
+                item['alert']='closed'
+        return result
 
-    def deliver(self, pid: str, row: dict, only: set[str] | None = None) -> dict:
-        """Keep the frozen envelope on repair, no inline wake and no empty notify."""
-        args=dict(root=self.reader.roots[pid],project=self.reader.registry.read(pid),
-                  installation_path=self.reader.install,message_id=row['id'])
+    def args(self, pid: str, row: dict) -> dict:
+        return dict(root=self.reader.roots[pid],project=self.reader.registry.read(pid),
+                    installation_path=self.reader.install,message_id=row['id'])
+
+    @staticmethod
+    def envelope(row: dict) -> dict:
         detail=row.get('target',{})
         location=' · '.join(str(detail.get(k,'')) for k in ('pid','base','ref')) if detail else ''
         body='\n'.join([row['work'],location,row['anchor'],'关联任务 '+'、'.join(row['tasks']),
                        '所见版本 '+row['version'],row.get('previous',''),row['note'],row['text']])
-        send_mail_source(**args,subject='画板 · '+row['kind'],body=body,recipients=row['to'],
-                         sender_kind='human',sender_id='human',request_activation=False)
-        receipts=self.status(pid,row)
-        selected=[r['home'] for r in receipts if r['home'] in row['notify'] and (only is None or r['home'] in only) and
-                  r['state']=='delivered' and r['handoff'] not in ('claimed','resolved','transferred')]
-        alerts=request_mail_activation(**args,agents=selected)['results'] if selected else []
+        return dict(subject='画板 · '+row['kind'],body=body,recipients=row['to'],
+                    sender_kind='human',sender_id='human')
+
+    def reserve(self, pid: str, row: dict) -> None:
+        """Freeze the original dispatch without creating any inbox copy or reminder."""
+        lookup=partial(resolve_home_by_registry,installation_file=str(self.reader.install))
+        send_mail(**self.args(pid,row),**self.envelope(row),registry_lookup=lookup,reserve_only=True)
+
+    def result(self, pid: str, row: dict, receipts: list[dict], notify: set[str]) -> dict:
+        selected=[r['home'] for r in receipts if r['home'] in notify and r['alert']=='missing']
+        if selected:
+            request_mail_activation(**self.args(pid,row),agents=selected)
+            receipts=self.status(pid,row)
+        alerts=[dict(agent_id=r['home'],state='activation_requested') for r in receipts
+                if r['alert']=='registered' and r['home'] in notify]
         return dict(id=row['id'],deliveries=receipts,alerts=alerts)
 
+    def deliver(self, pid: str, row: dict, only: set[str] | None = None) -> dict:
+        """Use the full frozen audience. Never project an empty notify as a broadcast."""
+        send_mail_source(**self.args(pid,row),**self.envelope(row),request_activation=False)
+        return self.result(pid,row,self.status(pid,row),set(row['notify']) if only is None else only)
+
+    def repair(self, pid: str, row: dict, reminders: bool) -> dict:
+        """An explicit reminder repair never creates mail. No repair on unknown status."""
+        current=self.status(pid,row)
+        if reminders:
+            if not any(r['alert']=='missing' for r in current):
+                raise ValueError('没有可补的提醒，请核对原号')
+            return self.result(pid,row,current,set(row['notify']))
+        missing={r['home'] for r in current if r['state']=='missing'}
+        if not missing or any(r['state'] not in ('delivered','missing','archived','deleted') for r in current):
+            raise ValueError('缺少明确的缺件证据，请核对原号，不重投')
+        return self.deliver(pid,row,missing)
+
     def contact(self, req: dict) -> dict:
+        row=self.contact_row(req)
+        self.reserve(req['pid'],row)
+        return self.deliver(req['pid'],row)
+
+    def contact_row(self, req: dict) -> dict:
         """A message/invitation alone must not create tasks or change focus."""
         people=self.reader.people
         pid=req['pid']
@@ -108,7 +171,14 @@ class Feedback:
             raise ValueError('请指定参与者所在项目')
         row=dict(req,work='负责人 '+req['lead'] if kind!='留言' else '直接留言',
                  version='原话',tasks=[],note='参与人 '+'、'.join(recipients))
-        return self.deliver(pid,row)
+        return row
+
+    def identity(self, row: dict) -> str:
+        # Old notes kept '#' unescaped. Resolve direct links from the recorded address.
+        target=row['target']
+        if target.get('base'):
+            return row['work']
+        return self.reader.work_id(target['pid'],target['ref'])
 
     def handle(self, op: str, req: dict) -> list[dict] | dict:
         """Read back a note, repair confirmed gaps, or append before optional delivery.
@@ -117,20 +187,21 @@ class Feedback:
         pid=req['pid']
         file=self.notebook(pid,req['note'])
         if op=='history':
-            return [r for r in entries(file) if r['work']==req['work']]
+            return [r for r in entries(file) if self.identity(r)==req['work']]
         mid=req['id']
         if not re.fullmatch('board-[a-f0-9]{32}',mid):
             raise ValueError('无效批注号')
-        if op in ('receipt','resend'):
+        if op in ('receipt','resend','remind'):
             row=next((r for r in entries(file) if r['id']==mid),None)
             if not row or not row['to']:raise ValueError('没有这条发送记录')
-            if row['work']!=req['work'] or row['note']!=req['note']:
+            if self.identity(row)!=req['work'] or row['note']!=req['note']:
                 raise ValueError('原批注与当前作品不一致')
-            current=self.status(pid,row)
-            if op=='receipt':return dict(id=mid,deliveries=current,alerts=[])
-            if not any(r['state']=='missing' for r in current):
-                raise ValueError('没有已确认的缺件，不重复发送')
-            return self.deliver(pid,row,{r['home'] for r in current if r['state']=='missing'})
+            if op=='receipt':
+                receipts=self.status(pid,row)
+                alerts=[dict(agent_id=d['home'],state='activation_requested')
+                        for d in receipts if d['alert']=='registered']
+                return dict(id=mid,deliveries=receipts,alerts=alerts)
+            return self.repair(pid,row,op=='remind')
         row={k:req[k] for k in ('id','note','work','anchor','text','kind','tasks','to','notify','version')}
         if row['kind'] not in ('意见','请修改','通过此版','撤回意见') or not row['text'].strip():
             raise ValueError('请填写意见或决定')
@@ -142,6 +213,8 @@ class Feedback:
             raise ValueError('请重新核对本件参与人和关联任务')
         row['at']=datetime.now().astimezone().isoformat(timespec='seconds')
         row['target']=req['target']
+        if self.identity(row)!=row['work']:
+            raise ValueError('作品与原件不符，请重新打开')
         row['previous']=req.get('previous','')
         if row['kind']=='撤回意见' and not row['previous']:
             raise ValueError('请从历史意见中选择原记录')
@@ -161,11 +234,13 @@ class Feedback:
         with layout.editing(layout.FILE):
             existing=entries(file)
             if row['previous']:
-                prev=next((r for r in existing if r['id']==row['previous'] and r['work']==row['work']),None)
+                prev=next((r for r in existing if r['id']==row['previous'] and self.identity(r)==row['work']),None)
                 if not prev or not set(row['to'])<=set(prev['to']):
                     raise ValueError('请核对原意见和原收件人')
             if any(r['id']==mid for r in existing):
                 raise ValueError('原意见已记录，请按原号核查')
+            if row['to']:
+                self.reserve(pid,row)
             append(file,row)
         if not row['to']:return dict(id=mid,deliveries=[],alerts=[])
         return self.deliver(pid,row)

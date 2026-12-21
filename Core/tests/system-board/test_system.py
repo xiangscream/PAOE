@@ -170,5 +170,88 @@ class SystemBoard(unittest.TestCase):
         self.assertEqual(result['alerts'],[])
         self.assertEqual(r.request('contact_status',request)[0]['state'],'delivered')
 
+    def test_distinct_works_and_legacy(self):
+        import layout
+        from feedback import append
+        from unittest.mock import patch
+        from paos_todo import update_task
+        r=self.reader
+        (self.a/'Works/chapter.md#part.md').write_text('file',encoding='utf8')
+        (self.a/'Works/chapter.md').write_text('section',encoding='utf8')
+        for pid,who,ref in [('2101','S902','Works/chapter.md%23part.md'),
+                            ('2102','S911','project:2101/Works/chapter.md#part.md')]:
+            home=dict(home_id=who,home_kind='project_agent',project_id=pid,
+                      home_path=str(self.root/('项目 '+pid)/'Workstations'/who))
+            update_task(home,'copy',present=ref)
+        r.snapshot()
+        a,b=[r.people[id]['tasks'][0]['work'] for id in ('S902','S911')]
+        self.assertNotEqual(a,b)
+        self.assertEqual(b,'2101/Works/chapter.md#part.md')
+        self.assertNotEqual(r.work_id('2101','Works/test%2523.md'),r.work_id('2101','Works/test%23.md'))
+        self.assertNotEqual(r.work_id('2101','Works/test%3Fcut.md'),r.work_id('2101','Works/test?cut.md'))
+        op=dict(pid='2101',id='board-'+'a'*32,work=a,kind='意见',note='Works/作品意图.md',
+                target=dict(pid='2101',ref='Works/chapter.md%23part.md'),text='first',
+                anchor='start',version='v1',tasks=['S902/copy'],to=['S911'],notify=[])
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            with self.assertRaisesRegex(ValueError,'参与人'):
+                r.request('feedback',op)
+            self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
+            append(self.a/op['note'],dict(op,at='before',work=b,to=[]))
+            self.assertEqual(r.request('history',op)[0]['text'],'first')
+            self.assertEqual(r.request('history',dict(op,work=b)),[])
+
+    def test_interrupted_before_mail_and_before_reminder(self):
+        from unittest.mock import patch
+        import layout, feedback
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S901/mailbox').mkdir()
+        op=dict(pid='2101',id='board-'+'a'*32,work='2101/Works/topic.md',kind='意见',
+                note='Works/作品意图.md',target=dict(pid='2101',ref='Works/topic.md'),
+                text='first',anchor='01',version='v1',tasks=['S901/copy'],to=['S901'],notify=['S901'])
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            with patch.object(feedback,'send_mail_source',side_effect=OSError('before mail')):
+                with self.assertRaises(OSError):r.request('feedback',op)
+            self.assertEqual(r.request('receipt',op)['deliveries'][0]['state'],'missing')
+            self.assertEqual(r.request('resend',op)['deliveries'][0]['alert'],'registered')
+            op.update(id='board-'+'b'*32)
+            with patch.object(feedback,'request_mail_activation',side_effect=OSError('before notify')):
+                with self.assertRaises(OSError):r.request('feedback',op)
+            self.assertEqual(r.request('receipt',op)['deliveries'][0]['alert'],'missing')
+            with patch.object(feedback,'send_mail_source',side_effect=AssertionError('duplicate mail')):
+                self.assertEqual(r.request('remind',op)['deliveries'][0]['alert'],'registered')
+                self.assertEqual(r.request('receipt',op)['deliveries'][0]['alert'],'registered')
+                with self.assertRaises(ValueError):r.request('remind',op)
+            with patch.object(feedback,'handoff_status',side_effect=feedback.MailProblem('mail_dispatch_missing','lost')):
+                self.assertEqual(r.request('receipt',op)['deliveries'][0]['state'],'unknown')
+                for command in ['resend','remind']:
+                    with self.assertRaises(ValueError):r.request(command,op)
+            self.assertEqual(len(r.request('history',op)),2)
+
+    def test_invitation_repair(self):
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S901/mailbox').mkdir()
+        request=dict(pid='2101',id='board-'+'e'*32,kind='加入协作',lead='S901',
+                     to=['S901','S902'],notify=['S902'],anchor='S901/copy',text='一起核稿')
+        result=r.request('contact',request)
+        self.assertEqual([d['state'] for d in result['deliveries']],['delivered','missing'])
+        other=self.a/'Workstations/S901/mailbox'/(request['id']+'.md')
+        initial=other.stat().st_mtime_ns
+        (self.a/'Workstations/S902/mailbox').mkdir()
+        fixed=r.request('contact_repair',request)
+        self.assertEqual([a['agent_id'] for a in fixed['alerts']],['S902'])
+        self.assertEqual(other.stat().st_mtime_ns,initial)
+        with self.assertRaises(ValueError):r.request('contact_repair',request)
+
+    def test_cat_post_only_explicit(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        with patch('reader.subprocess.run',return_value=CompletedProcess([],0,'{"ok":true}')) as call:
+            self.reader.request('cat_post',dict(room='room-test',body='@local\n中文',id='board-test',reply='msg'))
+            args=call.call_args.args[0]
+            self.assertEqual(args[-10:],['room-test','--from','human','--body','-','--message-id','board-test','--no-notify','--reply-to','msg'][-10:])
+            self.assertEqual(call.call_args.kwargs['input'],'@local\n中文')
+
 if __name__=='__main__':
     unittest.main()

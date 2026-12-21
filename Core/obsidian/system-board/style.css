@@ -69,3 +69,10 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .audience label:last-child{font-size:12px;color:#666}
 .comment .line{font-size:13px;white-space:pre-wrap}
 .comment small{overflow-wrap:anywhere}
+
+.panel .list button,.panel summary{white-space:normal;overflow-wrap:anywhere;line-height:1.6;height:auto}
+.panel .list{max-height:38vh;overflow:auto}
+.panel .row{flex-wrap:wrap}
+.panel details>section pre{max-height:35vh;overflow:auto}
+.panel button:disabled{opacity:.55;cursor:default}
+.panel .entry button{margin-left:8px;text-decoration:underline}
