@@ -434,6 +434,14 @@ class HeadlessTests(unittest.TestCase):
             "endpoint": "http://127.0.0.1:7249", "targets": [conversation], "token": "fixture-only",
         }), encoding="utf-8")
         config_file = self.root / "antigravity-contact.json"
+        for invalid in ({}, {"runtime_file": "relative.json"},
+                        {"runtime_file": str(receiver_file), "token": "fixture-only"}):
+            config_file.write_text(json.dumps(invalid), encoding="utf-8")
+            store = self.data / "contact/native-targets.json"
+            before = store.read_bytes() if store.exists() else None
+            self.call("wake", "bind", "3003", staff, "--driver", "antigravity",
+                      "--native-session-id", conversation, "--driver-config", str(config_file), ok=False)
+            self.assertEqual(before, store.read_bytes() if store.exists() else None)
         config_file.write_text(json.dumps({"runtime_file": str(receiver_file)}), encoding="utf-8")
         self.call("wake", "bind", "3003", staff, "--driver", "antigravity",
                   "--native-session-id", conversation, "--driver-config", str(config_file))
@@ -740,7 +748,9 @@ class HeadlessTests(unittest.TestCase):
         self.call('agent', 'send', '3002', '--to', 'S841', '--subject', 'first',
                   '--message-id', 'first-contact', '--body', 'original')
         self.assertFalse(list((home / 'mailbox').glob('*.md')))
-        self.assertFalse(list((home / 'notices').glob('*.md')))
+        # The System kit adds only its README. Notices still live exclusively in SQLite.
+        expected = ['README.md'] if (Path(__file__).resolve().parents[2] / 'Project-Template').is_dir() else []
+        self.assertEqual([f.name for f in (home / 'notices').glob('*.md')], expected)
         self.assertIn('original', self.call('mail', 'read', '3002', 'S841', 'first-contact')[1]['markdown'])
         notice = self.call('attention', 'source-status', '3002', 'S841',
                            '--source-kind', 'mail', '--source-ref', 'first-contact')[1]['notice']
@@ -763,7 +773,11 @@ class HeadlessTests(unittest.TestCase):
         self.call('agent', 'send', '3003', '--to', 'S842', '--message-id', 'first-in-project',
                   '--subject', 'subject', '--body', 'first')
         self.assertFalse(list((home / 'mailbox').glob('*.md')))
-        self.assertFalse(list((home / 'notices').glob('*.md')))
+        if (Path(__file__).resolve().parents[2] / 'Project-Template').is_dir():
+            for name in ('contact.py', 'STATUS.md', 'CONTACT.md', 'notices/antigravity.py', 'notices/README.md'):
+                self.assertTrue((home / name).is_file(), name)
+            self.assertIn('ONBOARD', (home / 'TODO.md').read_text(encoding='utf8'))
+        self.assertFalse(list((home / 'notices').glob('notice-*.md')))
         self.assertIn('first', self.call('mail', 'read', '3003', 'S842', 'first-in-project')[1]['markdown'])
 
     def test_init_does_not_switch_legacy_mail(self):

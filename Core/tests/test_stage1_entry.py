@@ -271,6 +271,63 @@ class StageOneEntryTests(unittest.TestCase):
         self.assertEqual(agents.read_bytes(), human_edit)
         self.assertEqual(list(agents.parent.glob('.AGENTS.md.staging-*')), [])
 
+    def test_system_init_includes_wake_kit_and_pending_acceptance(self):
+        if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
+            self.skipTest("System distribution only")
+        home = self.new_home()
+        for name in ("contact.py", "CONTACT.md", "STATUS.md", "notices/README.md",
+                     "notices/antigravity.py", "notices/codex.py", "notices/dsh.py",
+                     "notices/opencode.py", "notices/wake_entry.py"):
+            self.assertTrue((home / name).is_file(), name)
+        todo = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))
+        self.assertEqual([(row["id"], row["state"]) for row in todo["tasks"]],
+                         [("T-001", "todo"), ("ONBOARD", "todo")])
+
+    def test_one_cross_project_mail_records_read_then_links_onboard_without_closing_work(self):
+        if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
+            self.skipTest("System distribution only")
+        call = self.f.call
+        project, agent = "3003", "S842"
+        vault = self.f.root / "new project"
+        vault.mkdir()
+        call("project", "register", project, "--root", str(vault), "--coordinator", agent)
+        call("workstation", "init", project, agent, "--guide-root", str(self.guide))
+        home = vault / "Workstations" / agent
+        guide = (home / "notices/README.md").read_text(encoding="utf-8")
+        for step in ("attention read", "attention source-status", "--task ONBOARD", "mail reply"):
+            self.assertIn(step, guide)
+        mid = "wake-onboard-fixture"
+        marker = "READ-ONLY-IN-BODY"
+        call("wake", "bind", project, agent, "--driver", "opencode", "--native-session-id", "fixture-chat")
+        with patch.object(paos, "native_inject", return_value={"accepted": True}) as send:
+            call("agent", "send", "3002", "--to", agent, "--sender-kind", "agent",
+                 "--sender-id", "3002-s001", "--subject", "入职验收", "--body", marker,
+                 "--message-id", mid, "--remind")
+            send.assert_called_once()
+            self.assertNotIn(marker, send.call_args.kwargs["message"])
+
+        def notice():
+            return call("attention", "source-status", project, agent,
+                        "--source-kind", "mail", "--source-ref", mid)[1]["notice"]
+
+        call("inbox", project, agent)
+        self.assertIn(marker, call("mail", "read", project, agent, mid)[1]["markdown"])
+        original = notice()
+        self.assertFalse(original["read_at"])
+        call("attention", "read", project, agent, original["notice_id"])
+        call("mail", "claim", project, agent, mid, "--task", "ONBOARD")
+        self.assertTrue(notice()["read_at"])
+        self.assertEqual(notice()["claim_task_ref"], "ONBOARD")
+        call("mail", "reply", project, agent, mid, "--message-id", "reply-" + mid,
+             "--body", marker + " fixture-chat")
+        sent = call("mail", "status", "3002", mid)[1]
+        self.assertEqual(sent["deliveries"][0]["handoff"]["task_id"], "ONBOARD")
+        reply = call("mail", "read", "3002", "3002-s001", "reply-" + mid)[1]
+        self.assertIn(marker + " fixture-chat", reply["markdown"])
+        tasks = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))["tasks"]
+        self.assertEqual([row["id"] for row in tasks], ["T-001", "ONBOARD"])
+        self.assertTrue(all(row["state"] != "done" for row in tasks))
+
     def test_initial_todo_routes_to_recovery_without_forcing_all_catalogs(self):
         todo = parse_todo((self.new_home() / "TODO.md").read_text(encoding="utf-8"))
         self.assertEqual(todo["schema"], "paos-todo/v4")

@@ -436,6 +436,7 @@ def render_initial_todo(
     session: dict[str, Any],
     work: dict[str, Any] | None,
     objective: str = "",
+    onboard: bool = False,
 ) -> str:
     """Render the one normal new-Home TODO contract: paos-todo/v4."""
     project_id = _single_line(project.get("id"))
@@ -489,7 +490,11 @@ def render_initial_todo(
                     "artifact_ref": "",
                     "notify_after": [],
                 }
-            ],
+            ] + ([{
+                "id": "ONBOARD", "state": "todo",
+                "title": "入职：核对职责，配置并启用本人唤醒器，实读一次验收信并回告标记",
+                "source_refs": ["notices/README.md#入职"],
+            }] if onboard else []),
         )
     except Exception as exc:
         code = str(getattr(exc, "code", "todo_render_failed"))
@@ -1040,12 +1045,12 @@ def render_status_markdown(*, home_kind: str, home_id: str, project_id: str) -> 
         "2. Read TODO.md and continue from its current section.\n"
         "3. Read CONTACT.md for the exact local contact entry.\n"
         "4. Run python contact.py status for compact contact status; add --full for the live Home read model.\n"
-        "5. Inspect mailbox/ and notices/ only within this exact Home; do not scan guessed sibling directories.\n\n"
+        "5. Use paos inbox <project> <home> and paos mail read <project> <home> <message-id> from ENTRY.\n\n"
         "## Durable surfaces\n\n"
         "- ENTRY.md — navigation.\n"
         "- TODO.md — current work facts and task-level refs.\n"
-        "- mailbox/ — durable inputs.\n"
-        "- notices/ — Notice and read/handled sidecars.\n"
+        "- Mail — use the registered inbox.\n"
+        "- notices/ — onboarding instructions and wake helpers.\n"
         "- CONTACT.md + contact.py — thin local contact entry.\n\n"
         "The live read model reports observed_at, source fingerprints, current fields, read-pending recovery items, and explicit missing/filter scope. This page itself is not an acceptance receipt.\n"
     )
@@ -1195,7 +1200,11 @@ def ensure_fixed_workstation(
         library_roots_config=library_roots_config,
         source_root=source_root,
     )
+    kit = Path(__file__).resolve().parents[4] / "Project-Template/Workstations/_workstation/notices"
+    onboard = kit.parent.is_dir()
+    helpers = ("README.md", "wake_entry.py", "codex.py", "opencode.py", "dsh.py", "antigravity.py")
     todo_text = render_initial_todo(
+        onboard=onboard,
         project=project,
         session=session,
         work=work,
@@ -1216,9 +1225,15 @@ def ensure_fixed_workstation(
         try:
             stage.mkdir()
             (stage / "ENTRY.md").write_text(entry_text, encoding="utf-8")
+            (stage / "notices").mkdir()
+            # Only the complete System distribution ships the workstation kit.
+            if onboard:
+                for name in helpers:
+                    shutil.copyfile(kit / name, stage / "notices" / name)
+                ensure_contact_package(home_path=stage, home_kind="project_agent", home_id=agent_id,
+                                       project_id=project["id"], installation_file=installation_file)
             (stage / "TODO.md").write_text(todo_text, encoding="utf-8")
             (stage / "mailbox").mkdir()
-            (stage / "notices").mkdir()
             # Publish mailbox and selector in one directory rename. An earlier
             # send can only observe a missing workstation, never a file inbox.
             prepare_new(stage, workstation, project, installation_file)
@@ -1234,6 +1249,9 @@ def ensure_fixed_workstation(
                         str(workstation / inbox.MARKER),
                     ]
                 )
+                if onboard:
+                    created.extend(str(workstation / "notices" / name) for name in helpers)
+                    created.extend(str(workstation / name) for name in ("contact.py", "CONTACT.md", "STATUS.md"))
             except FileExistsError:
                 shutil.rmtree(stage, ignore_errors=True)
         except Exception as exc:
@@ -1254,6 +1272,17 @@ def ensure_fixed_workstation(
         )
 
     _validate_existing_workstation_home(workstation)
+    # A reserved Home can already contain handwritten files. Fill gaps before publishing ONBOARD.
+    if onboard and not (workstation / "TODO.md").exists():
+        for name in helpers:
+            destination = workstation / "notices" / name
+            if _publish_text_if_absent(destination, (kit / name).read_text(encoding="utf-8")):
+                created.append(str(destination))
+            if not destination.is_file():
+                raise WorkstationProblem("workstation_kit_conflict", f"入职文件路径冲突：{destination}")
+        package = ensure_contact_package(home_path=workstation, home_kind="project_agent", home_id=agent_id,
+                                         project_id=project["id"], installation_file=installation_file)
+        created.extend(package["created_paths"])
     # A pre-created directory can also receive its first TODO through init.
     # Existing Homes and their chosen storage remain on the migration path.
     if not (workstation / "TODO.md").exists() and not (workstation / inbox.MARKER).exists():

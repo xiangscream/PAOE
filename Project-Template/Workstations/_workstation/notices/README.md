@@ -7,18 +7,19 @@
 1. **了解体系**：读 [AGENTS](../../../AGENTS.md) 和 [ENTRY](../ENTRY.md)。System 管运行，Libraries 管方法，项目库管业务。
 2. **继承业务**：沿 [INDEX](../../../INDEX.md) 读原件与交接，确认目标、现状、未完事项；下一步写本人 TODO。
 3. **更新成员信息**：补 [TEAM](../../../TEAM.md) 本人职责、专长和工位入口；职责变化与 Coordinator 对齐。
-4. **建立联系入口并配置唤醒器**：从ENTRY打开OPS的“生成本人公开联系包”，调用已登记安装中的公开包装；再按本人Harness执行下方命令，沿已有真实Mail完成验收，把使用和恢复入口写回ENTRY。
+4. **建立联系入口并配置唤醒器**：核对工位 contact.py、CONTACT.md、STATUS.md，按本人 Harness 执行下方命令，沿已有真实Mail完成验收，把使用和恢复入口写回ENTRY。
 
 ## 代码
 
 | 文件 | 用途 |
 | --- | --- |
+| [antigravity.py](antigravity.py) | Windows App 注册、启用、核对本机接收器并绑定 |
 | [codex.py](codex.py) | Codex：绑定、准备接收器、查状态、单次提醒 |
 | [opencode.py](opencode.py) | OpenCode / OpenCode2：绑定原生服务、查状态、单次提醒 |
 | [dsh.py](dsh.py) | DSH：绑定固定 Session、查状态、单次提醒 |
 | [wake_entry.py](wake_entry.py) | 共用安装定位与本人工位校验，调用 Core |
 
-本页脚本调用当前安装的Core。公开联系包命令只在OPS所链接的“工位Contact薄入口”维护；日常入职按该公开入口执行，无需调用实现函数。
+新工位由 workstation init 配齐联系文件。本人在原会话核对身份后运行对应脚本。已有工位缺件时由维护人补齐缺失文件，保留本人记录。
 
 ## 配置与启动
 
@@ -79,48 +80,17 @@ python notices/dsh.py status
 
 在以后用于收信的原 App 会话里读本人 ENTRY 和 TODO，记下项目 ID、员工号和 App 会话完整 ID。界面未显示 ID 时，见 [按本人回告查会话 ID](#按本人回告查会话-id)。`agy` CLI 用自己的会话 ID 续接。用 `paos wake status <项目ID> <本人S号>` 核对现有绑定与 STOP 路径，沿用已有 STOP。
 
-#### 启用本人的 Sidecar
+#### 启用本人的 Sidecar 并绑定工位
 
-为本人选一个 Sidecar ID，例如 `paoe-wake-s123`。将以下配置保存为 `%USERPROFILE%/.gemini/config/sidecars/<Sidecar ID>/sidecar.json`。填本机 Python、Source 脚本、STOP 的绝对路径，以及原 App 会话 ID。首次配置可把 STOP 路径设在本人的 Sidecar 目录。
-
-```json
-{
-  "display_name": "PAOE wake S123",
-  "command": "<本机 python.exe 的绝对路径>",
-  "args": [
-    "<当前 Source 中 antigravity_sidecar.py 的绝对路径>",
-    "--conversation", "<本人现有 App 会话完整 ID>",
-    "--stop-file", "<本人 STOP 的绝对路径>"
-  ],
-  "restart_policy": "on-failure"
-}
-```
-
-在 `%USERPROFILE%/.gemini/config/config.json` 合并下面这一项，名称用本人的 Sidecar ID。保留其他设置和 Sidecar。机器级配置由已获授权的本人或 Rooter 写入。 [Antigravity Sidecars](https://antigravity.google/docs/sidecars#configuration)
-
-```json
-{"sidecars":{"paoe-wake-s123":{"enabled":true}}}
-```
-
-Antigravity App 负责加载 Sidecar 并提供 Windows `agentapi.bat`。本机 2.33.0 已验证可动态加载。加载后，到 `%USERPROFILE%/.gemini/antigravity/sidecar_data/<Sidecar ID>/data/wake-receiver.json` 核对 `targets` 只有本人 App 会话 ID，`endpoint` 是 `127.0.0.1` 上的地址。Contact 只登记这份文件的路径，token 留在本机。
-
-#### 绑定工位
-
-把下列 JSON 保存为本机私有的 `contact-target.json`，填写刚读回的登记文件路径。Sidecar 和 Contact 使用同一个 STOP。
-
-```json
-{
-  "runtime_file": "<本人的 wake-receiver.json 的绝对路径>",
-  "stop_file": "<本人 STOP 的绝对路径>"
-}
-```
+由有权配置本机的本人在 Windows App 原会话确认会话 ID。先核对当前工位、STOP 和历史绑定。保持 App 开启，从工位目录执行以下命令。安装描述取自 ENTRY。
 
 ```powershell
-paos wake bind '<项目ID>' '<本人S号>' --driver antigravity --native-session-id '<本人App会话ID>' --driver-config '<contact-target.json的绝对路径>'
-paos --json wake status '<项目ID>' '<本人S号>'
+python notices/antigravity.py --installation-file '<安装描述绝对路径>' --session-id '<本人 App 会话 UUID>'
 ```
 
-回读 `runtime=antigravity`、`native_session_id` 和 STOP，再按本页 [使用与验收](#使用与验收) 发一封测试信，核对原 App 会话实读回告。复工时回到同一个 App 会话。App 重新加载时端口可以变化，Contact 继续读取固定路径下的登记。登记缺失或拒连时查本人 Sidecar 的启用状态和 `sidecar_data/<ID>/logs/`。提醒已受理但没有回告时，沿原信和 `sidecar_data/<ID>/events/` 核对。
+脚本创建本人独立项目、空权限表和 Sidecar 配置，启用后等待宿主登记，核对唯一目标和回环监听，再通过正式绑定入口登记并回读当前绑定。若 15 秒内没有登记，先核宿主日志和配置。遇到旧会话、已停用、STOP 或登记冲突，交维护人确认。验收时只发一封新信。
+
+回读 `runtime=antigravity`、`native_session_id` 和 STOP，再按本页 [使用与验收](#使用与验收) 核对同一封验收信，核对原 App 会话实读回告。复工时回到同一个 App 会话。App 重新加载时端口可以变化，Contact 继续读取固定路径下的登记。登记缺失或拒连时查本人 Sidecar 的启用状态和 `sidecar_data/<ID>/logs/`。提醒已受理但没有回告时，沿原信和 `sidecar_data/<ID>/events/` 核对。
 
 #### 原会话开工与续工
 
@@ -174,14 +144,40 @@ print(matches[0][0])
 
 单次原生提醒：`python notices/codex.py wake --prompt "读取本人TODO并继续"`；OpenCode 换成 `opencode.py`，DSH 换成 `dsh.py`。这条命令只提醒，不保存 Mail；正式交接仍用 ENTRY 中的 `paos agent send --remind`。
 
-入职验收：同事发一条 Mail → 本人收到提醒 → 实读原信 → 更新 TODO、处理 Notice → 回告 → 恢复原会话并接续。配置存在、提醒受理、实际消费分别记录；四项入职要求完成后勾选 `ONBOARD`。
+各 Harness 均先核对原会话、STOP 与接收状态。Codex 核进程和应用连接，OpenCode 核服务及目标目录，DSH 核心跳，Antigravity 核独占目标及回环监听。
 
-需要验收实读时，发信方可用一次试投，标记只放在正文。收件人用 `paos inbox <项目ID> <本人S号>` 找到这封信，用 `paos mail read <项目ID> <本人S号> <消息ID>` 打开原信，再回告标记。
+### 发件人只发一封验收信
+
+先确认收件人已在原会话配置并启用接收器。标记只放在正文。若已有符合要求的验收信，沿原消息号继续，跳过发信步骤。发件人保留消息号和原生请求号，不把标记另发给收件人。
 
 ```powershell
 $readMarker = 'PAOE-READ-' + [guid]::NewGuid().ToString('N')
 $testMid = 'wake-onboard-' + [guid]::NewGuid().ToString('N')
-paos agent send '<发信方项目ID>' --to '<接收人S号>' --sender-kind agent --sender-id '<发信人S号>' --subject '唤醒入职试投' --body "请打开这封原信，并回告标记 $readMarker" --message-id $testMid --remind
+paos agent send '<发信方项目ID>' --to '<接收人S号>' --sender-kind agent --sender-id '<发信人S号>' --subject '唤醒入职试投' --body "请在原会话实读，登记已读并认领到入职任务，回告标记 $readMarker 和原会话 ID。" --message-id $testMid --remind
 ```
 
-保留原 Session、模型和 STOP；状态未知或提醒结果不明时查原信，不自动重发。`notice-*.md` 是消息记录；本页和脚本不算待处理 Notice。
+### 收件人在原会话实读并回告
+
+跨项目时用收件方的项目号。原工位没有 ONBOARD 时，先核对已有的入职任务号，用它替换下方 ONBOARD。发现原信已被认领时先核对归属，不改挂其他任务。把尖括号内的值替换为实际值。用 `paos inbox` 找到原号，打开正文后再登记已读。查看列表或打开正文都不会自动写入 `read_at`。
+
+```powershell
+$project = '<收件方项目ID>'
+$me = '<本人S号>'
+$mid = '<原消息ID>'
+paos inbox $project $me
+paos mail read $project $me $mid
+$source = paos --json attention source-status $project $me --source-kind mail --source-ref $mid | ConvertFrom-Json
+paos attention read $project $me $source.notice.notice_id
+paos mail claim $project $me $mid --task ONBOARD
+paos attention source-status $project $me --source-kind mail --source-ref $mid
+```
+
+确认 `notice.read_at` 有值且 `notice.claim_task_ref` 为 `ONBOARD`。回信写明从正文读到的标记和本人原会话 ID。
+
+```powershell
+paos mail reply $project $me $mid --message-id "reply-$mid" --body '验收标记 <正文标记>，原会话 <会话ID>'
+```
+
+发件人用发信项目号查 `paos mail status <发信方项目ID> <原消息ID>`，再打开回信核对标记和会话 ID。登记已读、原生受理或已认领均不能单独证明本人实读。双方核对通过且入职四项都完成后，收件人按原号办结验收信，再完成入职任务。没有匹配的回告就保留待验。
+
+保留原 Session、模型和 STOP。状态未知或提醒结果不明时查原信，不自动重发。`notice-*.md` 是消息记录；本页和脚本不算待处理 Notice。
