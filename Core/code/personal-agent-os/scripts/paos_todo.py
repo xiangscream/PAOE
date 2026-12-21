@@ -561,22 +561,27 @@ def update_task(home: dict, task_id: str, *, plan=None, present=None, focus=Fals
         current = doc["current"]
         anchor = "task:" + task_id
         changes = [(field, observed[field], task[field], value) for field, value in updates.items()]
+        # A focus is a task pointer. Added evidence is independent of that pointer.
+        prior_focus = [r for r in before["current"]["context_refs"] if r.startswith("task:")]
+        live_focus = [r for r in current["context_refs"] if r.startswith("task:")]
         if focus:
-            changes.append(("focus", before["current"]["context_refs"], current["context_refs"], [anchor]))
-        elif plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == [anchor]:
-            changes.append(("next_action", before["current"]["next_action"], current["next_action"],
-                            updates["plan"] or task["title"]))
-        for field, prior, live, proposed in changes:
-            if live != prior and live != proposed:
-                raise TodoProblem("todo_field_conflict", "同一字段已变化，请核对现值和拟改值。",
-                                  {"task": task_id, "field": field, "current": live, "proposed": proposed})
-        # Only the focused task and the previous focus can be changed by focus_task.
+            changes.append(("focus", prior_focus, live_focus, [anchor]))
         snapshot = {**doc, "tasks": [dict(item) for item in doc["tasks"]], "current": dict(current)}
         task.update(updates)
         if focus:
             focus_task(doc, task)
-        if plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == [anchor]:
+        if plan is not None and (focus or live_focus == [anchor]):
             current["next_action"] = task["plan"] or task["title"]
+        # Compare the actual proposed Current values, including writes caused
+        # by --focus together with --plan. No disk change precedes this check.
+        for key in ("objective", "doing", "waiting", "next_action"):
+            live = snapshot["current"][key]
+            if current[key] != live:
+                changes.append((key, before["current"][key], live, current[key]))
+        for field, prior, live, proposed in changes:
+            if live != prior and live != proposed:
+                raise TodoProblem("todo_field_conflict", "同一字段已变化，请核对现值和拟改值。",
+                                  {"task": task_id, "field": field, "current": live, "proposed": proposed})
         if current != snapshot["current"]:
             current["updated_at"] = datetime.now(timezone.utc).isoformat()
         changed = doc != snapshot

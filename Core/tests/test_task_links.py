@@ -117,6 +117,41 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(error["details"]["proposed"], "Proposed X")
         self.assertEqual(read_todo(path)["tasks"][0]["plan"], "Human changed X")
 
+    def test_focus_compares_task_pointers_only_and_preserves_new_context(self):
+        from contextlib import contextmanager
+        from paos_todo import todo_lock
+
+        @contextmanager
+        def add_context(path):
+            doc = read_todo(path)
+            doc["current"]["context_refs"].append("Works/source.md")
+            path.write_bytes(render(doc).encode())
+            with todo_lock(path):
+                yield
+
+        with patch("paos_todo.todo_lock", add_context):
+            self.call("task", "update", A, "X", "--focus")
+        self.assertEqual(read_todo(self.paths[A])["current"]["context_refs"], ["task:X", "Works/source.md"])
+
+    def test_focus_and_plan_cannot_overwrite_a_concurrent_next_action(self):
+        from contextlib import contextmanager
+        from paos_todo import todo_lock
+
+        @contextmanager
+        def revise_next(path):
+            doc = read_todo(path)
+            doc["current"]["next_action"] = "Human revised the next step"
+            path.write_bytes(render(doc).encode())
+            with todo_lock(path):
+                yield
+
+        with patch("paos_todo.todo_lock", revise_next):
+            error = self.call("task", "update", A, "Y", "--focus", "--plan", "Proposed Y", ok=False)
+        self.assertEqual(error["error_code"], "todo_field_conflict")
+        self.assertEqual(error["details"]["field"], "next_action")
+        self.assertEqual(error["details"]["proposed"], "Proposed Y")
+        self.assertEqual(read_todo(self.paths[A])["current"]["next_action"], "Human revised the next step")
+
     def test_task_update_moves_only_owned_wait_preserves_plan_and_entrance(self):
         path = self.paths[B]
         doc = read_todo(path)
