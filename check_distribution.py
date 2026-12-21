@@ -14,6 +14,17 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_default_completion_cleanup.DefaultCompletionTests.test_five_claimed_letters_only_finish_the_named_source",
+    "test_phase_stage.StageCliTests.test_stage_keeps_main_plan_artifact_and_parallel_export",
+    "test_phase_stage.StageCliTests.test_interruption_before_todo_keeps_reservation_for_identical_retry",
+    "test_mint.MintTests.test_waiting_review_and_sleep_share_one_submission_on_the_independent_task",
+    "test_mint.MintTests.test_due_timer_obeys_the_contact_stop_before_transport",
+    "test_task_links.LinkTests.test_focus_and_plan_cannot_overwrite_a_concurrent_next_action",
+    "test_task_links.LinkTests.test_cross_project_lines_keep_three_distinct_projects_and_do_not_load_the_file",
+    "test_task_links.LinkTests.test_cross_project_unavailable_peer_does_not_hide_a_local_assignment",
+    "test_task_links.LinkTests.test_cross_project_present_keeps_anchors_and_rejects_ambiguous_roots",
+    "test_mail_installation_scope.MailInstallationScopeTests.test_cross_project_silent_send_then_notify_only_the_selected_recipient",
+    "test_history_archive.HistoryArchiveTests.test_partial_delivery_multi_recipient_retries_only_missing_side",
     "test_task_links.LinkTests.test_lines_and_single_update_use_the_host_path_without_rewriting_registration",
     "test_wake_delivery.WakeDeliveryTests.test_active_timer_survives_restart_and_does_not_interrupt",
     "test_wake_delivery.WakeDeliveryTests.test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body",

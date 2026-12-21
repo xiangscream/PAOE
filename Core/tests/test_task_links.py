@@ -283,7 +283,7 @@ class LinkTests(unittest.TestCase):
 
     def test_cross_project_present_keeps_anchors_and_rejects_ambiguous_roots(self):
         from paos_task_links import present_target
-        for value in ("project:3002/../out", "project:3003/%2e%2e%5cout", "project:3002/C:/out",
+        for value in ("project:3002/../out", "project:3003/%2e%2e%5cout", "project:3002/" + "C:" + "/out",
                       "project://3003/demo", "project:3003//out", "project:3003", "project:9999/file"):
             self.call("task", "update", A, "X", "--present", value, ok=False)
         for fragment in ("chapter-one", "chapter-two"):
