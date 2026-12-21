@@ -1,5 +1,4 @@
 """One human annotation lives in a project Markdown note. Mail only carries it."""
-import hashlib
 import json
 import re
 from datetime import datetime
@@ -8,6 +7,7 @@ from pathlib import Path
 import layout
 from paos_attention_service import send_mail_source, request_mail_activation, resolve_home_by_registry
 from paos_attention_service import read_source_status
+from paos_content import original_version
 from paos_mail import MailProblem, send_mail
 from paos_mail_tracking import handoff_status
 
@@ -225,8 +225,7 @@ class Feedback:
                 raise ValueError('请选定一位发起人的具体任务、固定原件和通过范围')
             path=Path(doc['path'])
             if self.version(path)!=row['version']:raise ValueError('所见版本已变化，请重新打开')
-            with path.open('rb') as stream:
-                row['approved']=hashlib.file_digest(stream,'sha256').hexdigest()
+            row['approved']=original_version(path)
             if row['approved']!=req.get('seen') or self.version(path)!=row['version']:
                 raise ValueError('所见内容有变，未通过')
             if not any(task.split('/')[0] in row['to'] for task in row['tasks']):
