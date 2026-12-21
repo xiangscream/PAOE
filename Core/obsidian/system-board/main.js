@@ -1,0 +1,123 @@
+const {Plugin,ItemView}=require('obsidian')
+const fs=require('fs'), path=require('path')
+const {shell}=require('electron')
+const id='system-board'
+
+// Watch only while visible. A directory notification names the affected home;
+// it is not a request to reload every vault.
+function watch(snapshot,dir,refresh,issue){
+  const watchers=[],queue=new Set()
+  let timer,full=false,geometry=false
+  function invalidate(who){
+    if(who===null) full=true
+    else if(who==='geometry') geometry=true
+    else queue.add(who)
+    if(!timer)timer=setTimeout(()=>{
+      timer=null
+      const changed=full?null:[...queue]
+      const onlyLayout=!full&&!queue.size&&geometry
+      full=false;geometry=false;queue.clear()
+      refresh(changed,onlyLayout)
+    },90)
+  }
+  function on(folder,fn){
+    try{
+      const w=fs.watch(folder,{persistent:false},(_,name)=>fn(name))
+      w.on('error',e=>issue(e.message))
+      watchers.push(w)
+    }catch(e){issue(e.message)}
+  }
+  on(dir,n=>{if(n==='layout.json')invalidate('geometry')})
+  on(snapshot.registration,n=>{if(!n||n.endsWith('.json'))invalidate(null)})
+  for(const root of Object.values(snapshot.roots)){
+    if(fs.existsSync(root))on(root,n=>{if(!n||n==='TEAM.md'||n==='Workstations')invalidate(null)})
+  }
+  for(const [home,file] of Object.entries(snapshot.watch)){
+    on(path.dirname(file),n=>{if(!n||n==='TODO.md')invalidate(home)})
+  }
+  return ()=>{clearTimeout(timer);for(const w of watchers)w.close()}
+}
+
+class SystemView extends ItemView{
+  getViewType(){return id}
+  getDisplayText(){return 'System 画板'}
+  async onOpen(){
+    const vault=this.app.vault.adapter.getBasePath()
+    if(!fs.existsSync(path.join(vault,'.paoe-system-vault')))throw Error('请从 System 打开')
+    const dir=path.join(vault,this.app.vault.configDir,'plugins',id)
+    const load=name=>require(path.join(dir,name))
+    const start=load('worker.js'),mount=load('canvas.js')
+    const container=this.contentEl
+    container.style.padding='0'
+    const host=container.createDiv()
+    host.style.height='100%'
+    const root=host.attachShadow({mode:'open'})
+    const doc=host.ownerDocument,win=doc.defaultView
+    const styles=doc.createElement('style')
+    styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
+    root.append(styles)
+    let current,unwatch,query,epoch=0
+    function stop(){
+      epoch++
+      unwatch?.();unwatch=null
+      current?.close();current=null
+    }
+    const board=mount(root,{cat:load('cat.js'),ask:(...a)=>current.ask(...a),
+      open:uri=>shell.openExternal(uri),legacy:win.localStorage,
+      refresh:()=>refresh(null)})
+    function report(e){board.error(e.message||String(e))}
+    async function refresh(changed,onlyLayout=false){
+      const session=epoch
+      if(!current)return
+      try{
+        if(onlyLayout){
+          const rows=await current.ask('layout')
+          if(session===epoch)board.position(rows)
+          return
+        }
+        const snap=await current.ask('snapshot',changed)
+        if(session!==epoch)return
+        board.update(snap)
+        if(changed===null){
+          unwatch?.()
+          unwatch=watch(snap,dir,refresh,report)
+          // Reconcile files touched while attaching the initial watchers.
+          const recent=Object.entries(snap.watch).filter(([,file])=>{
+            try{return fs.statSync(file).mtimeMs>=query}catch(e){return e.code==='ENOENT'}
+          }).map(([who])=>who)
+          if(recent.length)refresh(recent)
+        }
+      }catch(e){if(session===epoch)report(e)}
+    }
+    function visible(){
+      const show=!doc.hidden&&host.clientWidth>0&&host.clientHeight>0
+      if(show===Boolean(current))return
+      if(!show){stop();return}
+      current=start(path.join(dir,'reader.py'))
+      query=Date.now()
+      refresh(null)
+    }
+    const resize=new win.ResizeObserver(visible)
+    resize.observe(host)
+    doc.addEventListener('visibilitychange',visible)
+    this.disposeBoard=()=>{resize.disconnect();doc.removeEventListener('visibilitychange',visible);stop();board.dispose();host.remove()}
+    visible()
+  }
+  async onClose(){this.disposeBoard?.()}
+}
+module.exports=class SystemBoard extends Plugin{
+  onload(){
+    this.registerView(id,leaf=>new SystemView(leaf))
+    const show=async()=>{
+      const ws=this.app.workspace
+      let leaf=ws.getLeavesOfType(id)[0]
+      if(!leaf){
+        leaf=ws.getLeaf('tab')
+        await leaf.setViewState({type:id,active:true})
+      }
+      await ws.revealLeaf(leaf)
+    }
+    this.addCommand({id:'open-system-board',name:'打开 System 画板',callback:show})
+    this.addRibbonIcon('workflow','System 画板',show)
+  }
+}
