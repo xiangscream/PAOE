@@ -19,6 +19,8 @@ version: 104
 
 <!-- paoe:agent-reference -->
 ## 操作与参考
+
+安装级工位用 `paos mail read rooter rooter-001 <message_id>` 读取原信。按原工位读收件库，不在项目目录下另建工位。
 <!-- paoe:reading-header:end -->
 
 从本人固定 ENTRY 的代码块取得**当前机器实际的 CLI 调用前缀**（包括显式安装文件和方法库配置）；以下 `paos` 只是这个前缀的简写，不应假定当前系统已有同名全局别名。Portable 的 `health` 检查本地安装，`status` 读取工位与联系结果，`install show` 定位安装；不依赖旧 Core HTTP。参数不清楚时直接查对应子命令的 `--help`。
@@ -58,9 +60,9 @@ Mail、正式 Requests 和已配置 CAT 分开读取。读取失败不是零消�
 | 角色与目的 | 命令（以同版 `--help` 为准） |
 | --- | --- |
 | 项目成员安静接手 | `paos mail claim <project> <本人Sxxx> <message_id> [--task <已有TaskID>] [--title "<新Task标题>"]` |
-| 项目成员写回交付结果 | `paos mail result <project> <本人Sxxx> <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>]` |
+| 项目成员办理本信 | `paos mail result <project> <本人Sxxx> <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>] [--close-task]` |
 | Rooter 安静接手 | `paos mail rooter-claim <message_id> [--task <已有TaskID>] [--title "<新Task标题>"]` |
-| Rooter 写回交付结果 | `paos mail rooter-result <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>]` |
+| Rooter 办理本信 | `paos mail rooter-result <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>] [--close-task]` |
 | 发件人将原信挂入己方 Task | `paos mail track <project> <发件人Sxxx> <message_id> --task <已有TaskID>` |
 | 发件人查己方 Task 在途/回执 | `paos mail task-status <project> <发件人Sxxx> <TaskID>` |
 | 查单封原信投递、接手与结果 | `paos mail status <project> <message_id>`（Rooter 亦沿发信上下文 `<project>` 与 `<message_id>` 查询） |
@@ -347,7 +349,7 @@ Library 源文件变化后用 `paos library catalog workflow --root <Workflow根
 | `context read` | 会话启动、恢复、压缩后或显式补读 | `paos context read <本人Sxxx> [--task <TaskID>] [--reason startup\|resume\|compact\|stage\|request] [--source <原件>]`；返回原文、版本与缺项，不凭读取就记录请求已装载 |
 | `context stop` | 旧调用方结束回合 | `paos context stop <本人Sxxx> --event <宿主事件ID>` 返回 `action=stop`；不再自动续工或更改 CAT 关注态。本人显式更新 CAT 状态并按铸币软流程接续 |
 | `team-plan` | 0 类团队计划、两次放行、角色卡草案与历史回执核验 | `propose <负责人Sxxx> --task <ID> --plan <原件> --member <负责人Sxxx> --member <成员Sxxx> [--close-policy human_confirm\|owner]`（逐人重复 `--member` 且包含负责人；按 `#Scope` 选章批准时将 `Progress` 放独立章节）；`role <本人Sxxx> --room <room> --duty ... --arrangement ... --deliverables ... --expected-revision <rev>`；`enroll <本人Sxxx> --room <room> [--task <ID>]`；`members --room <room>`；`review {open-plan\|approve-roles\|save-role\|accept-goal\|close-room} --input <JSON\|@file\|->`（只读返回 `action/input/subject/explanation`，供对话或界面展示精确版本）；`confirm {open-plan\|approve-roles\|save-role\|accept-goal\|close-room} --id ha-<32位小写hex> --input <JSON\|@file\|-> --decision <JSON\|@file\|->`（按已作出的决定直接落盘并应用、不弹窗；`decision` 含 `choice=approve\|reject\|revise\|defer`、`channel=conversation\|ui`、`recorded_by`、`source_ref`、`quote` 与精确 `subject`；仅明确 `approve` 生效，非 `approve` 不得作 CAT 批准凭据；同 `--id` 同输入幂等，改版不可复用旧决定；显式 `--interactive` 仅作可选本地直接决定窗口，默认不弹）；历史回执查验用 `receipt <receipt_id> [--verify] [--archived-artifact <归档成果路径>] [--archived-basis <归档依据路径>]`（均可选 `--cat-url`） |
-| `stage deliver` | 显式交付一阶段成果 | `paos stage deliver <本人Sxxx> --task <TaskID> --id <稳定交付ID> --artifact <成果路径> --intent <意图来源> --result "<结果>" (--next "<下一步>" \| --waiting "<等待>") [--current] [--cat-url <URL>]`（隔离联调可传 `--cat-url`）；写前核必需原件，成功只返回阶段回执；进入下一阶段时由原生接线或显式 `context read` 取回原文。**默认不结束整项 Task**，且不替代本目标的最终验收（整项完结时，有原 Mail 的任务走 `mail result`，普通 Task 按验收条件收口） |
+| `stage deliver` | 显式交付一阶段成果 | `paos stage deliver <本人Sxxx> --task <TaskID> --id <稳定交付ID> --artifact <成果路径> --intent <意图来源> --result "<结果>" (--next "<下一步>" \| --waiting "<等待>") [--current] [--cat-url <URL>]`（隔离联调可传 `--cat-url`）；写前核必需原件，成功只返回阶段回执；进入下一阶段时由原生接线或显式 `context read` 取回原文。**默认不结束整项 Task**，且不替代本目标的最终验收。整项验收用 `task accept`。若办理本信的同时明确结束任务，使用 `mail result --close-task`。未办来信仍留原处 |
 | `task accept` | 约定验收人完成整项目标验收并关闭专用房 | `paos task accept <验收人Sxxx> --task <TaskID> --artifact <项目内成果文件> --basis <项目内验收依据文件> --remaining "<剩余事项去向>" [--room <room> --read-to <实际已读seq>] [--carry HOME/TASK=continuation] [--cat-url <URL>]`；收口当前明确指向该任务的工位责任，`--artifact`/`--basis` 均指向项目内已有文件；普通 Task 可省 `--room`，专用房须同时给 `--room` 与实际读到的 `--read-to`（首次关房由适配器核验）；`human_confirm` 策略须先由 Human 完成 `accept-goal`，再由负责人收口本人 Task |
 | `content changes / consume` | EXM 整理者拉取变化清单并登记消费位置 | `paos content changes [--after <N>] [--limit <N>]`；`paos content consume <本人Sxxx> --through <N> --result-ref <整理结果路径>`；按同一原件版本合并去重，索引失败不回滚正文 |
 | `context search / collections` | 新目标或方向调整，按项目/方法/经历三库筛选检索，或只读查看集合注册命令 | `paos context search <本人Sxxx> "<查询>" [--scope project\|methods\|experience]... [--project <项目ID>] [--mode lexical\|semantic\|hybrid] [--limit <N>]`（`--scope` 可重复）；`paos context collections <本人Sxxx> [--project <项目ID>]` 只读给出每一集合的注册命令。缺集合会清楚报告覆盖不足且已有结果仍可读，日期只用原件声明 |
