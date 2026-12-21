@@ -1,0 +1,257 @@
+"""Exercise the public reader with six disposable vaults. Never open a native app."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CORE=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(CORE/'tests/board'))
+from verify import fixture
+sys.path.insert(0,str(CORE/'obsidian/system-board'))
+
+
+class SystemBoard(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        environment=patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=fixture(Path(temp.name))
+        from reader import Reader
+        self.reader=Reader(self.root/'.paos/installation.json')
+        self.a=self.root/'项目 2101'
+        self.b=self.root/'项目 2102'
+        self.c=self.root/'项目 2103'
+
+    def test_disabled_vault_and_incremental(self):
+        path=self.a/'Workstations/S901/TODO.md'
+        path.write_text(path.read_text('utf8').replace('assign:S902/copy','assign:S911/copy'),encoding='utf8')
+        self.c.rename(self.root/'offline')
+        reader=self.reader
+        first=reader.snapshot()
+        self.assertIn('2103',first['errors'])
+        self.assertEqual(len([v for v in reader.reads if v!='rooter-001']),10)
+        task=reader.people['S901']['tasks'][0]
+        self.assertEqual(task['links'][0]['home'],'S911')
+        path.write_text(path.read_text('utf8').replace('检查原稿','重读改稿'),encoding='utf8')
+        reader.snapshot(['S901','S901'])
+        self.assertEqual(reader.reads,['S901'])
+        self.assertEqual(reader.people['S901']['tasks'][0]['plan'],'重读改稿')
+        self.assertEqual(reader.people['S902']['tasks'][0]['plan'],'检查标点')
+        (self.root/'offline').rename(self.c)
+        self.assertNotIn('2103',reader.snapshot()['errors'])
+        (self.c/'Workstations/S921/TODO.md').write_text('invalid',encoding='utf8')
+        reader.snapshot(['S921'])
+        self.assertTrue(reader.people['S921']['error'])
+        self.assertFalse(reader.people['S922']['error'])
+
+    def test_documents(self):
+        r=self.reader
+        r.snapshot()
+        source=self.b/'Works/topic.md'
+        original=source.read_bytes()
+        (self.c/'Works/预览.mp4').write_bytes(b'fixture')
+        self.assertEqual(r.preview(dict(pid='2101',ref='project:2102/Works/topic.md#第四章'))['anchor'],'第四章')
+        self.assertEqual(r.preview(dict(pid='2102',base='Works/topic.md',ref='shot.png'))['pid'],'2102')
+        self.assertEqual(r.preview(dict(pid='2101',ref=(self.c/'Works/预览.mp4').as_uri()))['kind'],'mp4')
+        for ref in ('Works/../TEAM.md','Works/%2e%2e/TEAM.md','javascript:hello','file://remote/share/x','Works/lost.md'):
+            with self.assertRaises(ValueError):
+                r.preview(dict(pid='2101',ref=ref))
+        self.assertIn('第四章',r.request('member','S901'))
+        self.assertEqual(source.read_bytes(),original)
+
+    def test_moved_original_is_exact_and_open_only(self):
+        import reader
+        from unittest.mock import patch
+        r=self.reader
+        r.snapshot()
+        old='Works/old.html'
+        new=self.root/'original.html'
+        new.write_text('first draft',encoding='utf8')
+        links=self.root/'legacy-links.json'
+        links.write_text(json.dumps({'2101/'+old:str(new)}),encoding='utf8')
+        with patch.object(reader,'RELOCATED',links):
+            item=r.preview(dict(pid='2101',ref=old+'#chapter'))
+            self.assertEqual(item['kind'],'relocated')
+            self.assertEqual(item['url'],new.as_uri()+'#chapter')
+            for pid,ref in [('2101',new.as_uri()),('2102',old)]:
+                with self.assertRaises(ValueError):
+                    r.preview(dict(pid=pid,ref=ref))
+
+    def test_layout(self):
+        import layout
+        path=self.root/'layout.json'
+        rows=[dict(id=n,x=i*450,y=0,width=400,height=214,label=n,links=[]) for i,n in enumerate(('a','b'))]
+        layout.patch(measured=rows,path=path)
+        layout.patch(move=('a',-10,57),path=path)
+        layout.patch(measured=rows,path=path)
+        state=layout.layout(path)
+        self.assertEqual(state['a']['x'],-10)
+        self.assertEqual(state['b']['x'],450)
+        self.assertTrue(state['a']['fixed'])
+        self.assertIn('b',layout.near(state,'a'))
+
+
+    def test_feedback(self):
+        from unittest.mock import patch
+        from reader import layout
+        from paos_todo import update_task
+        for pid,who in [('2101','S902'),('2102','S911')]:
+            home=dict(home_id=who,home_kind='project_agent',project_id=pid,
+                      home_path=str(self.root/('项目 '+pid)/'Workstations'/who))
+            update_task(home,'copy',present='project:2101/Works/topic.md')
+        r=self.reader
+        r.snapshot()
+        self.assertEqual(len([p for p in r.people.values() for t in p['tasks'] if t.get('work')=='2101/Works/topic.md']),3)
+        task_files={f:f.read_bytes() for f in r.files.values() if f.exists()}
+        target=dict(pid='2101',ref='Works/topic.md')
+        op=dict(pid='2101',id='board-'+'1'*32,work='2101/Works/topic.md',note='Works/作品意图.md',
+                anchor='00:08',version=r.preview(target)['version'],kind='意见',tasks=['S901/copy'],
+                text='保留转弯\n不要提前切镜',to=[],notify=[],target=target)
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            kept=r.request('feedback',op)
+            self.assertFalse(kept['deliveries'])
+            self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
+            sent=dict(op,id='board-'+'2'*32,to=['S902','S911'],notify=['S911'])
+            result=r.request('feedback',sent)
+            # S902 has no mailbox yet. Keep S911's first delivery and repair only S902.
+            self.assertEqual([a['state'] for a in result['deliveries']],['missing','delivered'])
+            original=self.b/'Workstations/S911/mailbox'/(sent['id']+'.md')
+            before=(original.read_bytes(),original.stat().st_mtime_ns)
+            (self.a/'Workstations/S902/mailbox').mkdir()
+            repair=r.request('resend',sent)
+            self.assertEqual([a['state'] for a in repair['deliveries']],['delivered','delivered'])
+            self.assertFalse(repair['alerts'])
+            self.assertEqual(before,(original.read_bytes(),original.stat().st_mtime_ns))
+            self.assertEqual([a['agent_id'] for a in result['alerts']],['S911'])
+            self.assertEqual(len(r.request('history',op)),2)
+            with self.assertRaises(ValueError):r.request('feedback',sent)
+            with self.assertRaises(ValueError):r.request('resend',sent)
+            self.assertEqual(len(list(self.root.glob('项目 */Workstations/*/mailbox/*.md'))),2)
+            approve=dict(op,kind='通过此版',id='board-'+'4'*32,tasks=['S902/copy'],
+                         to=['S902'],seen=r.preview(target)['seen'])
+            r.request('feedback',approve)
+            decision=r.request('history',op)[-1]
+            self.assertEqual(decision['approved'],approve['seen'])
+            withdraw=dict(op,kind='撤回意见',id='board-'+'5'*32,previous=approve['id'],
+                          tasks=['S902/copy'],text='暂缓通过，保留开场')
+            r.request('feedback',withdraw)
+            self.assertEqual(r.request('history',op)[-1]['previous'],approve['id'])
+            doc=self.a/'Works/topic.md'
+            stat=doc.stat()
+            doc.write_bytes(b'x'*stat.st_size)
+            os.utime(doc,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            with self.assertRaisesRegex(ValueError,'所见内容'):
+                r.request('feedback',dict(approve,id='board-'+'6'*32))
+            doc.write_text('新版',encoding='utf8')
+            with self.assertRaises(ValueError):
+                r.request('feedback',dict(sent,kind='通过此版',id='board-'+'3'*32))
+            self.assertEqual(len(r.request('history',op)),4)
+            self.assertEqual({f:f.read_bytes() for f in task_files},task_files)
+
+        update_task(home,'copy',present='Works/topic.md')
+        r.snapshot(['S911'])
+        self.assertNotEqual(r.people['S911']['tasks'][0]['work'],op['work'])
+        self.assertEqual(len(r.request('history',op)),4)
+        with self.assertRaisesRegex(ValueError,'参与人'):
+            r.request('feedback',dict(sent,id='board-'+'7'*32))
+
+    def test_contact(self):
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S902/mailbox').mkdir()
+        request=dict(pid='2101',id='board-'+'c'*32,kind='留言',lead='S902',
+                     to=['S902'],notify=[],anchor='S902/copy',text='问题已记下')
+        result=r.request('contact',request)
+        self.assertEqual(result['alerts'],[])
+        self.assertEqual(r.request('contact_status',request)[0]['state'],'delivered')
+
+    def test_distinct_works_and_legacy(self):
+        import layout
+        from feedback import append
+        from unittest.mock import patch
+        from paos_todo import update_task
+        r=self.reader
+        (self.a/'Works/chapter.md#part.md').write_text('file',encoding='utf8')
+        (self.a/'Works/chapter.md').write_text('section',encoding='utf8')
+        for pid,who,ref in [('2101','S902','Works/chapter.md%23part.md'),
+                            ('2102','S911','project:2101/Works/chapter.md#part.md')]:
+            home=dict(home_id=who,home_kind='project_agent',project_id=pid,
+                      home_path=str(self.root/('项目 '+pid)/'Workstations'/who))
+            update_task(home,'copy',present=ref)
+        r.snapshot()
+        a,b=[r.people[id]['tasks'][0]['work'] for id in ('S902','S911')]
+        self.assertNotEqual(a,b)
+        self.assertEqual(b,'2101/Works/chapter.md#part.md')
+        self.assertNotEqual(r.work_id('2101','Works/test%2523.md'),r.work_id('2101','Works/test%23.md'))
+        self.assertNotEqual(r.work_id('2101','Works/test%3Fcut.md'),r.work_id('2101','Works/test?cut.md'))
+        op=dict(pid='2101',id='board-'+'a'*32,work=a,kind='意见',note='Works/作品意图.md',
+                target=dict(pid='2101',ref='Works/chapter.md%23part.md'),text='first',
+                anchor='start',version='v1',tasks=['S902/copy'],to=['S911'],notify=[])
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            with self.assertRaisesRegex(ValueError,'参与人'):
+                r.request('feedback',op)
+            self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
+            append(self.a/op['note'],dict(op,at='before',work=b,to=[]))
+            self.assertEqual(r.request('history',op)[0]['text'],'first')
+            self.assertEqual(r.request('history',dict(op,work=b)),[])
+
+    def test_interrupted_before_mail_and_before_reminder(self):
+        from unittest.mock import patch
+        import layout, feedback
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S901/mailbox').mkdir()
+        op=dict(pid='2101',id='board-'+'a'*32,work='2101/Works/topic.md',kind='意见',
+                note='Works/作品意图.md',target=dict(pid='2101',ref='Works/topic.md'),
+                text='first',anchor='01',version='v1',tasks=['S901/copy'],to=['S901'],notify=['S901'])
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            with patch.object(feedback,'send_mail_source',side_effect=OSError('before mail')):
+                with self.assertRaises(OSError):r.request('feedback',op)
+            self.assertEqual(r.request('receipt',op)['deliveries'][0]['state'],'missing')
+            self.assertEqual(r.request('resend',op)['deliveries'][0]['alert'],'registered')
+            op.update(id='board-'+'b'*32)
+            with patch.object(feedback,'request_mail_activation',side_effect=OSError('before notify')):
+                with self.assertRaises(OSError):r.request('feedback',op)
+            self.assertEqual(r.request('receipt',op)['deliveries'][0]['alert'],'missing')
+            with patch.object(feedback,'send_mail_source',side_effect=AssertionError('duplicate mail')):
+                self.assertEqual(r.request('remind',op)['deliveries'][0]['alert'],'registered')
+                self.assertEqual(r.request('receipt',op)['deliveries'][0]['alert'],'registered')
+                with self.assertRaises(ValueError):r.request('remind',op)
+            with patch.object(feedback,'handoff_status',side_effect=feedback.MailProblem('mail_dispatch_missing','lost')):
+                self.assertEqual(r.request('receipt',op)['deliveries'][0]['state'],'unknown')
+                for command in ['resend','remind']:
+                    with self.assertRaises(ValueError):r.request(command,op)
+            self.assertEqual(len(r.request('history',op)),2)
+
+    def test_invitation_repair(self):
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S901/mailbox').mkdir()
+        request=dict(pid='2101',id='board-'+'e'*32,kind='加入协作',lead='S901',
+                     to=['S901','S902'],notify=['S902'],anchor='S901/copy',text='一起核稿')
+        result=r.request('contact',request)
+        self.assertEqual([d['state'] for d in result['deliveries']],['delivered','missing'])
+        other=self.a/'Workstations/S901/mailbox'/(request['id']+'.md')
+        initial=other.stat().st_mtime_ns
+        (self.a/'Workstations/S902/mailbox').mkdir()
+        fixed=r.request('contact_repair',request)
+        self.assertEqual([a['agent_id'] for a in fixed['alerts']],['S902'])
+        self.assertEqual(other.stat().st_mtime_ns,initial)
+        with self.assertRaises(ValueError):r.request('contact_repair',request)
+
+    def test_cat_post_only_explicit(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        with patch('reader.subprocess.run',return_value=CompletedProcess([],0,'{"ok":true}')) as call:
+            self.reader.request('cat_post',dict(room='room-test',body='@local\n中文',id='board-test',reply='msg'))
+            args=call.call_args.args[0]
+            self.assertEqual(args[-10:],['room-test','--from','human','--body','-','--message-id','board-test','--no-notify','--reply-to','msg'][-10:])
+            self.assertEqual(call.call_args.kwargs['input'],'@local\n中文')
+
+if __name__=='__main__':
+    unittest.main()

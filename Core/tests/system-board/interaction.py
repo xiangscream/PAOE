@@ -1,0 +1,150 @@
+"""Offline interaction check against disposable vaults. No external network or user data."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
+from playwright.sync_api import sync_playwright,expect
+
+core=Path(__file__).resolve().parents[2]
+board=core/'obsidian/system-board'
+sys.path.insert(0,str(core/'tests/board'))
+from verify import fixture
+sys.path.insert(0,str(board))
+
+def run(root,browser):
+    from reader import Reader,layout
+    from paos_todo import update_task
+    reader=Reader(root/'.paos/installation.json')
+    layout.FILE=root/'layout.json'
+    for i,who in enumerate(['S901','S902','S911']):
+        pid='2101' if i<2 else '2102'
+        home=dict(home_id=who,home_kind='project_agent',project_id=pid,
+                  home_path=str(root/('项目 '+pid)/'Workstations'/who))
+        update_task(home,'copy',present='project:2101/Works/topic.md')
+        (Path(home['home_path'])/'mailbox').mkdir()
+    host=root/'test.html'
+    host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh"></div></body>')
+    p=browser.new_page(offline=True,viewport=dict(width=1440,height=900))
+    p.set_default_timeout(4000)
+    errors=[]
+    p.on('pageerror',lambda e:errors.append(str(e)))
+    p.goto(host.as_uri())
+    lost=[]
+    messages=[dict(seq=1,id='m1',body='讨论原话',sender_id='S901')]
+    def ask(op,value=None):
+        if op=='cat':return dict(messages=messages) if value else dict(rooms=[dict(title='演练',message_count=1,id='room-test')])
+        if op=='cat_post':
+            assert value['room']=='room-test' and value['reply']=='m1'
+            messages.append(dict(seq=2,id=value['id'],body=value['body'],sender_id='human'))
+            return dict(ok=True)
+        if op=='feedback' and value['text'] in ('投递前中断','提醒前中断'):
+            from unittest.mock import patch
+            step='send_mail_source' if value['text']=='投递前中断' else 'request_mail_activation'
+            with patch('feedback.'+step,side_effect=OSError('failed')):
+                return reader.request(op,value)
+        if op=='feedback' and value['text']=='模拟丢回执':
+            reader.request(op,value)
+            lost.append(value['id'])
+            raise OSError('响应中断')
+        if op=='measure':return layout.patch(measured=value,path=layout.FILE)
+        if op=='place':return layout.patch(move=[value[k] for k in ('id','x','y')],path=layout.FILE)
+        return reader.request(op,value)
+    p.expose_function('ask',ask)
+    files={f.name:f.read_text(encoding='utf8') for f in board.iterdir() if f.suffix in ('.js','.css')}
+    snap=reader.snapshot()
+    p.evaluate("""({files,snap})=>{
+       const load=name=>{const mod={};Function('module',files[name])(mod);return mod.exports}
+       const shadow=document.querySelector('#root').attachShadow({mode:'open'})
+       const style=document.createElement('style');style.textContent=files['style.css']+files['card.css'];shadow.append(style)
+       window.board=load('canvas.js')(shadow,{cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
+       board.update(snap)
+    }""",dict(files=files,snap=snap))
+    card=p.locator('[data-node="work:2101/Works/topic.md"]')
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text('S901 · S902 · S911')
+    card.locator('button').click()
+    checks=p.locator('.audience input')
+    expect(checks).to_have_count(6)
+    expect(p.locator('.audience input:checked')).to_have_count(0)
+    box=p.locator('textarea')
+    box.fill('保留开头')
+    p.get_by_text('仅记录',exact=True).click()
+    expect(p.locator('.comment')).to_contain_text('已留注')
+    assert not list(root.glob('项目 */Workstations/*/mailbox/*.md'))
+    checks.nth(2).check()
+    checks.nth(4).check()
+    checks.nth(5).check()
+    for i in range(2):
+        box.fill('改第二页')
+        p.locator('.primary').click()
+        expect(box).to_have_value('')
+        expect(p.locator('.comment')).to_contain_text('S911 · 已入箱 · 提醒已登记')
+    assert len(list(root.glob('项目 */Workstations/*/mailbox/*.md')))==4
+    assert not list(root.glob('项目 */Workstations/S901/mailbox/*.md'))
+    expect(p.locator('.comment details')).to_have_count(3)
+    p.get_by_text('全选',exact=True).click()
+    expect(p.locator('.audience span label:first-child input:checked')).to_have_count(3)
+    p.get_by_text('清空',exact=True).click()
+    expect(p.locator('.audience input:checked')).to_have_count(0)
+    if len(sys.argv)>1:p.screenshot(path=sys.argv[1])
+    p.get_by_text('关闭',exact=True).click()
+    card.locator('button').click()
+    checks.first.check()
+    box.fill('保留一段草稿')
+    p.get_by_text('关闭',exact=True).click()
+    card.locator('button').click()
+    expect(box).to_have_value('保留一段草稿')
+    expect(checks.first).to_be_checked()
+    box.fill('模拟丢回执')
+    p.locator('.primary').click()
+    expect(p.locator('.comment')).to_contain_text('原意见已经保存')
+    expect(box).to_have_value('')
+    expect(p.locator('.comment details')).to_have_count(4)
+    assert len(lost)==1 and len(list(root.glob('项目 */Workstations/*/mailbox/*.md')))==5
+    # A request interrupted before first delivery can be repaired from the note.
+    checks.first.check()
+    checks.nth(1).check()
+    for message,repair in [('投递前中断','原号补缺'),('提醒前中断','只补提醒 S901')]:
+        box.fill(message)
+        p.locator('.primary').click()
+        expect(box).to_have_value('')
+        entry=p.locator('.comment details').first
+        entry.locator('summary').click()
+        entry.get_by_text('查原号',exact=True).click()
+        p.get_by_text(repair,exact=True).click()
+        expect(p.locator('.comment')).to_contain_text('S901 · 已入箱 · 提醒已登记')
+    p.get_by_text('关闭',exact=True).click()
+    person=p.locator('[data-node="S901"] .main')
+    person.click(button='right')
+    p.get_by_text('选择参考',exact=True).click()
+    p.get_by_text('技能',exact=True).click()
+    p.get_by_text('示例技能',exact=True).click()
+    p.get_by_text('附到原话',exact=True).click()
+    expect(p.locator('.panel input[placeholder]')).to_have_value('示例技能 · example.md')
+    p.locator('.panel textarea').fill('私信原话')
+    p.get_by_text('发送留言',exact=True).click()
+    expect(p.locator('.panel')).to_contain_text('S901 · 已入箱')
+    p.get_by_text('关闭',exact=True).click()
+    p.locator('[data-node="S902"] .main').click(modifiers=['Control'])
+    person.locator('button[aria-expanded]').click()
+    p.locator('[data-node="S901"] .detail').get_by_text('邀请加入',exact=True).first.click()
+    p.locator('.panel textarea').fill('一起检查')
+    p.get_by_text('发送加入协作',exact=True).click()
+    expect(p.locator('.panel')).to_contain_text('S902 · 已入箱')
+    p.get_by_text('关闭',exact=True).click()
+    p.get_by_role('button',name='CAT',exact=True).click()
+    p.locator('.panel article button').first.click()
+    p.get_by_text('回复',exact=True).click()
+    p.locator('.panel textarea').fill('回复原消息')
+    p.get_by_text('发送到原房间 · 不提醒',exact=True).click()
+    expect(p.locator('.panel')).to_contain_text('已在原房间读到第 2 条')
+    assert len(messages)==2
+    print('PASS receipt and reminder repair, reference picker, contact, invite, CAT reply (mock room)')
+    assert not errors,errors
+    print('PASS shared work, three people, no default, note only, two comments, one reminder target, select and clear all, draft and lost receipt')
+    p.close()
+
+if __name__=='__main__':
+    with TemporaryDirectory() as tmp,sync_playwright() as pw:
+        browser=pw.chromium.launch()
+        try:run(fixture(Path(tmp)),browser)
+        finally:browser.close()
