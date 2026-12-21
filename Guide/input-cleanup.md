@@ -2,7 +2,7 @@
 
 普通交接清理后，发件人用 `paos mail status <项目> <消息号>` 查看每位收件人的原认领工位、任务号与保留位置。没有认领依据的旧记录留空。已清理、撤回或替代都不代表该任务通过验收。
 
-分工在主线 TODO 登记。用 `paos task link <主责工位> <主线号> --assign <成员工位>/<任务号>` 关联已有任务。两端用 `paos mail task-status <项目> <工位> <任务号> --links` 查明确分工和反向引用。普通通信与发信跟踪不建立分工。直接分工允许清理已办普通信，成员任务在所有主线解除依赖前继续保留。主线办结后用同一参数执行 `task unlink`。以委托信本身为分工依据时，须保留该信到解除关联。
+分工在主线 TODO 登记。用 `paos task link <主责工位> <主线号> --assign <成员工位>/<任务号>` 关联已有任务。两端用 `paos mail task-status <项目> <工位> <任务号> --links` 查明确分工和反向引用。普通通信与发信跟踪不建立分工。直接分工允许清理已办普通信，成员任务在所有主线解除依赖前继续保留。主线办结后用同一参数执行 `task unlink`。中途改派，先关联已接手的新任务，再用 `task unlink <主责工位> <主线号> --assign <原成员>/<原任务> --replaced-by <新成员>/<新任务>`。以委托信本身为分工依据时，须保留该信到解除关联。
 
 已[切换收件库](../UPGRADE.md#0337-收件记录迁移)的工位通过 `paos mail read <project> <self> <MID>` 读原信，用 `paos attention source-status <project> <self> --source-kind mail --source-ref <MID>` 核对处理状态。旧文件路径可用于原任务定位。文件浏览器无法直接打开这些旧路径。新任务引用 `mail:<MID>`。独有原话、业务决定和成果归入已有主题页，画板关系沿 TODO 维护。普通交接无需另建笔记。
 
@@ -11,7 +11,7 @@
 ## 在原完成入口一次交清
 
 - 本信办完用 `paos mail result <project> <self> <MID> --result "本信结论与成果位置"`。无论任务最初如何建立，都按这封信的实际结果办理。本信处理完仍有工作，沿原任务继续。若这封回复也代表整项已经完成，在本次结果命令上加 `--close-task`，需要指定主成果时同时传 `--artifact-ref`。已经办过的信不重复提交，之后单独结束任务用 `task accept`。
-- 已有普通 Task 或按原 Human 决定验收的整体事项：原 `paos task accept <self> --task <TaskID> --artifact <成果> --basis <依据> --remaining <剩余事项>`。原审批和 CAT 合同保持，不重复验收。
+- 已有普通 Task 或按原 Human 决定验收的整体事项：原 `paos task accept <self> --task <TaskID> --artifact <成果> --basis <依据> --remaining <剩余事项>`。普通自验也可引用本任务 `stage:交付号`、`session:会话`、HTTPS 链接或 `fact:已核事实`。需人工批准时仍核原决定及版本。
 - 安装级 Rooter 复用 `mail rooter-result` 的相同清理参数。
 
 整项验收后按已办范围评估输入清理。未传 `--preserved-ref` 时，使用 Task 的 `artifact_ref`；`task accept` 使用本次已核成果。自动成果须为本项目内可读文件，Rooter另可读已登记Project。缺失或不可读时业务照常完成、输入保留，回执说明原因及正式 `input-cleanup` 补办命令，无需重做验收。
