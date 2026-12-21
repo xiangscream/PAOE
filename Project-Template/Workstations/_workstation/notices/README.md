@@ -90,7 +90,7 @@ python notices/antigravity.py --installation-file '<安装描述绝对路径>' -
 
 脚本创建本人独立项目、空权限表和 Sidecar 配置，启用后等待宿主登记，核对唯一目标和回环监听，再通过正式绑定入口登记并回读当前绑定。若 15 秒内没有登记，先核宿主日志和配置。遇到旧会话、已停用、STOP 或登记冲突，交维护人确认。验收时只发一封新信。
 
-回读 `runtime=antigravity`、`native_session_id` 和 STOP，再按本页 [使用与验收](#使用与验收) 发一封测试信，核对原 App 会话实读回告。复工时回到同一个 App 会话。App 重新加载时端口可以变化，Contact 继续读取固定路径下的登记。登记缺失或拒连时查本人 Sidecar 的启用状态和 `sidecar_data/<ID>/logs/`。提醒已受理但没有回告时，沿原信和 `sidecar_data/<ID>/events/` 核对。
+回读 `runtime=antigravity`、`native_session_id` 和 STOP，再按本页 [使用与验收](#使用与验收) 核对同一封验收信，核对原 App 会话实读回告。复工时回到同一个 App 会话。App 重新加载时端口可以变化，Contact 继续读取固定路径下的登记。登记缺失或拒连时查本人 Sidecar 的启用状态和 `sidecar_data/<ID>/logs/`。提醒已受理但没有回告时，沿原信和 `sidecar_data/<ID>/events/` 核对。
 
 #### 原会话开工与续工
 
@@ -146,14 +146,38 @@ print(matches[0][0])
 
 各 Harness 均先核对原会话、STOP 与接收状态。Codex 核进程和应用连接，OpenCode 核服务及目标目录，DSH 核心跳，Antigravity 核独占目标及回环监听。
 
-入职验收：同事发一条 Mail → 本人收到提醒 → 实读原信 → 更新 TODO、处理 Notice → 回告 → 恢复原会话并接续。配置存在、提醒受理、实际消费分别记录；四项入职要求完成后勾选 `ONBOARD`。
+### 发件人只发一封验收信
 
-需要验收实读时，发信方可用一次试投，标记只放在正文。收件人用 `paos inbox <项目ID> <本人S号>` 找到这封信，用 `paos mail read <项目ID> <本人S号> <消息ID>` 打开原信，再回告标记与原会话 ID。发件人按原号核对 read_at 与回告，把请求号、标记、目标和时间写入验收记录。缺少本人回告时，ONBOARD 保持待验。
+先确认收件人已在原会话配置并启用接收器。标记只放在正文。若已有符合要求的验收信，沿原消息号继续，跳过发信步骤。发件人保留消息号和原生请求号，不把标记另发给收件人。
 
 ```powershell
 $readMarker = 'PAOE-READ-' + [guid]::NewGuid().ToString('N')
 $testMid = 'wake-onboard-' + [guid]::NewGuid().ToString('N')
-paos agent send '<发信方项目ID>' --to '<接收人S号>' --sender-kind agent --sender-id '<发信人S号>' --subject '唤醒入职试投' --body "请打开这封原信，并回告标记 $readMarker" --message-id $testMid --remind
+paos agent send '<发信方项目ID>' --to '<接收人S号>' --sender-kind agent --sender-id '<发信人S号>' --subject '唤醒入职试投' --body "请在原会话实读，登记已读并认领到入职任务，回告标记 $readMarker 和原会话 ID。" --message-id $testMid --remind
 ```
 
-保留原 Session、模型和 STOP；状态未知或提醒结果不明时查原信，不自动重发。`notice-*.md` 是消息记录；本页和脚本不算待处理 Notice。
+### 收件人在原会话实读并回告
+
+跨项目时用收件方的项目号。原工位没有 ONBOARD 时，先核对已有的入职任务号，用它替换下方 ONBOARD。发现原信已被认领时先核对归属，不改挂其他任务。把尖括号内的值替换为实际值。用 `paos inbox` 找到原号，打开正文后再登记已读。查看列表或打开正文都不会自动写入 `read_at`。
+
+```powershell
+$project = '<收件方项目ID>'
+$me = '<本人S号>'
+$mid = '<原消息ID>'
+paos inbox $project $me
+paos mail read $project $me $mid
+$source = paos --json attention source-status $project $me --source-kind mail --source-ref $mid | ConvertFrom-Json
+paos attention read $project $me $source.notice.notice_id
+paos mail claim $project $me $mid --task ONBOARD
+paos attention source-status $project $me --source-kind mail --source-ref $mid
+```
+
+确认 `notice.read_at` 有值且 `notice.claim_task_ref` 为 `ONBOARD`。回信写明从正文读到的标记和本人原会话 ID。
+
+```powershell
+paos mail reply $project $me $mid --message-id "reply-$mid" --body '验收标记 <正文标记>，原会话 <会话ID>'
+```
+
+发件人用发信项目号查 `paos mail status <发信方项目ID> <原消息ID>`，再打开回信核对标记和会话 ID。登记已读、原生受理或已认领均不能单独证明本人实读。双方核对通过且入职四项都完成后，收件人按原号办结验收信，再完成入职任务。没有匹配的回告就保留待验。
+
+保留原 Session、模型和 STOP。状态未知或提醒结果不明时查原信，不自动重发。`notice-*.md` 是消息记录；本页和脚本不算待处理 Notice。
