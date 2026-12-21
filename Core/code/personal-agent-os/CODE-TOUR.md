@@ -108,6 +108,29 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_mint.py -k waiting_
 python -B -X utf8 -m unittest discover -s Core/tests -p test_mint.py -k contact_stop
 ```
 
+## 不开画板，怎样从一条分工定位到另一库的作品
+
+以下是隔离用例。旧版解析器不认识跨库 Present，等读写两端升级后再把新地址写进在用 TODO。
+
+```text
+paos task update 3002-s001 X --present "project:3003/Works/cut%20one.html?mode=show#scene-2"
+paos --json task lines 2001 --cross-project
+```
+
+2001 的 INDEX 已列出主线 `2001-s009/W`。负责人在 W 上明确关联 `3002-s001/X`。查询沿这条关系读到成员任务，返回三个不同位置。
+
+| 字段 | 本例值 | 用处 |
+| --- | --- | --- |
+| `lines[0].project` | `2001` | 主线来自哪个 INDEX |
+| `lines[0].links[0].project` | `3002` | 成员的任务在哪个库 |
+| `links[0].member.present_target` | `state=local`，`project=3003`，`path=Works/cut one.html`，`query=mode=show`，`fragment=scene-2` | 从登记库根打开原件。路径已解码，查询和锚点单独保留 |
+
+[project_lines](scripts/paos_task_links.py) 只读一份 INDEX 和直接引用的任务，不查邮件。省略 `--cross-project` 保持单库范围。加此选项时，主任务与成员都返回实际所属库，填写 Present 后才有 `present_target`。单个成员读不到时关系保留为 `unverified`。安装级 Rooter 的任务项目号为空。
+
+单项刷新可调用同模块的 `present_target(installation, project, locator)`。相对路径沿任务所属库，显式 `project:项目号/路径` 沿目标登记库。HTTPS 返回 `external` 和原 URL。文件不可定位返回 `unavailable`。查摘要不读媒体或导航文档，也不会选择第一个链接。见[三库用例](../../tests/test_task_links.py)。
+
+**意见与提醒分开。** 只留批注时跳过通信。要送信时调用 `attention send`，指定业务项目、原消息号和完整收件名单，省略 `--activate`。用 `mail status` 核对。缺件按原号、原正文和原名单补齐。无人需要提醒时跳过整个 `attention notify`，省略 `--agent` 会选择原名单全员。有人需要提醒才逐个指定已送达的 `--agent`。登记提醒、原生受理和业务接手分开查。[跨库定向用例](../../tests/test_mail_installation_scope.py) · [部分送达用例](../../tests/test_history_archive.py)
+
 ## 画板究竟读到了什么
 
 从[画板读取程序](../../obsidian/board/read.py)的 `snapshot` 进入。`TEAM` 提供角色，[project_lines](scripts/paos_task_links.py) 从 `INDEX` 的主线定位到工位和任务号，再依任务里的指针取分工。`Present` 是持续更新的展示入口，`Artifact` 是任务主成果。单次交付的材料沿阶段号查。关闭画板后，仍然可以沿原文件和 CLI 继续。

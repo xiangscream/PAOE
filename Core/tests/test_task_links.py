@@ -230,6 +230,69 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.lines(index)["lines"],[])
         self.assertEqual(self.lines(f"## 当前主线\n## 历史\n- **{A}/X** · Past")["lines"],[])
 
+    def test_cross_project_lines_keep_three_distinct_projects_and_do_not_load_the_file(self):
+        import json
+        lead = self.register_other_project()
+        index = self.f.root / "another" / "INDEX.md"
+        index.write_text(f"## 当前主线\n- **{lead}/W** · Draft", encoding="utf8")
+        media_root = self.f.root / "media"
+        (media_root / "Works").mkdir(parents=True)
+        file = media_root / "Works" / "cut one.html"
+        file.write_text('<a href="ignored.html">Other</a>', encoding="utf8")
+        registration = dict(self.f.project, id="3003", homes=["S090"],
+                            coordinator_home_id="S090", root_path=str(media_root))
+        (self.f.records / "3003.json").write_text(json.dumps(registration), encoding="utf8")
+        self.change("--assign", A+"/X", home=lead, task="W")
+        self.change("--wait-for", A+"/X", home=lead, task="W", condition="Read this cut")
+        locator = "project:3003/Works/cut%20one.html?mode=show#scene-2"
+        self.call("task", "update", A, "X", "--present", locator)
+        self.assertEqual(self.call("task", "lines", "2001")["lines"][0]["links"], [])
+        original_open = Path.open
+
+        def checked_open(path, *args, **kwargs):
+            if path == file:
+                raise AssertionError("Summary must not open media")
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", checked_open), patch("paos_task_links.mail_record",
+                side_effect=AssertionError("Must not derive assignments from mail")):
+            line, = self.call("task", "lines", "2001", "--cross-project")["lines"]
+        self.assertEqual(line["task"]["project"], "2001")
+        edge, = line["links"]
+        self.assertEqual((edge["project"], edge["kinds"], edge["conditions"]),
+                         ("3002", ["assign", "wait"], ["Read this cut"]))
+        self.assertEqual(edge["member"]["present"], locator)
+        self.assertEqual(edge["member"]["present_target"],
+                         dict(state="local", project="3003", path="Works/cut one.html",
+                              query="mode=show", fragment="scene-2"))
+        file.unlink()
+        (self.f.vault / "Works").mkdir(exist_ok=True)
+        (self.f.vault / "Works" / file.name).write_text("Wrong project", encoding="utf8")
+        line, = self.call("task", "lines", "2001", "--cross-project")["lines"]
+        self.assertEqual(line["links"][0]["member"]["present_target"]["state"], "unavailable")
+
+    def test_cross_project_unavailable_peer_does_not_hide_a_local_assignment(self):
+        outside = self.register_other_project()
+        self.change("--assign", outside+"/W")
+        self.change("--assign", B+"/X")
+        (self.f.vault / "INDEX.md").write_text(f"## 当前主线\n- **{A}/X** · Main", encoding="utf8")
+        (self.f.root / "another").rename(self.f.root / "offline")
+        line, = self.call("task", "lines", "3002", "--cross-project")["lines"]
+        self.assertEqual([(edge["home"], edge["state"]) for edge in line["links"]],
+                         [(outside, "unverified"), (B, "linked")])
+
+    def test_cross_project_present_keeps_anchors_and_rejects_ambiguous_roots(self):
+        from paos_task_links import present_target
+        for value in ("project:3002/../out", "project:3003/%2e%2e%5cout", "project:3002/C:/out",
+                      "project://3003/demo", "project:3003//out", "project:3003", "project:9999/file"):
+            self.call("task", "update", A, "X", "--present", value, ok=False)
+        for fragment in ("chapter-one", "chapter-two"):
+            item = present_target(self.f.install, "3002", "proof.md#" + fragment)
+            self.assertEqual((item["state"], item["project"], item["fragment"]), ("local", "3002", fragment))
+        url = "https://example.org/file?x=1#cut"
+        self.assertEqual(present_target(self.f.install, "3002", url), dict(state="external", url=url))
+        self.assertEqual(present_target(self.f.install, "3002", "project:3003/proof.md")["state"], "unavailable")
+
     def test_lines_and_single_update_use_the_host_path_without_rewriting_registration(self):
         import json
         import os

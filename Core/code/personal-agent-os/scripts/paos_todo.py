@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import SplitResult, unquote, urlsplit
 
 TODO_SCHEMA = "paos-todo/v4"
 TASK_SCHEMA = "paos-todo-task/v1"
@@ -93,6 +94,27 @@ def _guidance_fields(item, name):
             for key in GUIDANCE_FIELDS if key in item}
 
 
+def split_present(locator: str) -> tuple[str, SplitResult]:
+    """解析作者给出的展示地址，不查库、不打开文件。空项目号表示沿用任务所属库。"""
+    address = urlsplit(locator)
+    if address.scheme == "https":
+        if not address.hostname or address.username is not None:
+            _bad("呈现链接须有主机名且不能包含用户信息。")
+        return "", address
+    project = ""
+    path = address.path
+    if address.scheme == "project":
+        project, sep, path = path.partition("/")
+        if not sep or not re.fullmatch(r"[123][0-9]{3}", project):
+            _bad("跨库呈现入口请用 project:项目号/相对路径。")
+    elif address.scheme:
+        _bad("呈现入口须用项目相对路径、project:项目号/相对路径或 HTTPS。")
+    local = unquote(path).replace("\\", "/")
+    if address.netloc or not local or local.startswith("/") or ".." in local.split("/") or ":" in local:
+        _bad("呈现入口不能越出项目。")
+    return project, address._replace(path=local)
+
+
 def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(task, dict):
         _bad("任务必须是对象。")
@@ -112,15 +134,7 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
         _bad("任务正文不能嵌入任务头、顶级标题或工具字段。")
     present = _scalar(task.get("present", ""), "task.present")
     if present:
-        from urllib.parse import unquote, urlsplit
-        address = urlsplit(present)
-        if address.scheme:
-            if address.scheme != "https" or not address.hostname or address.username is not None:
-                _bad("呈现入口须用项目相对路径或 HTTPS 链接。")
-        else:
-            local = unquote(address.path).replace("\\", "/")
-            if address.netloc or not local or local.startswith("/") or ".." in local.split("/") or ":" in local:
-                _bad("呈现入口不能越出项目。")
+        split_present(present)
     notify = task.get("notify_after") or []
     if not isinstance(notify, list):
         _bad("notify_after 必须是对象列表。")

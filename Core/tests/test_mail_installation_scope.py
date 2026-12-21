@@ -53,6 +53,30 @@ class MailInstallationScopeTests(unittest.TestCase):
             sender_kind='agent',sender_id='S010',message_id=mid,request_activation=False,
             installation_path=b['install'])
 
+    def test_cross_project_silent_send_then_notify_only_the_selected_recipient(self):
+        b = self.explicit
+        mid = "review-01"
+
+        def activation(who):
+            home = resolve_home_by_registry(who, installation_file=str(b["install"]))
+            result = read_source_status(home_ref=home, source_kind="mail", source_ref=mid,
+                                        installation_file=str(b["install"]))
+            return result["notice"].get("activation_requested_at")
+
+        first = self.send(mid)
+        self.assertFalse(first["runtime_wake_performed"])
+        self.assertFalse(activation("S020"))
+        self.assertFalse(activation("rooter-001"))
+        # Replay uses the original recipients. A notification selects a subset.
+        self.send(mid)
+        self.assertFalse(activation("S020"))
+        self.assertFalse(activation("rooter-001"))
+        result = request_mail_activation(root=Path(b["project"]["root_path"]), project=b["project"],
+                                         message_id=mid, agents=["S020"], installation_path=b["install"])
+        self.assertFalse(result["runtime_wake_performed"])
+        self.assertTrue(activation("S020"))
+        self.assertFalse(activation("rooter-001"))
+
     def test_external_send_status_and_notify_stay_in_explicit_installation(self):
         a,b=self.default,self.explicit;before=self.snapshot(a['base'])
         sent=self.send();self.assertFalse(sent['runtime_wake_performed'])
