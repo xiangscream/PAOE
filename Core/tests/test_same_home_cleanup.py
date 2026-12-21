@@ -295,7 +295,7 @@ class SameHomeCleanupTests(unittest.TestCase):
         task = self.f.call('mail', 'claim', '3003', self.old, self.mid)[1]['task_id']
         self.migrate()
         result = self.f.call('mail', 'result', '3003', self.current, self.mid,
-                             '--result', 'Finished', '--artifact-ref', 'result.md')[1]
+                             '--result', 'Finished', '--close-task', '--artifact-ref', 'result.md')[1]
         self.assertEqual(result['task_id'], task)
         self.assertTrue(result['cleanup']['complete'])
         self.assertEqual(result['cleanup']['items'][0]['state'], 'deleted')
@@ -303,6 +303,7 @@ class SameHomeCleanupTests(unittest.TestCase):
     def test_default_task_accept_uses_original_read_and_claim(self):
         task = self.f.call('mail', 'claim', '3003', self.old, self.mid)[1]['task_id']
         self.migrate()
+        self.f.call('mail', 'result', '3003', self.current, self.mid, '--result', 'handled')
         result = self.f.call('task', 'accept', self.current, '--task', task,
             '--artifact', 'result.md', '--basis', 'result.md', '--remaining', 'none')[1]
         self.assertTrue(result['task_done'] and result['cleanup']['complete'])

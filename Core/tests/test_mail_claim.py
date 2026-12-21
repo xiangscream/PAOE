@@ -102,7 +102,7 @@ class MailClaimTests(unittest.TestCase):
         self.assertEqual(task["state"], "doing")
         self.assertEqual(todo["current"]["waiting"], "T-EXIST plus other work")
 
-    def test_new_task_and_result_resolve_waiting_without_new_mail(self):
+    def test_explicit_completion_preserves_waiting_without_new_mail(self):
         claimed = self._cli("mail", "claim", "1001", "S032", "claim-source-001")
         task_id = claimed["task_id"]
         todo = parse_todo((self.project_root / "Workstations/S032/TODO.md").read_text(encoding="utf-8"))
@@ -115,13 +115,13 @@ class MailClaimTests(unittest.TestCase):
         before = len(list((self.project_root / "Workstations/S032/mailbox").glob("*.md")))
         result = self._cli("mail", "result", "1001", "S032",
                            "claim-source-001", "--task", task_id,
-                           "--result", "已处理并交付")
+                           "--result", "已处理并交付", "--close-task")
         self.assertEqual(result["task_state"], "done")
         todo = parse_todo((self.project_root / "Workstations/S032/TODO.md").read_text(encoding="utf-8"))
         task = next(item for item in todo["tasks"] if item["id"] == task_id)
         self.assertEqual(task["state"], "done")
         self.assertEqual(task["result"], "已处理并交付")
-        self.assertEqual(todo["current"]["waiting"], "")
+        self.assertEqual(todo["current"]["waiting"], task_id)
         self.assertEqual(result["notice"]["state"], "handled")
         self.assertEqual(before, len(list((self.project_root / "Workstations/S032/mailbox").glob("*.md"))))
 

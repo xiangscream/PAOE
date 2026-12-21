@@ -34,10 +34,49 @@ class DefaultCompletionTests(unittest.TestCase):
     def task(self, task_id):
         return next(t for t in read_todo(self.home / 'TODO.md')['tasks'] if t['id'] == task_id)
 
+    def test_five_claimed_letters_only_finish_the_named_source(self):
+        task = self.claim()
+        others = [f"follow-{i}" for i in range(4)]
+        for mid in others:
+            self.fixture.send(mid, done=False)
+            self.f.call("mail", "claim", "3002", "3002-s002", mid, "--task", task)
+        path = self.home / "TODO.md"
+        doc = read_todo(path)
+        item = next(t for t in doc["tasks"] if t["id"] == task)
+        item.update(result="Main result", artifact_ref="out.md", plan="Finish the whole task")
+        doc["current"].update(waiting="another review", inflight="export")
+        path.write_text(render(doc), encoding="utf8")
+        before = path.read_bytes()
+        result = self.finish("--artifact-ref", "chapter.md")
+        self.assertEqual(result["task_state"], "doing")
+        self.assertEqual(path.read_bytes(), before)
+        # Explicitly accepting the whole task must still protect unresolved letters.
+        accepted = self.f.call("task", "accept", "3002-s002", "--task", task,
+            "--artifact", "out.md", "--basis", "out.md", "--remaining", "none")[1]
+        self.assertTrue(accepted["task_done"])
+        self.assertFalse(accepted["cleanup"]["complete"])
+        self.assertIsNotNone(read_deleted(self.home, "mail", self.mid))
+        for mid in others:
+            mail = self.f.call("mail", "read", "3002", "3002-s002", mid)[1]
+            self.assertEqual(mail["notice"]["state"], "pending")
+            self.assertTrue(mail["notice"]["claimed"])
+            self.assertIsNone(read_deleted(self.home, "mail", mid))
+
+    def test_explicit_close_does_not_clean_other_handled_letters(self):
+        task = self.claim()
+        self.fixture.send("followup", done=False)
+        self.f.call("mail", "claim", "3002", "3002-s002", "followup", "--task", task)
+        self.f.call("mail", "result", "3002", "3002-s002", "followup", "--result", "handled")
+        result = self.finish("--close-task", "--artifact-ref", "out.md")
+        self.assertTrue(result["cleanup"]["complete"])
+        self.assertEqual(result["task_state"], "done")
+        self.assertIsNone(read_deleted(self.home, "mail", "followup"))
+        self.assertEqual(self.f.call("mail", "read", "3002", "3002-s002", "followup")[1]["notice"]["state"], "handled")
+
     def test_mail_default_uses_artifact_and_preserves_source_refs(self):
         task = self.claim()
         refs = self.task(task)['source_refs']
-        result = self.finish('--artifact-ref', 'out.md')
+        result = self.finish('--close-task', '--artifact-ref', 'out.md')
         self.assertEqual(result['task_state'], 'done')
         self.assertTrue(result['cleanup']['complete'])
         self.assertFalse((self.home / 'mailbox' / (self.mid + '.md')).exists())
@@ -49,7 +88,7 @@ class DefaultCompletionTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.mid = 'explicit-' + str(len(flag))
                 self.claim()
-                result = self.finish('--artifact-ref', 'missing.md', '--preserved-ref', 'out.md', *flag)
+                result = self.finish('--close-task', '--artifact-ref', 'missing.md', '--preserved-ref', 'out.md', *flag)
                 self.assertTrue(result['cleanup']['complete'])
                 self.assertEqual(read_deleted(self.home, 'mail', self.mid)['preserved_ref'], 'out.md')
 
@@ -59,7 +98,7 @@ class DefaultCompletionTests(unittest.TestCase):
                 self.mid = 'retained-' + mode
                 task = self.claim()
                 ref = str(self.home / 'mailbox' / (self.mid + '.md')) if mode == 'input' else 'missing.md'
-                result = self.finish(*(() if mode == 'missing' else ('--artifact-ref', ref)))
+                result = self.finish('--close-task', *(() if mode == 'missing' else ('--artifact-ref', ref)))
                 self.assertEqual(result['task_state'], 'done')
                 self.assertEqual(self.task(task)['state'], 'done')
                 self.assertFalse(result['cleanup']['complete'])
@@ -71,6 +110,7 @@ class DefaultCompletionTests(unittest.TestCase):
 
     def test_task_accept_defaults_to_its_verified_artifact(self):
         task = self.claim()
+        self.finish()
         refs = self.task(task)['source_refs']
         args = ('task', 'accept', '3002-s002', '--task', task, '--artifact', 'out.md',
                 '--basis', 'out.md', '--remaining', 'none')
@@ -81,7 +121,7 @@ class DefaultCompletionTests(unittest.TestCase):
 
     def test_completed_deletion_reentry_does_not_require_moved_artifact(self):
         task = self.claim()
-        self.assertTrue(self.finish('--artifact-ref', 'out.md')['cleanup']['complete'])
+        self.assertTrue(self.finish('--close-task', '--artifact-ref', 'out.md')['cleanup']['complete'])
         self.artifact.rename(self.f.vault / 'moved-result.md')
         result = cleanup_task(self.fixture.ref, task)
         self.assertTrue(result['complete'])
@@ -112,7 +152,7 @@ class DefaultCompletionTests(unittest.TestCase):
                 raise PermissionError('Isolated unreadable original')
             return original(path, *args, **kwargs)
         with patch.object(Path, 'open', open_file):
-            result = self.finish('--artifact-ref', 'out.md')
+            result = self.finish('--close-task', '--artifact-ref', 'out.md')
         self.assertEqual(self.task(task)['state'], 'done')
         self.assertFalse(result['cleanup']['complete'])
         self.assertTrue((self.home / 'mailbox' / (self.mid + '.md')).exists())
@@ -125,7 +165,7 @@ class DefaultCompletionTests(unittest.TestCase):
                 durable = self.f.root / area / 'original.md'
                 durable.parent.mkdir()
                 durable.write_text('Preserved original', encoding='utf-8')
-                result = self.finish('--artifact-ref', 'missing.md', '--preserved-ref', str(durable))
+                result = self.finish('--close-task', '--artifact-ref', 'missing.md', '--preserved-ref', str(durable))
                 self.assertTrue(result['cleanup']['complete'])
                 self.assertEqual(read_deleted(self.home, 'mail', self.mid)['preserved_ref'], str(durable))
 
@@ -138,13 +178,14 @@ class DefaultCompletionTests(unittest.TestCase):
                 ref = str(self.home / 'notices/.read' / (notice + '.json'))
             else:
                 ref = 'mail:' + self.mid if mode == 'alias' else str(self.home / 'mailbox' / (self.mid + '.md'))
-            result = self.finish('--artifact-ref', 'out.md', '--preserved-ref', ref)
+            result = self.finish('--close-task', '--artifact-ref', 'out.md', '--preserved-ref', ref)
             self.assertEqual(self.task(task)['state'], 'done')
             self.assertFalse(result['cleanup']['complete'])
             self.assertIn('输入自身', result['cleanup']['items'][0]['error'])
 
     def test_explicit_business_locator_keeps_published_contract(self):
         task = self.claim()
+        self.finish()
         result = self.f.call('task', 'accept', '3002-s002', '--task', task, '--artifact', 'out.md',
             '--basis', 'out.md', '--remaining', 'none', '--preserved-ref', 'https://example.com/authoritative-original')[1]
         self.assertTrue(result['task_done'])
@@ -169,7 +210,7 @@ class DefaultCompletionTests(unittest.TestCase):
         doc = read_todo(path)
         doc['tasks'].append(dict(id='OTHER', title='Other work', state='doing', source_refs=['mail:' + self.mid]))
         path.write_text(render(doc), encoding='utf-8')
-        result = self.finish('--artifact-ref', 'out.md')
+        result = self.finish('--close-task', '--artifact-ref', 'out.md')
         self.assertEqual(result['cleanup']['items'][0]['state'], 'active_dependency')
         self.assertEqual(self.task(task)['state'], 'done')
 
@@ -194,7 +235,7 @@ class DefaultCompletionTests(unittest.TestCase):
                 raise PermissionError('Isolated deletion failure')
             return unlink(path, *args, **kwargs)
         with patch.object(Path, 'unlink', fail_notice):
-            result = self.finish('--artifact-ref', 'out.md')
+            result = self.finish('--close-task', '--artifact-ref', 'out.md')
         self.assertEqual(self.task(task)['state'], 'done')
         self.assertFalse(result['cleanup']['complete'])
         self.artifact.rename(self.f.vault / 'moved-result.md')
@@ -234,7 +275,7 @@ class DefaultCompletionTests(unittest.TestCase):
         self.f.call('agent', 'send', '3002', '--to', 'rooter-001', '--sender-kind', 'agent',
             '--sender-id', '3002-s001', '--subject', 'Rooter work', '--body', 'Input', '--message-id', 'rooter-default')
         claimed = self.f.call('mail', 'rooter-claim', 'rooter-default')[1]
-        result = self.f.call('mail', 'rooter-result', 'rooter-default', '--result', 'Done',
+        result = self.f.call('mail', 'rooter-result', 'rooter-default', '--result', 'Done', '--close-task',
                             '--artifact-ref', str(self.artifact))[1]
         self.assertTrue(result['cleanup']['complete'])
         self.assertEqual(result['task_id'], claimed['task_id'])

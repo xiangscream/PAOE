@@ -196,13 +196,9 @@ def _claim_input(*, home: dict[str, Any], notice: dict[str, Any], message_id: st
     }
 
 
-def _exact_waiting(value: str, task_id: str, message_id: str) -> bool:
-    return value.strip() in {task_id, message_id, _source_ref(message_id)}
-
-
 def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
                 message_id: str, result: str, task_id: str = "",
-                artifact_ref: str = "", closeout_data=None,
+                artifact_ref: str = "", closeout_data=None, close_task: bool = False,
                 recipient_aliases: set[str] | None = None) -> dict[str, Any]:
     resolution = normalize_notice_resolution(result)
     read = attention_read_project_mail_input(
@@ -210,7 +206,7 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
         recipient_aliases=recipient_aliases)
     receipt = _record_result(
         home=read["home"], notice=read["notice"], message_id=message_id, result=result,
-        task_id=task_id, resolution=resolution, artifact_ref=artifact_ref, closeout_data=closeout_data)
+        task_id=task_id, resolution=resolution, artifact_ref=artifact_ref, closeout_data=closeout_data, close_task=close_task)
     if receipt.get("replayed"):
         return receipt
     # 项目回执必须再核对原收件人与别名。Rooter 则只使用已登记的独立工位。
@@ -221,12 +217,13 @@ def result_mail(*, root: Path, project: dict[str, Any], agent_id: str,
 
 
 def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
-                       task_id: str = "", artifact_ref: str = "", closeout_data=None) -> dict[str, Any]:
+                       task_id: str = "", artifact_ref: str = "", closeout_data=None,
+                       close_task: bool = False) -> dict[str, Any]:
     resolution = normalize_notice_resolution(result)
     notice = _rooter_notice(home, message_id)
     receipt = _record_result(
         home=home, notice=notice, message_id=message_id, result=result,
-        task_id=task_id, resolution=resolution, artifact_ref=artifact_ref, closeout_data=closeout_data)
+        task_id=task_id, resolution=resolution, artifact_ref=artifact_ref, closeout_data=closeout_data, close_task=close_task)
     if receipt.get("replayed"):
         return receipt
     handled = handle_notice(
@@ -237,13 +234,12 @@ def result_rooter_mail(*, home: dict[str, Any], message_id: str, result: str,
 
 def _record_result(*, home: dict[str, Any], notice: dict[str, Any], message_id: str,
                    result: str, task_id: str, resolution: str, artifact_ref: str,
-                   closeout_data) -> dict[str, Any]:
-    """先把成果写进接手人的 TODO，再由对应入口登记这封信已办。
+                   closeout_data, close_task: bool = False) -> dict[str, Any]:
+    """登记一封信的结果。仅在负责人显式要求时办结关联任务。
 
-    例子：一项改稿任务收到两封校对意见。办完其中一封只能补进度，不能
-    结束改稿。只有为这封信自动新建的任务才随信办结。重放同一结果只读
-    当前状态，拒绝拿另一份结果覆盖已办记录。原始 result 供人阅读，
-    resolution 是 Notice 用来比较重试的规范值。
+    即使该任务由首封信创建，之后仍可能接入其他工作。默认不改 TODO；
+    Notice 保留本信的处理结果，显式结项只修改对应任务的结果和状态。
+    同一信的重试沿原处理回执，已办后另行结项使用 task accept。
     """
     label = "Rooter Mail" if home["home_kind"] == "rooter" else "Mail"
     if not notice.get("claimed"):
@@ -274,32 +270,21 @@ def _record_result(*, home: dict[str, Any], notice: dict[str, Any], message_id: 
         (task for task in doc.get("tasks") or [] if task["id"] == task_id), None)
     if selected is None:
         raise ValueError(f"接手 Task 不存在：{task_id}")
-    auto_created = bool(notice.get("claim_task_auto_created"))
     changed = False
-    waiting = str(doc["current"].get("waiting", "") or "")
-    if auto_created:
-        if selected.get("state") == "done":
-            if selected.get("result") != result:
+    hints = {}
+    if close_task:
+        if selected["state"] == "cancelled":
+            raise ValueError("已取消的任务不能办结")
+        if selected["state"] == "done":
+            if selected["result"] != result or (artifact_ref and selected["artifact_ref"] != artifact_ref):
                 raise ValueError("接手 Task 已有不同结果，拒绝改写")
         else:
-            selected["state"] = "done"
-            selected["result"] = result
+            selected.update(state="done", result=result)
+            if artifact_ref:
+                selected["artifact_ref"] = artifact_ref
             changed = True
-    elif not selected.get("result"):
-        selected["result"] = result
-        changed = True
-    if artifact_ref and selected.get("artifact_ref") != artifact_ref:
-        selected["artifact_ref"] = artifact_ref
-        changed = True
-    # 等待说明可能还列了别的依赖。只有它完整指向本项时才清空。
-    if _exact_waiting(waiting, task_id, message_id):
-        waiting = ""
-        changed = True
-    hints = {}
-    if changed:
-        doc["current"]["waiting"] = waiting
-        hints = write_todo(todo_path, doc, expected_fingerprint=fingerprint,
-                           closeout_data=closeout_data)
+            hints = write_todo(todo_path, doc, expected_fingerprint=fingerprint,
+                               closeout_data=closeout_data)
     return {
         **hints,
         "schema": "paos-mail-result/v1", "message_id": message_id,

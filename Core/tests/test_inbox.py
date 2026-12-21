@@ -55,7 +55,7 @@ class RecipientMigration(local.MailClaimTests):
         self._cli("mail", "claim", "1001", "S032", "claim-source-001")
         (self.project_root / "done.md").write_text("delivery")
         completed = self._cli("mail", "result", "1001", "S032", "claim-source-001",
-                              "--artifact-ref", "done.md", "--result", "done")
+                              "--artifact-ref", "done.md", "--result", "done", "--close-task")
         self.assertTrue(completed["cleanup"]["complete"], completed["cleanup"])
         for action in ("apply", "rollback"):
             migrate(self.home, self.db, action)

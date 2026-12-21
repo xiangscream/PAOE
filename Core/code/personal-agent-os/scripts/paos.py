@@ -2513,15 +2513,17 @@ def _canonical_identity_and_aliases(
 
 
 def _cleanup_mail_result(result, args, installation):
-    """办完一封信时只评估关联任务。其他依赖或保留条件由清理模块核对。
+    """办完一封信只评估本信。其他输入仍由本人处理。
 
     调用者要分别读取 task_state 和 cleanup。比如成果暂时打不开，
     一项工作可以已经完成，输入仍留在原位等待补足可追溯的去向。
     """
     from paos_input_cleanup import cleanup_completed_task
     from paos_guidance import with_guidance_hint
+    preserved = args.preserved_ref or (args.artifact_ref if not args.close_task else "")
     result["cleanup"] = (cleanup_completed_task(result["home"], result["task_id"],
-                         getattr(args, "preserved_ref", None), installation=installation)
+                         preserved, installation=installation,
+                         message_id=result["message_id"])
                          if result.get("task_state") == "done"
                          else {"complete": False, "state": "task_unfinished", "task_id": result["task_id"]})
     return result if result.get("closeout_hints") else with_guidance_hint(result, "result")
@@ -2559,7 +2561,7 @@ def execute_mail(
             result=text_arg(args.result, "mail result", required=True),
             task_id=str(getattr(args, "task", "") or ""),
             artifact_ref=str(getattr(args, "artifact_ref", "") or ""),
-            closeout_data=guidance_data)}
+            closeout_data=guidance_data, close_task=args.close_task)}
         return _cleanup_mail_result(result, args, installation_path)
     project = registry.read(args.project_id)
     root_raw = str(
@@ -2595,7 +2597,7 @@ def execute_mail(
                     result=text_arg(args.result, "mail result", required=True),
                     task_id=str(getattr(args, "task", "") or ""),
                     artifact_ref=str(getattr(args, "artifact_ref", "") or ""),
-                    closeout_data=guidance_data,
+                    closeout_data=guidance_data, close_task=args.close_task,
                     recipient_aliases=agent_aliases,
                 ),
             }

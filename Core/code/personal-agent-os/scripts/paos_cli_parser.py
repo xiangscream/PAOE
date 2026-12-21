@@ -696,14 +696,14 @@ def _add_mail(sub):
 
     x = mails.add_parser(
         "result",
-        help="Record a result on the claimed Mail's Task and Notice",
+        help="Record one claimed Mail result",
     )
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("message_id")
     x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
     x.add_argument("--task", help="Task ID; omit to use the Task linked by claim")
-    x.add_argument("--artifact-ref", help="Result artifact path or durable ref")
+    x.add_argument("--artifact-ref", help="Preservation locator for this result; sets Task artifact only with --close-task")
 
     x = mails.add_parser(
         "rooter-claim",
@@ -715,14 +715,15 @@ def _add_mail(sub):
 
     x = mails.add_parser(
         "rooter-result",
-        help="Record a result on a claimed Rooter Mail Task",
+        help="Record one claimed Rooter Mail result",
     )
     x.add_argument("message_id")
     x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
     x.add_argument("--task", help="Rooter Task ID; omit to use the linked Task")
-    x.add_argument("--artifact-ref", help="Result artifact path or durable ref")
+    x.add_argument("--artifact-ref", help="Preservation locator for this result; sets Task artifact only with --close-task")
 
     for command in (mails.choices["result"], mails.choices["rooter-result"]):
+        command.add_argument("--close-task", action="store_true", help="Explicitly complete the linked Task")
         command.add_argument("--cleanup-inputs", action="store_true", help="Explicit synonym: completed inputs are evaluated for cleanup by default")
         command.add_argument("--preserved-ref", help="Explicit preservation locator; overrides the Task artifact used by default")
 

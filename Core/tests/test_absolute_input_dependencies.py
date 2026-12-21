@@ -117,8 +117,9 @@ class AbsoluteInputDependencyTests(unittest.TestCase):
         before = {p: p.read_bytes() for p in (self.mail, self.notice)}
         if command == 'mail':
             result = self.f.f.call('mail', 'result', '3003', self.f.current, self.f.mid,
-                                  '--result', 'Done', '--artifact-ref', 'result.md')[1]
+                                  '--result', 'Done', '--close-task', '--artifact-ref', 'result.md')[1]
         else:
+            self.f.f.call('mail', 'result', '3003', self.f.current, self.f.mid, '--result', 'handled')
             result = self.f.f.call('task', 'accept', self.f.current, '--task', task,
                                   '--artifact', 'result.md', '--basis', 'result.md', '--remaining', 'none')[1]
         self.assertFalse(result['cleanup']['complete'])

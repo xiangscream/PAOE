@@ -305,7 +305,7 @@ class InputCleanupTests(unittest.TestCase):
         self.send(done=False)
         claimed = self.f.call("mail", "claim", "3002", "3002-s002", "cleanup-test-001")[1]
         result = self.f.call("mail", "result", "3002", "3002-s002", "cleanup-test-001",
-                             "--result", "delivered", "--cleanup-inputs", "--preserved-ref", "Works/out.md")[1]
+                             "--result", "delivered", "--close-task", "--cleanup-inputs", "--preserved-ref", "Works/out.md")[1]
         self.assertEqual(result["task_state"], "done")
         self.assertTrue(result["cleanup"]["complete"])
         task = next(t for t in read_todo(self.home / "TODO.md")["tasks"] if t["id"] == claimed["task_id"])
@@ -340,6 +340,7 @@ class InputCleanupTests(unittest.TestCase):
         task_id = self.f.call("mail", "claim", "3002", "3002-s002", mid)[1]["task_id"]
         for name in ("out.md", "basis.md"):
             (self.f.vault / name).write_text("Actual artifact", encoding="utf-8")
+        self.f.call("mail", "result", "3002", "3002-s002", mid, "--result", "handled")
         args = ("task", "accept", "3002-s002", "--task", task_id,
                 "--artifact", "out.md", "--basis", "basis.md", "--remaining", "none",
                 "--cleanup-inputs", "--preserved-ref", "out.md")
