@@ -108,6 +108,7 @@ def bind_wakeup(
     driver_name: str,
     driver_config: dict[str, Any] | None = None,
     replace: bool = False,
+    before_bind=None,
     installation_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Store the Contact native target entry (Contact 是唯一 target 事实源）。"""
@@ -154,6 +155,19 @@ def bind_wakeup(
         extension.setdefault("execution_environment", "windows")
         target["extension"] = extension
         target.setdefault("stop_file", previous.get("stop_file") or str(PureWindowsPath(extension["receiver_runtime_file"]).parent / "STOP"))
+    elif target["runtime"] == "antigravity":
+        # A missing locator otherwise fails only after the first reminder is reserved.
+        locator = target.get("runtime_file")
+        if not isinstance(locator, str) or not (
+            Path(locator).is_absolute() or PureWindowsPath(locator).is_absolute()
+        ):
+            raise WakeProblem("wake_antigravity_receiver_config_required",
+                              "请从工位 notices/antigravity.py 配置接收器，runtime_file 需要绝对路径。",
+                              {"agent_id": agent_id})
+        if "token" in target:
+            raise WakeProblem("wake_antigravity_private_grant",
+                              "请使用 contact-target.json，令牌只保留在宿主登记文件中。",
+                              {"agent_id": agent_id})
     elif target["runtime"] == "dsh":
         # The Contact only needs the discovery locator. A private secret must
         # never become target state even if a caller copies it into the config.
@@ -189,6 +203,10 @@ def bind_wakeup(
             elif installation_path is not None:
                 data = effective_data_root(load_installation_descriptor(Path(installation_path)))
                 target["stop_file"] = str(data / "runtime/dsh-context" / agent_id / "STOP")
+    # An onboarding caller may have waited for its host. Check its assumptions
+    # against the current store here, without changing ordinary manual binding.
+    if before_bind is not None:
+        before_bind(targets)
     targets[agent_id] = target
     store = save_native_targets(root, targets, installation_path=installation_path)
     return {

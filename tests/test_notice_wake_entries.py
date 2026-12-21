@@ -143,5 +143,132 @@ class WakeEntryTests(unittest.TestCase):
         self.assertEqual(before,self.snapshot())
 
 
+
+class SidecarOnboardingTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("fixture_agy", MOTHER/"antigravity.py")
+        self.agy = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"wake_entry": unittest.mock.Mock()}):
+            spec.loader.exec_module(self.agy)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.session = "00000000-1234-1234-1234-123456789abc"
+        self.config = self.root/"config/config.json"
+        self.config.parent.mkdir()
+        self.config.write_text('{"sidecars":{"other":{"enabled":true}}}')
+        self.db = self.root/"antigravity/conversations"/(self.session+".db")
+        self.db.parent.mkdir(parents=True)
+        self.db.touch()
+
+    def test_waiting_changes_are_checked_before_contact_write(self):
+        from paos_wakeup import bind_wakeup
+        from paos_contact import load_native_targets
+        install = self.root / "installation.json"
+        install.write_text(json.dumps({"schema": "paos-installation/v1", "source_root": str(SCRIPTS.parent),
+                                      "data_root": str(self.root/"data"),
+                                      "library_roots_config": str(self.root/"libraries.json")}))
+        ref = {"home_id": "S999", "project_id": "3002", "project_root": str(self.root)}
+        fake = (install, {}, SCRIPTS, self.root, ref)
+        root = self.root / ".gemini"
+        root.mkdir(exist_ok=True)
+        self.config.parent.rename(root / "config")
+        self.config = root / "config/config.json"
+        self.db.parent.parent.rename(root / "antigravity")
+        target, runtime = self.agy.register(root, "S999", self.session, SCRIPTS)
+        runtime.parent.mkdir(parents=True)
+        runtime.touch()
+        for case in ("stop", "disabled", "other", "changed"):
+            original = self.config.read_bytes()
+            def change(*args):
+                if case == "stop":
+                    (target.parent/"STOP").touch()
+                elif case == "disabled":
+                    cfg = json.loads(original)
+                    cfg["sidecars"]["paoe-wake-s999"]["enabled"] = False
+                    self.config.write_text(json.dumps(cfg))
+                else:
+                    bind_wakeup(root=self.root, installation_path=install, project_id="3002",
+                                agent_id="S998" if case == "other" else "S999", runtime_id="",
+                                driver_name="antigravity" if case == "other" else "opencode",
+                                driver_config={"runtime_file": str(runtime)}, native_session_id=self.session)
+            with self.subTest(case=case), patch.object(self.agy, "context", return_value=fake), \
+                 patch.object(Path, "home", return_value=self.root), \
+                 patch.object(self.agy, "register", return_value=(target, runtime)), \
+                 patch.object(self.agy, "verify", side_effect=change), \
+                 patch.object(sys, "argv", ["antigravity.py", "--session-id", self.session]):
+                with self.assertRaises(ValueError):
+                    self.agy.main()
+            store = load_native_targets(self.root, installation_path=install) or {}
+            self.assertEqual(store.get("S999", {}).get("runtime"), "opencode" if case == "changed" else None)
+            self.config.write_bytes(original)
+            (target.parent/"STOP").unlink(missing_ok=True)
+            (self.root/"data/contact/native-targets.json").unlink(missing_ok=True)
+
+    def test_missing_grant_never_binds(self):
+        fake = (self.root / "install.json", {}, SCRIPTS, self.root, {"home_id": "S999", "project_id": "3002"})
+        with patch.object(self.agy, "context", return_value=fake), patch.object(self.agy, "register", return_value=(self.config, self.root / "absent.json")), \
+             patch.object(paos_contact, "load_native_targets", return_value={}), \
+             patch.object(sys, "argv", ["antigravity.py", "--session-id", self.session]), \
+             patch.object(self.agy.time, "monotonic", side_effect=[0, 16]), \
+             patch.object(self.agy.subprocess, "run") as run:
+            with self.assertRaises(FileNotFoundError):
+                self.agy.main()
+            run.assert_not_called()
+
+    def test_registration_preserves_peers_and_reuses_project(self):
+        args = (self.root, "S999", self.session, SCRIPTS)
+        target, runtime = self.agy.register(*args)
+        before = self.config.read_bytes()
+        peers = json.loads(before)["sidecars"]
+        self.assertTrue(peers["other"]["enabled"])
+        reg = peers["paoe-wake-s999"]
+        self.assertTrue(reg["enabled"])
+        project = self.config.parent/"projects"/(reg["projectId"]+".json")
+        self.assertEqual(json.loads(project.read_bytes())["sidecar"]["sidecarId"], "paoe-wake-s999")
+        self.assertEqual(json.loads(target.read_bytes())["runtime_file"], runtime.as_posix())
+        self.agy.register(*args)
+        self.assertEqual(before, self.config.read_bytes())
+        (target.parent/"STOP").touch()
+        with self.assertRaises(ValueError):
+            self.agy.register(*args)
+        self.assertEqual(before, self.config.read_bytes())
+
+    def test_missing_app_and_wrong_receiver(self):
+        self.db.unlink()
+        before = self.config.read_bytes()
+        with self.assertRaises(ValueError):
+            self.agy.register(self.root, "S999", self.session, SCRIPTS)
+        self.assertEqual(before, self.config.read_bytes())
+        with self.assertRaises(FileNotFoundError):
+            self.agy.verify(self.db, self.session)
+        self.db.write_text('{"endpoint":"http://127.0.0.1:1","targets":["wrong"],"token":"test"}')
+        with self.assertRaises(ValueError):
+            self.agy.verify(self.db, self.session)
+
+    def test_conflict_before_registration(self):
+        folder = self.config.parent / "sidecars/paoe-wake-s999"
+        folder.mkdir(parents=True)
+        file = folder / "sidecar.json"
+        file.write_text('{"command":"keep"}')
+        before = self.config.read_bytes()
+        with self.assertRaises(ValueError):
+            self.agy.register(self.root, "S999", self.session, SCRIPTS)
+        self.assertEqual(before, self.config.read_bytes())
+        self.assertFalse((folder / "contact-target.json").exists())
+
+    def test_loopback_listener_and_refused_port(self):
+        import socket
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            port = server.getsockname()[1]
+            self.db.write_text(json.dumps({"endpoint":f"http://127.0.0.1:{port}",
+                                           "targets":[self.session], "token":"fixture"}))
+            server.listen()
+            self.agy.verify(self.db, self.session)
+        with self.assertRaises(OSError):
+            self.agy.verify(self.db, self.session)
+
+
 if __name__ == '__main__':
     unittest.main()

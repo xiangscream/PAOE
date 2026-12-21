@@ -45,7 +45,9 @@ def execute(driver: str, args) -> int:
             command += ["--driver-config", str(Path(args.driver_config).expanduser().resolve())]
     else:
         from paos_contact import load_native_targets
-        target = (load_native_targets(Path(ref["project_root"])) or {}).get(ref["home_id"])
+        from paos_wake_delivery import target_for_home
+        targets = load_native_targets(scripts.parent, installation_path=installation)
+        target = target_for_home(targets, ref["home_id"], installation)
         if target and target["runtime"] != driver:
             raise ValueError(f"本工位已绑定 {target['runtime']}；请选择对应脚本。")
         if args.action == "prepare":

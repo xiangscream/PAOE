@@ -271,6 +271,18 @@ class StageOneEntryTests(unittest.TestCase):
         self.assertEqual(agents.read_bytes(), human_edit)
         self.assertEqual(list(agents.parent.glob('.AGENTS.md.staging-*')), [])
 
+    def test_system_init_includes_wake_kit_and_pending_acceptance(self):
+        if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
+            self.skipTest("System distribution only")
+        home = self.new_home()
+        for name in ("contact.py", "CONTACT.md", "STATUS.md", "notices/README.md",
+                     "notices/antigravity.py", "notices/codex.py", "notices/dsh.py",
+                     "notices/opencode.py", "notices/wake_entry.py"):
+            self.assertTrue((home / name).is_file(), name)
+        todo = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))
+        self.assertEqual([(row["id"], row["state"]) for row in todo["tasks"]],
+                         [("T-001", "todo"), ("ONBOARD", "todo")])
+
     def test_initial_todo_routes_to_recovery_without_forcing_all_catalogs(self):
         todo = parse_todo((self.new_home() / "TODO.md").read_text(encoding="utf-8"))
         self.assertEqual(todo["schema"], "paos-todo/v4")

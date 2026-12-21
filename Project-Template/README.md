@@ -24,7 +24,7 @@
 │       ├── ENTRY.md    # 工位运行入口、环境恢复与职责导航
 │       ├── TODO.md     # 唯一生效行动状态机（Pinned / Current / Tasks）
 │       ├── mailbox/    # 接收的 Durable Mail 原件
-│       ├── notices/    # 输入处理记录与唤醒器脚本（README / codex / opencode / dsh / wake_entry）
+│       ├── notices/    # 输入处理记录与唤醒器脚本（README / codex / opencode / dsh / antigravity / wake_entry）
 │       └── Contact     # 本人工位公开联系包（按 OPS 生成）
 └── Archive/            # 库内历史简短导航；大批历史正文置于库外
 ```
@@ -40,7 +40,7 @@
 | [HISTORY](HISTORY.md) | 按业务主题汇总的阶段成果、关键判断与经验 | 由合成人从成员已完成 TODO 和成果归并 |
 | [ENTRY](Workstations/_workstation/ENTRY.md) | 工位环境恢复命令与本人工位导航 | `workstation init` 初始化展开，后续保留人工配置 |
 | [TODO](Workstations/_workstation/TODO.md) | TODO v4 结构规范与样例 | 本人用 `task update` 按号维护打算与成果，用 `attention todo-update` 更新当前一步 |
-| [入职与唤醒说明](Workstations/_workstation/notices/README.md) | 入职四项要求及各 Harness 唤醒配置 | 新工位创建后由创建者带入，保留人工编辑 |
+| [入职与唤醒说明](Workstations/_workstation/notices/README.md) | 入职四项要求及各 Harness 唤醒配置 | 新工位初始化时自动带入，保留人工编辑 |
 
 ---
 
@@ -64,8 +64,7 @@
    paos workstation init '<project-id>' '<本人Sxxx>' --root '<项目根绝对路径>' --objective '<本人目标>'
    ```
    从 0.3.40 起，初始化新工位时先在安装 Data 建好收件库，再开放收件。初始化失败时先排除原因并重试。已有工位重入不切换收件方式，旧工位按[升级说明](../UPGRADE.md#0337-收件记录迁移)检查和迁移。
-4. **补齐入职套件**：
-   将 `notices/` 目录（`README.md`、`codex.py`、`opencode.py`、`dsh.py`、`wake_entry.py`）复制进新工位，并在本人 TODO 合并 `ONBOARD` 任务。
+4. **配置原生提醒**　新工位自动带入联系文件、notices 工具与 ONBOARD。本人沿 notices/README.md 在实际使用的原会话配置、启用并核对接收器。已有工位重入保留原稿。
 5. **入职验证**：
    本人从原会话执行 ENTRY 中的恢复命令，核验方法与工具入口，完成首封 Mail 验收后回告。
 
