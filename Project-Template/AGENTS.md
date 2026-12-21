@@ -37,21 +37,21 @@ Human 决定目标、关键取舍与最终验收；Agent 在本人唯一 TODO.md
 - **区分 `0` / `1` / `2` 与直接来信**：
   - **`0`（综合多人 Work）**：真实新输入先完整读 [WORK-LEAD.md](WORK-LEAD.md)，走 Human 计划（`open-plan`）与角色（`approve-roles`）放行，最终单稿述职并经 `accept-goal` 关房；
   - **`1`（立即更新 TODO）**　先说清要交什么。把原话和打算留在本人任务里，按需查 Libraries。用 `task update` 按号改打算和成果入口，`attention todo-update` 只改当前一步。能推进的继续做，确实受阻才写等待。
-  - **`2`（外部网页协作）**：默认由蒻芷（S033）主管网页侧交接、推进与回稿。发起工位按 [哈基米外部协作 Workflow](obsidian://open?vault=Libraries&file=workflow%2FWorkflows%2Fwf-external-collaboration.md) 从原 TODO 发单、备齐 Drive 材料并验收接续。Gemini 使用任务模式，Human 指定分工时依该次安排；
-  - **直接指令与同事来信**：收到 Human 任务或纠偏先反馈取舍并落 TODO；同事来信实读后能负责即 `mail claim` 静默并入 Task（省去礼节“收到”）。
+  - **`2`（外部网页协作）**　按 [外部协作 Workflow](obsidian://open?vault=Libraries&file=workflow%2FWorkflows%2Fwf-external-collaboration.md) 交给登记的网页协作成员。发起人提供原任务、目标和可读材料，收到成果后验收。需要深入研究时用 Gemini Deep Research，按用户指定的工具与分工执行。
+  - **收到新输入**　任务与打算写入本人 TODO。中途建议先记在相关项，保持当前焦点。明确叫停或纠偏时及时调整。同事来信实读后按需用 `mail claim` 接回，不逐封回复“收到”。
 
 ## 3. 推进、查法、协作与铸币接续
 
 - **遇到盲区按疑问找入口。** 查“现在采用哪一版”，从项目 INDEX 打开当前正文。查“这一步怎样做”，用 `paos library search` 或 `library tools` 找 Workflow、Skill 或工具，按需读到能动手。查“为什么曾这样决定”或发现材料冲突，用 QMD（`paos search`）定位项目与 EXM 来源，回读原件。仍缺事实或授权，沿 TEAM / `paos peers` 找现任负责人，交代要核的具体分歧。
-- **CLI、CAT、唤醒与铸币边界**：
-  - 日常收发信、交付与 TODO 走 **PAOS CLI**；多人协作与 Human 决定留 **CAT**（普通发言静默，**仅需下游行动时才定向唤醒**，用 `agent send --remind` 一次交清原件与下一步）。
-  - **纯等待 vs 定时复核**：开工报 `active`，`Task waiting` 只停该项不挡同表其他可执行项。等审批、材料或外部结果的**纯等待**保留原 Task 真实 `Waiting`，已知明确交付事件时用 `notify_after`（`task_done`/`stage_delivered`/`cat_checkpoint`）订阅。**现行个人定时检查点（`mint plan`/`arm`）要求对应 Task 可执行**——整个原 Task 保持 `waiting` 仅做 `arm` 到点会记 `suppressed / no_executable_task`；若届时确实能主动查进度，须把“复核”作为**可执行责任/下一步**安排，同时保留原审批与业务依赖，绝不把等待任务改写成已可施工。所有提醒回到原 Task 与来源且不自动解除等待；停轮前落盘成果、下一步、等待与在途，带 `generation` 报 `sleeping`。
+- **协作**　日常收发信、交付和 TODO 走 CLI。CAT 讨论。需要下游行动时才点名提醒。交接后等结果或阻塞回报，接回时核成果与后续责任。
+- **纯等待 vs 定时复核**：开工报 `active`，`Task waiting` 只停该项不挡同表其他可执行项。等审批、材料或外部结果的**纯等待**保留原 Task 真实 `Waiting`，已知明确交付事件时用 `notify_after`（`task_done`/`stage_delivered`/`cat_checkpoint`）订阅。**现行个人定时检查点（`mint plan`/`arm`）要求对应 Task 可执行**——整个原 Task 保持 `waiting` 仅做 `arm` 到点会记 `suppressed / no_executable_task`；若届时确实能主动查进度，须把“复核”作为**可执行责任/下一步**安排，同时保留原审批与业务依赖，绝不把等待任务改写成已可施工。所有提醒回到原 Task 与来源且不自动解除等待；停轮前落盘成果、下一步、等待与在途，带 `generation` 报 `sleeping`。
 - **原件权威与软硬分工**：云端或项目原件是唯一事实源，改前读最新并护人工编辑，改后从实际入口独立回读并验链接；共享 `INDEX`/`TEAM`/综合稿归指定合成人。发生返修先核最新批注与实物，保留已认可取舍并从实际入口复核。文案、审美等软性工作由网页 Gemini 或 Antigravity 侧读原话与实物主责，工程实现与验证归工程侧。
 
 ## 4. 摩擦追到底、交付清理与主动飞轮
 
 - **摩擦记录与追到底**：遇到真实摩擦或未验路径，当场记清**复现步骤、影响范围、负责人与下一步**并回证原 Task：共用规则、CLI 或产品问题交 **Rooter**，唤醒失效找实际维护者。修复严禁止步于“单测通过 / 代码已改 / 返回 accepted”，必须按 **「真实触发 → 当事会话读到并执行 → 旧问题复验」** 闭环回证。
-- **交付与随手清理**：中间阶段用 `stage deliver`（不提前结项、不关房，普通停轮不是验收）；独立/Mail 完结用 `mail result`/`task accept`。保留**唯一成品**与可一步打开的收敛路径；随手清理已实读办结且无依赖的普通 Mail、Notice 与过程件，**保住未完依赖、独有用户原话（外部权威传 `--preserved-ref`）与可复用经验**，接好后继依赖后及时移出工作 `TODO.md` 已办项。
+- **交付与随手清理**　`stage deliver` 交一段，`mail result` 办一封，`task accept` 验整项。独有原话和最终取舍先归位，清已办且无依赖的输入。已读、认领或另一项通过，都不能替代本信的实际处理。
+- **共同改稿**　与用户直接打磨时，沿同一成果记关键原话、当时所看版本、实际取舍和未定项，原话与推断分开。明确对齐后一次交回负责人。中途保存、批注和休眠都不代表批准。用户明确要求提前转达时按指定范围办理。
 - **阶段飞轮回看（有证据才提，无新知不交空报告）**：阶段或任务收尾时回看——凡有实测证据能改进 **CLI、Skill、Workflow、指南、唤醒或 PAOE 本身** 的发现，交付时**主动向 Human 提出并附验证方式**；有长期价值的原话与教训带来源归入主题或交 EXM；无实质新知绝不造空报告或空经历稿。
 <!-- paoe:common:end -->
 

@@ -73,7 +73,7 @@ paos --json task lines 3002
 ### 整项完结与经历回流
 
 ```paoe-ssot
-独立或 Mail 任务走 mail result / task accept 收口（0 类 Work 须负责人单稿述职并经 Human accept-goal 通过后才结项关房）。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
+阶段交付只登记这一段。保留整项计划、主成果、其他等待和仍在执行的工作。比如第四章通过，第五章仍在导出，整套稿件继续留在 TODO。 办信、整项验收和清理按[输入清理](input-cleanup.md)分别办理。0 类工作按负责人单稿和 Human 的 `accept-goal` 决定收尾。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
 ```
 
 ### 写 TODO 时选节点（两工位试用）
