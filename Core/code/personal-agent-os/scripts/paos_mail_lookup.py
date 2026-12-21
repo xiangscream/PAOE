@@ -197,3 +197,16 @@ def _read_mail_notice(
     raise AttentionServiceProblem(
         "notice_missing", "Mail 对应的 Notice 不存在。",
         {"home_id": ref["home_id"], "source_ref": source_ref})
+
+def read_rooter_input(home: dict[str, Any], message_id: str, aliases: set[str]) -> dict[str, Any]:
+    """Read the registered Rooter inbox and its matching Notice without marking it read."""
+    path, stem = _rooter_mail_item(Path(home["home_path"]), message_id)
+    mail = _read_mail_item_file({"path": path}, agent_id=home["home_id"], recipient_aliases=aliases)
+    declared = str(mail["metadata"].get("message_id") or "").strip()
+    source = declared if MAIL_ID_RE.fullmatch(declared) else "rooter-mail-file:" + path.name
+    notice_id, notice = _read_mail_notice(home_ref=home, source_ref=source, aliases=aliases)
+    return {**mail, "message_id": declared or stem, "home": home, "notice": notice,
+            "handling": {"handled": notice["state"] == "handled", "state": notice["state"],
+                         "reason": notice.get("resolution", ""), "handled_at": notice.get("handled_at", ""),
+                         "action_ref": notice.get("action_ref", ""), "notice_id": notice_id,
+                         "source": "notice", "source_ref": source}}

@@ -55,7 +55,7 @@ class RecipientMigration(local.MailClaimTests):
         self._cli("mail", "claim", "1001", "S032", "claim-source-001")
         (self.project_root / "done.md").write_text("delivery")
         completed = self._cli("mail", "result", "1001", "S032", "claim-source-001",
-                              "--artifact-ref", "done.md", "--result", "done")
+                              "--artifact-ref", "done.md", "--result", "done", "--close-task")
         self.assertTrue(completed["cleanup"]["complete"], completed["cleanup"])
         for action in ("apply", "rollback"):
             migrate(self.home, self.db, action)
@@ -171,6 +171,16 @@ class CrossHome(unittest.TestCase):
             migrate(home, b["data"] / (h + ".sqlite3"), "apply")
         fixture.send()
         fixture.send()
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(local.SCRIPTS / "paos.py"),
+                                 "--installation-file", str(b["install"]), "--json",
+                                 "mail", "read", "rooter", "rooter-001", "scope-001"],
+                                text=True, capture_output=True, encoding="utf8")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        letter = json.loads(result.stdout)
+        self.assertIn("Only installation B", letter["markdown"])
+        self.assertEqual(letter["home"]["home_kind"], "rooter")
+        self.assertFalse(letter["notice"]["read"])
+        self.assertFalse(Path(letter["path"]).exists())
         result = subprocess.run([sys.executable, "-X", "utf8", str(local.SCRIPTS / "paos.py"),
                                  "--installation-file", str(b["install"]), "--json",
                                  "agent", "notify", "1001", "--mail", "scope-001"],

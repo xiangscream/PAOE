@@ -8,6 +8,7 @@ import paos_inbox as inbox
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 
 
 SCHEMA = "paoe-input-deleted/v1"
@@ -388,11 +389,18 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             "replayed": replayed, "removed": removed}
 
 
-def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installation_file=None):
+def cleanup_task(home: dict, task_id: str, preserved_ref: str | None = "", *,
+                 source_roots: Sequence[str | Path] = (), installation_file: str | Path | None = None,
+                 message_id: str = "") -> dict:
+    """按已办事实逐组处理输入，返回每组去向与整体是否清完。
+
+    指定消息号时只查这一封。整项收尾也不能把已读或认领当成已办。
+    前一组删除后，后一组仍可能受依赖保护。重入沿原删除标记接续。
+    """
     from paos_attention_service import AttentionServiceProblem, _source_home_aliases
     from paos_todo import read_todo, TodoProblem
     from paos_mail import MailProblem
-    from paos_notice import NoticeProblem, input_identity, notice_id_for, read_notice, handle_notice, notice_archive_files
+    from paos_notice import NoticeProblem, input_identity, notice_id_for, notice_archive_files
     task = next((t for t in read_todo(Path(home["home_path"]) / "TODO.md")["tasks"] if t["id"] == task_id), None)
     if task is None:
         raise ValueError(f"收尾 Task 不存在：{task_id}")
@@ -400,7 +408,7 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
         raise ValueError("任务尚未结束，不能收尾删除输入")
     # The recipient and sender own separate records. Remove only resolved
     # sender references, never remote mail, as part of the owner's normal close.
-    if installation_file and any(r.startswith("sent-mail:") for r in task["source_refs"]):
+    if not message_id and installation_file and any(r.startswith("sent-mail:") for r in task["source_refs"]):
         from paos_task_links import compact_mail, task_snapshot
         tracking = compact_mail(installation_file, home, task_id, apply=True, finished=True)
         if tracking["applied"]:
@@ -414,7 +422,8 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
             return {"task_id": task_id, "items": [{"state": "active_dependency", "blockers": reasons}],
                     "complete": False}
     results, deleted_notices = [], set()
-    anchors = sorted(dict.fromkeys(task["source_refs"]), key=lambda value: not value.startswith("mail:"))
+    anchors = ([f"mail:{message_id}"] if message_id else
+               sorted(dict.fromkeys(task["source_refs"]), key=lambda value: not value.startswith("mail:")))
     covered_notices = set()
     active = []
     for anchor in anchors:
@@ -485,16 +494,8 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
             if kind == "mail" and _mail_archive(home, ref, installation_file):
                 results.append({"source_ref": ref, "state": "archived_retained"})
                 continue
-            # An accepted Task can finish its own claimed/read input. It cannot
-            # manufacture consumption of other inputs merely linked to it.
-            notice_id = (_mail_source(home, ref, installation_file)[1]['notice_id']
-                         if kind == "mail" else ref)
-            if not read_deleted(home["home_path"], kind, ref):
-                notice = read_notice(Path(home["home_path"]), notice_id)
-                _check_notice_home(home, notice, installation_file)
-                if notice["read"] and notice.get("claim_task_ref") == task_id and notice["state"] != "handled":
-                    handle_notice(home_path=Path(home["home_path"]), notice_id=notice_id,
-                                  resolution=f"Task {task_id} 已完成，结果见本人 TODO", action_ref=task_id)
+            # Task completion does not establish consumption of any linked input.
+            # Only a separately recorded handled receipt permits normal deletion.
             result = delete_input(home, message_id=ref if kind == "mail" else "",
                                   notice_id=ref if kind == "notice" else "", preserved_ref=preserved_ref,
                                   installation_file=installation_file)
@@ -507,7 +508,9 @@ def cleanup_task(home, task_id, preserved_ref="", *, source_roots=(), installati
             "complete": all(r["state"] in {"deleted", "archived_retained"} for r in results)}
 
 
-def cleanup_completed_task(home, task_id, preserved_ref="", *, source_roots=(), installation=None):
+def cleanup_completed_task(home: dict, task_id: str, preserved_ref: str | None = "", *,
+                           source_roots: Sequence[str | Path] = (), installation: Path | None = None,
+                           message_id: str = "") -> dict:
     """A committed business result survives a pending input cleanup."""
     from paos_todo import TodoProblem
     from paos_registry import RegistryProblem
@@ -520,7 +523,8 @@ def cleanup_completed_task(home, task_id, preserved_ref="", *, source_roots=(), 
             from paos_phase_cli import _project_roots
             from paos_installation import effective_data_root, load_installation_descriptor
             source_roots = _project_roots(installation, effective_data_root(load_installation_descriptor(installation)))
-        return cleanup_task(home, task_id, preserved_ref, source_roots=source_roots, installation_file=installation)
+        return cleanup_task(home, task_id, preserved_ref, source_roots=source_roots,
+                            installation_file=installation, message_id=message_id)
     except (OSError, ValueError, TodoProblem, RegistryProblem, InstallationProblem, MailProblem, NoticeProblem,
             AttentionServiceProblem) as error:
         return {"task_id": task_id, "complete": False, "state": "cleanup_pending", "error": str(error),

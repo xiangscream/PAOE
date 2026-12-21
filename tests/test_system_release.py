@@ -70,6 +70,9 @@ class SystemReleaseTests(unittest.TestCase):
         for settings in ('data.json', 'installation.json', 'workspace.json'):
             with self.assertRaises(ValueError):
                 release.validate_path('Core/obsidian/paoe-board-readonly/' + settings)
+        for local in ('layout.json', 'layout.lock', 'legacy-links.json', 'legacy-windows/draft.json'):
+            with self.assertRaises(ValueError):
+                release.validate_path('Core/obsidian/system-board/' + local)
         for name in ('Core/README.md','Guide/README.md','PROJECTS.md'):
             for value in ('X:' + r'\Users\Someone\private', 'Z:' + '/Projects/Real', '/home/' + 'someone/project'):
                 with self.subTest(name=name,value=value), self.assertRaises(ValueError):

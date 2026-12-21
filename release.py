@@ -34,6 +34,9 @@ def validate_path(name: str) -> None:
     if name.startswith('Core/obsidian/paoe-board-readonly/') and path.name in {
             'data.json', 'workspace.json', 'installation.json', 'library-roots.json'}:
         raise ValueError(f'project board settings are local: {name}')
+    if name.startswith('Core/obsidian/system-board/') and (
+            path.name in {'layout.json', 'layout.lock', 'legacy-links.json'} or 'legacy-windows' in path.parts):
+        raise ValueError(f'System board layout and migration records belong to this machine: {name}')
     if path.name in {'.env', 'native-targets.json', 'runtime.json', 'auth.json', 'id_rsa'}:
         raise ValueError(f'private file is tracked: {name}')
 
@@ -129,11 +132,20 @@ def collect(ref: str):
                 'Project-Template/AGENTS.md', 'Project-Template/INDEX.md',
                 'Project-Template/TEAM.md', 'Project-Template/Workstations/_workstation/ENTRY.md',
                 'Project-Template/Workstations/_workstation/TODO.md'}
+    # The System plugin runs directly from source. A valid project plugin
+    # cannot stand in for a missing worker, UI module or shared catalog.
+    required.add('Core/obsidian/board/methods.mjs')
+    required.update('Core/obsidian/system-board/' + filename for filename in (
+        'manifest.json', 'main.js', 'worker.js', 'canvas.js', 'opinion.js', 'cat.js', 'open.js',
+        'reader.py', 'feedback.py', 'layout.py', 'style.css', 'card.css', 'README.md'))
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
     board = json.loads(payload['Core/obsidian/paoe-board-readonly/manifest.json'])
     if board.get('id') != 'paoe-board-readonly' or not board.get('version'):
         raise ValueError('unexpected project board manifest')
+    system_board = json.loads(payload['Core/obsidian/system-board/manifest.json'])
+    if system_board.get('id') != 'system-board' or not system_board.get('version'):
+        raise ValueError('unexpected System board manifest')
     version = payload['VERSION'].decode('ascii').strip()
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', version):
         raise ValueError('invalid System VERSION')

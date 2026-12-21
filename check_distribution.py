@@ -14,6 +14,17 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_default_completion_cleanup.DefaultCompletionTests.test_five_claimed_letters_only_finish_the_named_source",
+    "test_phase_stage.StageCliTests.test_stage_keeps_main_plan_artifact_and_parallel_export",
+    "test_phase_stage.StageCliTests.test_interruption_before_todo_keeps_reservation_for_identical_retry",
+    "test_mint.MintTests.test_waiting_review_and_sleep_share_one_submission_on_the_independent_task",
+    "test_mint.MintTests.test_due_timer_obeys_the_contact_stop_before_transport",
+    "test_task_links.LinkTests.test_focus_and_plan_cannot_overwrite_a_concurrent_next_action",
+    "test_task_links.LinkTests.test_cross_project_lines_keep_three_distinct_projects_and_do_not_load_the_file",
+    "test_task_links.LinkTests.test_cross_project_unavailable_peer_does_not_hide_a_local_assignment",
+    "test_task_links.LinkTests.test_cross_project_present_keeps_anchors_and_rejects_ambiguous_roots",
+    "test_mail_installation_scope.MailInstallationScopeTests.test_cross_project_silent_send_then_notify_only_the_selected_recipient",
+    "test_history_archive.HistoryArchiveTests.test_partial_delivery_multi_recipient_retries_only_missing_side",
     "test_task_links.LinkTests.test_lines_and_single_update_use_the_host_path_without_rewriting_registration",
     "test_wake_delivery.WakeDeliveryTests.test_active_timer_survives_restart_and_does_not_interrupt",
     "test_wake_delivery.WakeDeliveryTests.test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body",
@@ -33,7 +44,7 @@ REQUIRED = (
     "test_task_links.LinkTests.test_stage_notifications_are_targeted_without_unlocking_waiters",
     "test_task_links.LinkTests.test_empty_index_and_renamed_heading_are_distinct",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_cross_project_and_rooter_retry_only_definite_refusals",
-    "test_wake_delivery.WakeDeliveryTests.test_bridge_rejects_other_senders_sources_and_claimed_or_handled_mail",
+    "test_wake_delivery.WakeDeliveryTests.test_generic_retry_uses_source_facts_and_skips_claimed_or_handled_mail",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_changed_binding_stop_and_uncertain_do_not_retry",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_prior_mint_claim_keeps_original_refusal_and_request_id",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_busy_mint_bundle_does_not_authorize_a_separate_send",
@@ -92,6 +103,15 @@ def check(path, commit):
         subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
                        cwd=root, check=True)
         subprocess.run([*python, "Core/tests/board/verify.py"], cwd=root, check=True)
+        # Exercise the unpacked files, including the catalog that the
+        # browser-only interaction fixture substitutes with sample data.
+        print("System board: packaged reader, local open and offline interactions", flush=True)
+        subprocess.run(["node", "--check", "Core/obsidian/system-board/main.js"], cwd=root, check=True)
+        subprocess.run(["node", "-e", "const {methods} = require('./Core/obsidian/board/methods.mjs');"
+                        "require('node:assert/strict').equal(typeof methods,'function')"], cwd=root, check=True)
+        subprocess.run([*python, "Core/tests/system-board/test_system.py", "-v"], cwd=root, check=True)
+        subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
+        subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, check=True)
         subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)

@@ -5,7 +5,7 @@
 ## 一、PAOE 硬提醒机制总则（非 Harness 私有适配）
 
 ```paoe-ssot
-PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim 或正式 todo-write 首次切入办理附开工 guidance_hint，同一 Task 只提示一次；stage deliver 附阶段 guidance_hint；新办结由 mail result、task accept 或正式 todo-write 附 closeout_hints；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
+PAOE 通过两条自有通道送达节点硬提醒：同步动作走 PAOS CLI 真正责任转折回执（首次 mail claim 或正式 todo-write 首次切入办理附开工 guidance_hint，同一 Task 只提示一次；stage deliver 附阶段 guidance_hint；新办结由 mail result --close-task、task accept 或正式 todo-write 附 closeout_hints；普通 Doing/Next action 更新保持安静），异步事件走内容观察器托管的铸币程序经既有 Contact 唤醒器单次投递。除唤醒器外不针对任何 Harness 单独适配，内容送达即视为等价。
 普通个人定时检查点（`mint plan`/`arm`）均要求对应 Task 可执行：若整个原 Task 保持 `waiting` 仅做 `arm`，到点会记 `suppressed / no_executable_task`。纯等待（等审批、材料或外部结果）须保留 `Waiting`，有明确交付事件时用 `notify_after` 订阅；到点确实能主动查进度时，把“复核”作为可执行责任/下一步安排，同时保留原审批与业务依赖，不把等待任务改写成已可施工。
 TODO Checkpoints 与 Notify after 可选附带 guide_ref（单个受信任 Markdown 小节引用）与 note（一句业务动作说明），且两者与原事件身份严格隔离：计算 mint_runs 事件键与变化签名时必须剥离 guide_ref/note，保证旧已投递事件账本连续、改文案不触发重复投递。单条异步唤醒总长控在 1,500 UTF-8 字节内，优先保留原因、任务、下一步与来源，余下预算填入 guide_ref 的 paoe-ssot 切片；缺节或超长时自动降级为可追读引用并在回执标明。
 ```
@@ -29,6 +29,8 @@ paos mail claim 3002 A002 proof-ch4 --task T2
 ```powershell
 # 稿件有固定入口。下一轮仍在这里改，交一张校对截图不会替换它
 paos task update A001 T1 --plan "核对引文，改回原稿" --present "Works/讲稿.md"
+# 原件在另一项目时改用登记的项目号。仍在本人的任务上写，保留章节位置
+# --present "project:3003/Works/演示.html#转弯"
 # 切回可做的校稿。旧等待归属不清时先明确所等的那项
 paos task update A001 T1 --focus
 # A002 已接手配图 T2。分工关联校稿，等待只放在合稿 T3 上
@@ -36,9 +38,11 @@ paos task link A001 T1 --assign A002/T2
 paos task link A001 T3 --wait-for A002/T2 --condition "插图已核对，可以合稿"
 # 从项目首页读成员各自的责任和依赖。项目号和工位号换成本机登记值
 paos --json task lines 3002
+# 另一库的人也参与时，从同一条主线读回跨库分工与作品地址
+paos --json task lines 3002 --cross-project
 ```
 
-成果入口可用本库相对路径或 HTTPS 地址。阶段材料归本次交付。没有指定入口就从项目主题页找原稿。只有明确提出的审阅才需要处理，打开页面、改标题或换视图都不代表通过。一次只对所指版本和范围应用决定，其他部分按原条件继续。
+成果入口可用项目相对路径或 HTTPS 地址。填写一次 `--present` 就能在 System 画板看到作品。多人合做时，各自引用同一原件，改稿沿用原入口。批注可只记录，也可点名通知。需要判断版本时保留当时的页码、片段或原文。阶段材料归本次交付。没有指定入口就从项目主题页找原稿。只有明确提出的审阅才需要处理，打开页面、改标题或换视图都不代表通过。一次只对所指版本和范围应用决定，其他部分按原条件继续。
 
 来信有用的内容接进任务，已有结论回到原件。信件无剩余依赖就清理。接手人从项目 INDEX 的「当前主线」进入负责人任务，沿分工找到参与人。两项工作共用同一份核对时，各自验收、各自解除关系，最后一项结束才退掉共用任务。
 
@@ -73,7 +77,7 @@ paos --json task lines 3002
 ### 整项完结与经历回流
 
 ```paoe-ssot
-独立或 Mail 任务走 mail result / task accept 收口（0 类 Work 须负责人单稿述职并经 Human accept-goal 通过后才结项关房）。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
+阶段交付只登记这一段。保留整项计划、主成果、其他等待和仍在执行的工作。比如第四章通过，第五章仍在导出，整套稿件继续留在 TODO。 办信、整项验收和清理按[输入清理](input-cleanup.md)分别办理。0 类工作按负责人单稿和 Human 的 `accept-goal` 决定收尾。接好后继依赖与查询入口后移出工作 TODO 已办项。阶段收尾做飞轮回看：有实测证据可改 CLI/Skill/Workflow/指南/唤醒或 PAOE 本身的，交付时主动提给 Human 并附验证方式；长期原话与教训带来源交 EXM，无新知不交空报告。主动压缩先固化并 mint reload-register，恢复实读核销。
 ```
 
 ### 写 TODO 时选节点（两工位试用）

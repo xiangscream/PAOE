@@ -8,6 +8,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import Sequence
 from urllib.parse import quote
 
 from paos_content import original_version, pack, scoped_file
@@ -250,10 +251,24 @@ def check_registered_handoffs(members, room, resolve_home, carried):
                 raise ValueError("该目标仍登记在途或等待，请给出实际去向：" + target)
 
 
-def check_goal_originals(home, owner, doc, task, evidence, *, source_roots=()):
+def check_goal_originals(home: dict, owner: str, doc: dict, task: dict, evidence: dict, *,
+                         source_roots: Sequence[str | Path] = (), self_review: bool = False) -> None:
+    """Check local originals. A self-review may cite an observation or external reference.
+
+    Only the owner can interpret a cited session or URL. Formal CAT approvals
+    still bind both local originals to the reviewed content versions.
+    """
     root = Path(home["project_root"] or home["home_path"])
-    for key in ("artifact", "basis"):
-        scoped_file(root, evidence[key], source_roots=source_roots if home["home_kind"] == "rooter" else ())
+    allowed = source_roots if home["home_kind"] == "rooter" else ()
+    scoped_file(root, evidence["artifact"], source_roots=allowed)
+    basis = evidence["basis"].strip()
+    if self_review and basis.startswith(("fact:", "session:", "https://", "stage:")):
+        if not basis.partition(":")[2].strip("/ "):
+            raise ValueError("请填入自验依据")
+        if basis.startswith("stage:") and basis not in task["source_refs"]:
+            raise ValueError("请引用本任务已登记的交付")
+    else:
+        scoped_file(root, basis, source_roots=allowed)
     if not str(evidence.get("remaining") or "").strip():
         raise ValueError("请说明剩余事项的去向")
     carried = evidence.get("carried", {})

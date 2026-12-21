@@ -50,6 +50,14 @@ class RooterAcceptanceTests(unittest.TestCase):
         self.assertEqual((self.f.other_vault / 'Workstations/2001-s009/TODO.md').read_bytes(), other_todo)
         self.assertFalse((self.home / 'result.md').exists())
 
+    def test_self_review_basis_does_not_require_a_duplicate_file(self):
+        self.accept(basis="stage:other", ok=False)
+        self.accept(basis="fact:", ok=False)
+        result = self.accept(basis="fact:观察器已就绪")[1]
+        self.assertTrue(result["task_done"])
+        task = read_todo(self.todo)["tasks"][0]
+        self.assertIn("fact:观察器已就绪", task["acceptance_refs"])
+
     def test_missing_or_unregistered_originals_leave_task_unchanged(self):
         outside = self.f.root / 'unregistered' / 'result.md'
         outside.parent.mkdir()

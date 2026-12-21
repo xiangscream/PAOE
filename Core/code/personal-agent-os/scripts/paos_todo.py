@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import SplitResult, unquote, urlsplit
 
 TODO_SCHEMA = "paos-todo/v4"
 TASK_SCHEMA = "paos-todo-task/v1"
@@ -93,6 +94,27 @@ def _guidance_fields(item, name):
             for key in GUIDANCE_FIELDS if key in item}
 
 
+def split_present(locator: str) -> tuple[str, SplitResult]:
+    """解析作者给出的展示地址，不查库、不打开文件。空项目号表示沿用任务所属库。"""
+    address = urlsplit(locator)
+    if address.scheme == "https":
+        if not address.hostname or address.username is not None:
+            _bad("呈现链接须有主机名且不能包含用户信息。")
+        return "", address
+    project = ""
+    path = address.path
+    if address.scheme == "project":
+        project, sep, path = path.partition("/")
+        if not sep or not re.fullmatch(r"[123][0-9]{3}", project):
+            _bad("跨库呈现入口请用 project:项目号/相对路径。")
+    elif address.scheme:
+        _bad("呈现入口须用项目相对路径、project:项目号/相对路径或 HTTPS。")
+    local = unquote(path).replace("\\", "/")
+    if address.netloc or not local or local.startswith("/") or ".." in local.split("/") or ":" in local:
+        _bad("呈现入口不能越出项目。")
+    return project, address._replace(path=local)
+
+
 def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(task, dict):
         _bad("任务必须是对象。")
@@ -112,15 +134,7 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
         _bad("任务正文不能嵌入任务头、顶级标题或工具字段。")
     present = _scalar(task.get("present", ""), "task.present")
     if present:
-        from urllib.parse import unquote, urlsplit
-        address = urlsplit(present)
-        if address.scheme:
-            if address.scheme != "https" or not address.hostname or address.username is not None:
-                _bad("呈现入口须用项目相对路径或 HTTPS 链接。")
-        else:
-            local = unquote(address.path).replace("\\", "/")
-            if address.netloc or not local or local.startswith("/") or ".." in local.split("/") or ":" in local:
-                _bad("呈现入口不能越出项目。")
+        split_present(present)
     notify = task.get("notify_after") or []
     if not isinstance(notify, list):
         _bad("notify_after 必须是对象列表。")
@@ -485,7 +499,8 @@ def todo_lock(path: Path, *, timeout: float = LOCK_TIMEOUT_SECONDS):
 
 def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
                   expected_fingerprint: str | None = None) -> None:
-    current = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    """在调用方持锁时暂存并替换。替换前失败保留旧文件，退出时移除临时文件。"""
+    current = hashlib.sha256(path.read_bytes()).hexdigest() if expected_fingerprint is not None and path.exists() else None
     if expected_fingerprint is not None and current != expected_fingerprint:
         raise TodoProblem("todo_fingerprint_conflict", "TODO 已被其他写者修改，请重新读取。",
                           {"expected": expected_fingerprint, "actual": current})
@@ -504,7 +519,7 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
         stage.unlink(missing_ok=True)
 
 
-def focus_task(doc, target):
+def focus_task(doc: dict[str, Any], target: dict[str, Any]) -> None:
     """Move an unambiguous legacy wait before changing the task pointer."""
     current = doc["current"]
     refs = current["context_refs"]
@@ -525,38 +540,77 @@ def focus_task(doc, target):
                    next_action=target.get("plan") or target.get("waiting") or target["title"])
 
 
-def update_task(path, fingerprint, doc, task, *, plan=None, present=None, focus=False):
-    """工位本人调整打算、展示入口或当前焦点。画板下次从这里读。
+def parse_home_task(home: dict, task_id: str, raw: bytes) -> tuple[dict, dict]:
+    """Resolve one stable task ID and verify the registered Home in the same read."""
+    doc = parse_todo(raw.decode("utf-8-sig"))
+    if (doc["home_kind"], doc["home_id"], doc["project_id"]) != (
+        home["home_kind"],
+        home["home_id"],
+        home["project_id"],
+    ):
+        raise ValueError("TODO 身份与登记工位不一致")
+    task = next((item for item in doc["tasks"] if item["id"] == task_id), None)
+    if task is None:
+        raise ValueError(f"本人 TODO 没有任务 {task_id}")
+    return doc, task
 
-    一份设计稿可以保持同一个 Present 地址反复修改。某次实际交付用
-    Artifact 留证，改链接不会顺带交付或验收。只有唯一焦点的打算
-    变动才同步 Current，避免改一条支线时把眼下的主线挤掉。
+
+def update_task(home: dict[str, Any], task_id: str, *, plan: str | None = None,
+                present: str | None = None, focus: bool = False) -> dict[str, Any]:
+    """按任务号更新指定字段，返回是否写入以及最后的计划和展示入口。
+
+    锁前读取用来发现同字段冲突，锁内读取才是修改底稿。无关编辑随底稿保留。
+    冲突在替换前返回现值和拟改值。外部编辑器不受此锁约束，最后读取到替换
+    之间发生的手改仍可能被覆盖。
     """
-    if plan is None and present is None and not focus:
+    path = Path(home["home_path"]) / "TODO.md"
+    updates = {key: _scalar(value, key) for key, value in (("plan", plan), ("present", present))
+               if value is not None}
+    if not updates and not focus:
         _bad("请指定 --plan、--present 或 --focus。")
-    if task["state"] in {"done", "cancelled"}:
-        _bad("已结束任务不能更新打算或切换焦点。")
-    before = dict(doc["current"])
-    changed = False
-    for key, value in (("plan", plan), ("present", present)):
-        if value is not None and task[key] != value.strip():
-            task[key] = _scalar(value, key)
-            changed = True
-    if focus:
-        focus_task(doc, task)
-    current = doc["current"]
-    if plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == ["task:" + task["id"]]:
-        current["next_action"] = task["plan"] or task["title"]
-    if current != before:
-        current["updated_at"] = datetime.now(timezone.utc).isoformat()
-        changed = True
-    if changed:
-        write_todo(path, doc, expected_fingerprint=fingerprint)
-    return dict(ok=True, changed=changed, home=doc["home_id"], task_id=task["id"],
-                plan=task["plan"], present=task["present"])
+    before, observed = parse_home_task(home, task_id, path.read_bytes())
+    with todo_lock(path):
+        raw = path.read_bytes()
+        doc, task = parse_home_task(home, task_id, raw)
+        if task["state"] in {"done", "cancelled"}:
+            _bad("已结束任务不能更新打算或切换焦点。")
+        current = doc["current"]
+        anchor = "task:" + task_id
+        changes = [(field, observed[field], task[field], value) for field, value in updates.items()]
+        # A focus is a task pointer. Added evidence is independent of that pointer.
+        prior_focus = [r for r in before["current"]["context_refs"] if r.startswith("task:")]
+        live_focus = [r for r in current["context_refs"] if r.startswith("task:")]
+        if focus:
+            changes.append(("focus", prior_focus, live_focus, [anchor]))
+        snapshot = {**doc, "tasks": [dict(item) for item in doc["tasks"]], "current": dict(current)}
+        task.update(updates)
+        if focus:
+            focus_task(doc, task)
+        if plan is not None and (focus or live_focus == [anchor]):
+            current["next_action"] = task["plan"] or task["title"]
+        # Compare the actual proposed Current values, including writes caused
+        # by --focus together with --plan. No disk change precedes this check.
+        for key in ("objective", "doing", "waiting", "next_action"):
+            live = snapshot["current"][key]
+            if current[key] != live:
+                changes.append((key, before["current"][key], live, current[key]))
+        for field, prior, live, proposed in changes:
+            if live != prior and live != proposed:
+                raise TodoProblem("todo_field_conflict", "同一字段已变化，请核对现值和拟改值。",
+                                  {"task": task_id, "field": field, "current": live, "proposed": proposed})
+        if current != snapshot["current"]:
+            current["updated_at"] = datetime.now(timezone.utc).isoformat()
+        changed = doc != snapshot
+        if changed:
+            text = _patch_tasks(raw, snapshot, doc)
+            parse_todo(text)
+            encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+            _write_locked(path, text.encode(encoding))
+        return dict(ok=True, changed=changed, home=doc["home_id"], task_id=task_id,
+                    plan=task["plan"], present=task["present"])
 
 
-def _patch_tasks(raw, previous, doc):
+def _patch_tasks(raw: bytes, previous: dict, doc: dict) -> str:
     """按稳定任务号定位，局部替换机器维护的字段。
 
     人可以在任务标题下补充原话、判断和试过的办法。行号会随手写内容

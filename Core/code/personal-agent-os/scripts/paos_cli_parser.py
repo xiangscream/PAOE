@@ -4,6 +4,8 @@
 _add_mail 中声明参数，由 paos.execute_mail 调用认领服务。解析帮助
 不应打开真实工位、启动接收器或提交提醒。命令顺序也决定 --help 顺序。
 """
+from __future__ import annotations
+
 import argparse
 
 from paos_cat_cli import add_cat_parser
@@ -24,6 +26,7 @@ CAT_BODY_HELP = (
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """组装命令树，供 main 解析输入和生成帮助。定义命令本身不会执行操作。"""
     p = argparse.ArgumentParser(
         prog="paos",
         description=(
@@ -82,8 +85,8 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _add_entry(sub):
-    """工位入口和收件视图。"""
+def _add_entry(sub: argparse._SubParsersAction) -> None:
+    """声明入口查询。health 核对本机安装，inbox 只预览本人的收件。"""
     sub.add_parser("health", help="Check local installation (not Runtime availability)")
 
     orient = sub.add_parser(
@@ -117,8 +120,8 @@ def _add_entry(sub):
     inbox.add_argument("--root", help="Override Project root when root_path is missing")
 
 
-def _add_attention(sub):
-    """按持久来源处理输入。"""
+def _add_attention(sub: argparse._SubParsersAction) -> None:
+    """同一输入可以先读、后认领、最后办结。这里给出项目工位和安装工位各自的命令入口。"""
     attention = sub.add_parser(
         "attention",
         help="Local Home TODO/Notice/source operations; no inline native turn",
@@ -128,7 +131,7 @@ def _add_attention(sub):
     _add_rooter_attention(attention_sub)
 
 
-def _add_project_attention(attention_sub):
+def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     """项目命令提供项目定位和员工号。"""
     x = attention_sub.add_parser("show", help="Read one Project Agent Home TODO/NOTICE state")
     x.add_argument("project_id")
@@ -325,7 +328,7 @@ def _add_project_attention(attention_sub):
     x.add_argument("--root")
 
 
-def _add_rooter_attention(attention_sub):
+def _add_rooter_attention(attention_sub: argparse._SubParsersAction) -> None:
     """Rooter 从安装登记定位，不能借用项目身份。"""
     x = attention_sub.add_parser(
         "rooter-show",
@@ -460,32 +463,27 @@ def _add_rooter_attention(attention_sub):
     x.add_argument("--home-id", default="rooter-001")
 
 
-def _add_roster(sub):
-    """当前团队和协作者。"""
+def _add_roster(sub: argparse._SubParsersAction) -> None:
+    """team 列全员，peers 排除本人。二者共用项目定位与显示选项。"""
     peers = sub.add_parser(
         "peers",
         help="Find registered Project colleagues (TEAM role, TODO) plus installation Rooter without probing",
         epilog="Example: paos peers 3002 S032; send via agent send 3002 --to S029, or --to S035 (Rooter). Read TEAM.md for roles not shown.",
     )
-    peers.add_argument("project_id")
-    peers.add_argument("agent_id")
-    peers.add_argument("--root", help="Override Project root when root_path is missing")
-    peers.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
-    peers.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
-
     team = sub.add_parser(
         "team",
         help="Read registered Project team, TEAM roles and separately registered installation Rooter",
         epilog="Example: paos team 3002 S032; TEAM.md owns expertise; the installation Rooter is listed separately. Contact is not live availability.",
     )
-    team.add_argument("project_id")
-    team.add_argument("agent_id")
-    team.add_argument("--root", help="Override Project root when root_path is missing")
-    team.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
-    team.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
+    for command in (peers, team):
+        command.add_argument("project_id")
+        command.add_argument("agent_id")
+        command.add_argument("--root", help="Override Project root when root_path is missing")
+        command.add_argument("--probe", action="store_true", help="Compatibility no-op: no native probe is performed; runtime state remains unverified")
+        command.add_argument("--summary", action="store_true", help="Return the compact colleague summary without full task/input history")
 
 
-def _add_mail_sender(command):
+def _add_mail_sender(command: argparse.ArgumentParser) -> None:
     """agent send 与 mail send 使用相同的信封。是否提醒由各自入口决定。"""
     command.add_argument("--subject", required=True)
     command.add_argument("--body", required=True, help=BODY_HELP)
@@ -496,7 +494,7 @@ def _add_mail_sender(command):
     command.add_argument("--sender-id", help="Global staff number Sxxx or exact sender Home id")
 
 
-def _add_agent(sub):
+def _add_agent(sub: argparse._SubParsersAction) -> None:
     """面向工位的投递与联络。"""
     agent = sub.add_parser(
         "agent",
@@ -602,8 +600,8 @@ def _add_agent(sub):
     x.add_argument("--root")
 
 
-def _add_wake(sub):
-    """显式唤醒和绑定维护。"""
+def _add_wake(sub: argparse._SubParsersAction) -> None:
+    """维护原会话绑定或显式请求唤醒。谁有权补投以及能否复用原号由执行层核实。"""
     wake = sub.add_parser(
         "wake",
         help="Native receiver preparation, Contact bind/status/unbind and one-shot reminders",
@@ -643,7 +641,7 @@ def _add_wake(sub):
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("--retry-unsubmitted", action="store_true",
-                   help="S033 bridge replies only. Retry busy or offline refusals on the original Contact.")
+                   help="Retry a definite busy or offline refusal for a pending durable input on the original Contact.")
     x.add_argument("--prompt", help="Literal, @FILE or '-' inject message")
     x.add_argument("--source-kind", default="manual", choices=["manual", "system"])
     x.add_argument("--source-id", help="Use mail:<id> or cat:<room>:<exchange> to reuse a durable reminder identity")
@@ -661,7 +659,7 @@ def _add_wake(sub):
     x.add_argument("--root")
 
 
-def _add_mail(sub):
+def _add_mail(sub: argparse._SubParsersAction) -> None:
     """通信交接、认领、结果与追溯。"""
     mail = sub.add_parser(
         "mail",
@@ -696,14 +694,14 @@ def _add_mail(sub):
 
     x = mails.add_parser(
         "result",
-        help="Record a result on the claimed Mail's Task and Notice",
+        help="Record one claimed Mail result",
     )
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("message_id")
     x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
     x.add_argument("--task", help="Task ID; omit to use the Task linked by claim")
-    x.add_argument("--artifact-ref", help="Result artifact path or durable ref")
+    x.add_argument("--artifact-ref", help="Result location for cleanup or explicit task completion")
 
     x = mails.add_parser(
         "rooter-claim",
@@ -715,14 +713,15 @@ def _add_mail(sub):
 
     x = mails.add_parser(
         "rooter-result",
-        help="Record a result on a claimed Rooter Mail Task",
+        help="Record one claimed Rooter Mail result",
     )
     x.add_argument("message_id")
     x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
     x.add_argument("--task", help="Rooter Task ID; omit to use the linked Task")
-    x.add_argument("--artifact-ref", help="Result artifact path or durable ref")
+    x.add_argument("--artifact-ref", help="Result location for cleanup or explicit task completion")
 
     for command in (mails.choices["result"], mails.choices["rooter-result"]):
+        command.add_argument("--close-task", action="store_true", help="Explicitly complete the linked Task")
         command.add_argument("--cleanup-inputs", action="store_true", help="Explicit synonym: completed inputs are evaluated for cleanup by default")
         command.add_argument("--preserved-ref", help="Explicit preservation locator; overrides the Task artifact used by default")
 
@@ -778,8 +777,8 @@ def _add_mail(sub):
     x.add_argument("--root")
 
 
-def _add_library(sub):
-    """方法库检索与维护。"""
+def _add_library(sub: argparse._SubParsersAction) -> None:
+    """区分只读搜索、初始化目录、更新统计和登记库位置。查找方法不会执行方法。"""
     lib = sub.add_parser(
         "library",
         help="Manage filesystem-only Workflow / Skill libraries",
@@ -832,7 +831,7 @@ def _add_library(sub):
     x.add_argument("--config", dest="roots_config")
 
 
-def _add_install(sub):
+def _add_install(sub: argparse._SubParsersAction) -> None:
     """安装信息与登记。"""
     install = sub.add_parser(
         "install",
@@ -853,7 +852,7 @@ def _add_install(sub):
     )
 
 
-def _add_project(sub):
+def _add_project(sub: argparse._SubParsersAction) -> None:
     """项目定位和经历。"""
     pr = sub.add_parser("project", help="Read local project registration or project experience")
     prs = pr.add_subparsers(dest="project_command", required=True)
@@ -871,7 +870,7 @@ def _add_project(sub):
         x.add_argument("project_id")
 
 
-def _add_workstation(sub):
+def _add_workstation(sub: argparse._SubParsersAction) -> None:
     """固定工位和指南。"""
     w = sub.add_parser("workstation", help="Create or read a registered fixed Home")
     ws = w.add_subparsers(dest="workstation_command", required=True)

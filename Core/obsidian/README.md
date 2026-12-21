@@ -1,6 +1,6 @@
 # PAOE Obsidian 插件包
 
-当前项目使用[通用项目画板](board/README.md)，在项目库内打开 INDEX、任务、作品和 CAT。构建产物在 `paoe-board-readonly/`，部署步骤见[安装指南](../../Guide/guide-upgrade-adoption.md#在项目库启用画板)。
+在 [System 总画板](system-board/README.md)查看跨项目成员、原任务和作品。安装与旧版迁移见[启用总画板](../../Guide/guide-upgrade-adoption.md#启用总画板)。
 
 ## 早期双插件的维护说明
 

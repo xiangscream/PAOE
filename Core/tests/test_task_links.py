@@ -81,6 +81,77 @@ class LinkTests(unittest.TestCase):
         self.assertNotIn("mail:addressed",x["source_refs"])
         self.assertIn("mail:addressed",y["source_refs"])
 
+    def test_task_update_reads_latest_unrelated_edit_inside_writer(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from paos_todo import todo_lock
+        path = self.paths[A]
+        @contextmanager
+        def wait_and_edit(target):
+            doc = read_todo(path)
+            next(t for t in doc["tasks"] if t["id"] == "Y")["title"] = "Human revised Y"
+            path.write_text(render(doc), encoding="utf8")
+            with todo_lock(target):
+                yield
+        with patch("paos_todo.todo_lock", wait_and_edit):
+            self.call("task", "update", A, "X", "--plan", "Revised X")
+        doc = read_todo(path)
+        self.assertEqual(next(t for t in doc["tasks"] if t["id"] == "Y")["title"], "Human revised Y")
+        self.assertEqual(next(t for t in doc["tasks"] if t["id"] == "X")["plan"], "Revised X")
+
+    def test_same_field_conflict_shows_both_values_and_retains_the_latest_text(self):
+        from contextlib import contextmanager
+        from paos_todo import todo_lock
+        path = self.paths[A]
+        @contextmanager
+        def wait_and_edit(target):
+            doc = read_todo(path)
+            doc["tasks"][0]["plan"] = "Human changed X"
+            path.write_text(render(doc), encoding="utf8")
+            with todo_lock(target):
+                yield
+        with patch("paos_todo.todo_lock", wait_and_edit):
+            error = self.call("task", "update", A, "X", "--plan", "Proposed X", ok=False)
+        self.assertEqual(error["error_code"], "todo_field_conflict")
+        self.assertEqual(error["details"]["current"], "Human changed X")
+        self.assertEqual(error["details"]["proposed"], "Proposed X")
+        self.assertEqual(read_todo(path)["tasks"][0]["plan"], "Human changed X")
+
+    def test_focus_compares_task_pointers_only_and_preserves_new_context(self):
+        from contextlib import contextmanager
+        from paos_todo import todo_lock
+
+        @contextmanager
+        def add_context(path):
+            doc = read_todo(path)
+            doc["current"]["context_refs"].append("Works/source.md")
+            path.write_bytes(render(doc).encode())
+            with todo_lock(path):
+                yield
+
+        with patch("paos_todo.todo_lock", add_context):
+            self.call("task", "update", A, "X", "--focus")
+        self.assertEqual(read_todo(self.paths[A])["current"]["context_refs"], ["task:X", "Works/source.md"])
+
+    def test_focus_and_plan_cannot_overwrite_a_concurrent_next_action(self):
+        from contextlib import contextmanager
+        from paos_todo import todo_lock
+
+        @contextmanager
+        def revise_next(path):
+            doc = read_todo(path)
+            doc["current"]["next_action"] = "Human revised the next step"
+            path.write_bytes(render(doc).encode())
+            with todo_lock(path):
+                yield
+
+        with patch("paos_todo.todo_lock", revise_next):
+            error = self.call("task", "update", A, "Y", "--focus", "--plan", "Proposed Y", ok=False)
+        self.assertEqual(error["error_code"], "todo_field_conflict")
+        self.assertEqual(error["details"]["field"], "next_action")
+        self.assertEqual(error["details"]["proposed"], "Proposed Y")
+        self.assertEqual(read_todo(self.paths[A])["current"]["next_action"], "Human revised the next step")
+
     def test_task_update_moves_only_owned_wait_preserves_plan_and_entrance(self):
         path = self.paths[B]
         doc = read_todo(path)
@@ -158,6 +229,69 @@ class LinkTests(unittest.TestCase):
         self.finish(ROOT)
         self.assertEqual(self.lines(index)["lines"],[])
         self.assertEqual(self.lines(f"## 当前主线\n## 历史\n- **{A}/X** · Past")["lines"],[])
+
+    def test_cross_project_lines_keep_three_distinct_projects_and_do_not_load_the_file(self):
+        import json
+        lead = self.register_other_project()
+        index = self.f.root / "another" / "INDEX.md"
+        index.write_text(f"## 当前主线\n- **{lead}/W** · Draft", encoding="utf8")
+        media_root = self.f.root / "media"
+        (media_root / "Works").mkdir(parents=True)
+        file = media_root / "Works" / "cut one.html"
+        file.write_text('<a href="ignored.html">Other</a>', encoding="utf8")
+        registration = dict(self.f.project, id="3003", homes=["S090"],
+                            coordinator_home_id="S090", root_path=str(media_root))
+        (self.f.records / "3003.json").write_text(json.dumps(registration), encoding="utf8")
+        self.change("--assign", A+"/X", home=lead, task="W")
+        self.change("--wait-for", A+"/X", home=lead, task="W", condition="Read this cut")
+        locator = "project:3003/Works/cut%20one.html?mode=show#scene-2"
+        self.call("task", "update", A, "X", "--present", locator)
+        self.assertEqual(self.call("task", "lines", "2001")["lines"][0]["links"], [])
+        original_open = Path.open
+
+        def checked_open(path, *args, **kwargs):
+            if path == file:
+                raise AssertionError("Summary must not open media")
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", checked_open), patch("paos_task_links.mail_record",
+                side_effect=AssertionError("Must not derive assignments from mail")):
+            line, = self.call("task", "lines", "2001", "--cross-project")["lines"]
+        self.assertEqual(line["task"]["project"], "2001")
+        edge, = line["links"]
+        self.assertEqual((edge["project"], edge["kinds"], edge["conditions"]),
+                         ("3002", ["assign", "wait"], ["Read this cut"]))
+        self.assertEqual(edge["member"]["present"], locator)
+        self.assertEqual(edge["member"]["present_target"],
+                         dict(state="local", project="3003", path="Works/cut one.html",
+                              query="mode=show", fragment="scene-2"))
+        file.unlink()
+        (self.f.vault / "Works").mkdir(exist_ok=True)
+        (self.f.vault / "Works" / file.name).write_text("Wrong project", encoding="utf8")
+        line, = self.call("task", "lines", "2001", "--cross-project")["lines"]
+        self.assertEqual(line["links"][0]["member"]["present_target"]["state"], "unavailable")
+
+    def test_cross_project_unavailable_peer_does_not_hide_a_local_assignment(self):
+        outside = self.register_other_project()
+        self.change("--assign", outside+"/W")
+        self.change("--assign", B+"/X")
+        (self.f.vault / "INDEX.md").write_text(f"## 当前主线\n- **{A}/X** · Main", encoding="utf8")
+        (self.f.root / "another").rename(self.f.root / "offline")
+        line, = self.call("task", "lines", "3002", "--cross-project")["lines"]
+        self.assertEqual([(edge["home"], edge["state"]) for edge in line["links"]],
+                         [(outside, "unverified"), (B, "linked")])
+
+    def test_cross_project_present_keeps_anchors_and_rejects_ambiguous_roots(self):
+        from paos_task_links import present_target
+        for value in ("project:3002/../out", "project:3003/%2e%2e%5cout", "project:3002/" + "C:" + "/out",
+                      "project://3003/demo", "project:3003//out", "project:3003", "project:9999/file"):
+            self.call("task", "update", A, "X", "--present", value, ok=False)
+        for fragment in ("chapter-one", "chapter-two"):
+            item = present_target(self.f.install, "3002", "proof.md#" + fragment)
+            self.assertEqual((item["state"], item["project"], item["fragment"]), ("local", "3002", fragment))
+        url = "https://example.org/file?x=1#cut"
+        self.assertEqual(present_target(self.f.install, "3002", url), dict(state="external", url=url))
+        self.assertEqual(present_target(self.f.install, "3002", "project:3003/proof.md")["state"], "unavailable")
 
     def test_lines_and_single_update_use_the_host_path_without_rewriting_registration(self):
         import json
@@ -304,6 +438,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.paths[B].read_bytes(),before[B])
         self.assertIn('sent-mail:3002:job', self.paths[A].read_text('utf8'))
         self.assertFalse(self.compact()['applied'])
+        self.call('mail','result','3002',B,'job','--result','handled')
         self.finish(B,1)
         self.call('input-cleanup', B, '--task','Y','--preserved-ref','proof.md')
         status = self.call('mail','status','3002','job')
@@ -371,6 +506,8 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(row['member']['plan'], '')
         self.assertEqual(self.view(B,'Y')['task']['plan'], 'Other plan')
         self.assertEqual(len(self.view(B)['incoming']), 2)
+        for mid in ('tracked','first','second'):
+            self.call('mail','result','3002',B,mid,'--result','handled')
         self.finish(B)
         block = self.call('input-cleanup', B, '--task','X','--preserved-ref','proof.md',ok=False)
         self.assertIn('active_dependency',str(block))
@@ -522,8 +659,11 @@ class LinkTests(unittest.TestCase):
         self.finish(B)
         self.write(B,lambda rows: rows.pop(0),ok=False)
         self.change('--assign',remove=True,ok=False)
+        self.change('--assign',B+'/Y')
+        self.call('task','unlink',A,'X','--assign',B+'/X','--replaced-by',B+'/Y')
+        self.assertEqual(self.view()['task']['state'], 'doing')
+        self.assertIn('assign:'+B+'/Y', read_todo(self.paths[A])['tasks'][0]['source_refs'])
         self.finish(A)
-        self.change('--assign',remove=True)
         self.write(B,lambda rows: rows.pop(0),ok=False)
         self.finish(ROOT)
         self.change('--assign',home=ROOT,remove=True)
@@ -625,7 +765,8 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(runner.step(), [])
             self.wake.assert_not_called()
         task = read_todo(self.paths[B])["tasks"][0]
-        self.assertEqual((task["present"], task["artifact_ref"]), ("Works/course.md", "proof.md"))
+        self.assertEqual((task["present"], task["artifact_ref"]), ("Works/course.md", ""))
+        self.assertIn("proof.md", task["source_refs"])
 
     def test_member_only_refresh_reaches_unedited_waiter_and_deduplicates_after_restart(self):
         from paos_task_links import lookup

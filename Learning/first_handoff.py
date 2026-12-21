@@ -79,7 +79,7 @@ def handoff(root: Path) -> None:
     # 这封信单独创建了任务。若改为关联已有的改稿任务，办完一封信仍可接着改稿。
     corrected = draft.read_text(encoding="utf-8").replace("交街", "交接")
     draft.write_text(corrected, encoding="utf-8")
-    result = cli("mail", "result", *source, "--result", "已校对",
+    result = cli("mail", "result", *source, "--result", "已校对", "--close-task",
                  "--artifact-ref", "title.md")
     print("4. 交付后", status(), result["task_state"], draft.read_text(encoding="utf-8").strip())
 

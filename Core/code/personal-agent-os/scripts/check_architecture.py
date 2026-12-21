@@ -15,6 +15,7 @@ LOCAL_ENTRY_POINTS = (
     "paos.py", "paos_cli_parser.py", "paos_attention_service.py",
     "paos_attention_home.py", "paos_input_history.py", "paos_mail_lookup.py",
     "paos_mail_claim.py", "paos_registry.py",
+    "paos_roster_cli.py", "paos_library_cli.py", "paos_inbox_cli.py",
 )
 RETIRED_ENDPOINTS = ("/api/projects", "/api/agent/project-progress", "/api/health", "/api/library")
 

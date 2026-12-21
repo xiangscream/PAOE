@@ -1,5 +1,6 @@
 """Typed forward links on the owner's TODO. Reverse views are derived, never stored."""
 import json
+from argparse import Namespace
 from pathlib import Path
 
 from paos_agent_numbers import staff_number
@@ -14,7 +15,7 @@ from paos_presence import latest_stage
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_workstation import posix_windows_drive_locator
 from paos_stage import task_snapshot
-from paos_todo import TodoProblem, write_todo
+from paos_todo import TodoProblem, split_present, write_todo
 
 READ_ERRORS = (ValueError, OSError, TodoProblem, HomeProblem, MailProblem,
                NoticeProblem, AttentionServiceProblem, RegistryProblem)
@@ -198,16 +199,21 @@ def compact_mail(installation, home, task_id, *, apply=False, finished=False, ma
             "remove": remove, "kept": kept}
 
 
-def change_link(installation, args):
+def change_link(installation: Path, args: Namespace) -> dict:
+    """从安装登记定位本人任务。分工只写主线 TODO，反向关系从主线读取。
+
+    改派分两步。先关联新任务，再点名解除旧分工。第二步失败时保留两条关系，
+    核对本线已有的接手任务后再解除旧关系。不会改成员的任务。
+    """
     if args.task_command == "lines":
-        return project_lines(installation, args.project)
+        return project_lines(installation, args.project, cross_project=args.cross_project)
     if args.task_command == "compact":
         return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply, mail=args.mail)
     home = lookup(installation, args.home)
-    path, before, doc, task = task_snapshot(home, args.task)
     if args.task_command == "update":
         from paos_todo import update_task
-        return update_task(path, before, doc, task, plan=args.plan, present=args.present, focus=args.focus)
+        return update_task(home, args.task, plan=args.plan, present=args.present, focus=args.focus)
+    path, before, doc, task = task_snapshot(home, args.task)
     owner = home["home_id"]
     remove = args.task_command == "unlink"
     refs = task["source_refs"]
@@ -248,13 +254,28 @@ def change_link(installation, args):
                 with read_changes_db(data) as db:
                     after = latest_stage(db, other, target_task) if db else ""
                 ref = prefix + pack({"condition": condition, "after": after})
+    if getattr(args, "replaced_by", None) and not args.assign:
+        raise ValueError("--replaced-by 仅用于改派直接分工")
     if args.condition and not args.wait_for:
         raise ValueError("--condition 仅用于等待关系")
     changed = (ref in refs) == remove
     if changed:
         if remove:
-            if ref.startswith(("assign:", "assign-mail:")) and task["state"] not in CLOSED:
-                raise ValueError("主线未结束，保留分工")
+            if ref.startswith("assign-mail:") and task["state"] not in CLOSED:
+                raise ValueError("请先用直接分工接回邮件关系，再用 task compact 解除")
+            if ref.startswith("assign:") and task["state"] not in CLOSED:
+                # The replacement has to be a real direct assignment already
+                # accepted on this line. Other lines still own their own edges.
+                replacement = getattr(args, "replaced_by", None)
+                if not replacement:
+                    raise ValueError("改派请先关联接手任务，再用 --replaced-by 指明")
+                successor, successor_id = split_target(replacement)
+                replacement_home = lookup(installation, successor)
+                replacement_ref = "assign:" + replacement_home["home_id"] + "/" + successor_id
+                if replacement_ref == ref or replacement_ref not in refs:
+                    raise ValueError("请先在本主线关联另一项接手任务")
+                if task_snapshot(replacement_home, successor_id)[-1]["state"] in CLOSED:
+                    raise ValueError("接手任务已结束")
             refs.remove(ref)
         else:
             if task["state"] in CLOSED and not args.reference:
@@ -420,7 +441,7 @@ def summary(doc, task, allowed, data):
             except ValueError:
                 view["invalid_wait"] = True
             else:
-                if who in allowed:
+                if allowed is None or who in allowed:
                     view["conditions"].append(info["condition"])
     return view
 
@@ -446,12 +467,35 @@ def _index_locators(text, issues=None):
         issues.append({"locator": "INDEX.md#当前主线", "state": "section_missing"})
 
 
-def project_lines(installation, project):
-    """Project INDEX → lead TODO → direct assignments and waits, without mail.
+def present_target(installation: Path, project: str, locator: str) -> dict[str, str]:
+    """按目标库定位文件。仅检查文件是否存在，不读正文，不追踪导航页内的链接。
 
-    Resolve the registered member on every call. Cache each TODO only within
-    this read. An installation lead must still point into the requested project.
-    Never expose an unrelated Home or infer a link from a delivery.
+    path 是相对目标登记根的已解码路径，query 和 fragment 保持作者原样。
+    空项目号是安装级工位。目标离线时不借用同名本地文件。
+    """
+    try:
+        explicit, address = split_present(locator)
+        if address.scheme == "https":
+            return {"state": "external", "url": locator}
+        project = explicit or project
+        if project:
+            base = ProjectRegistry(installation).read_record(project)["root_path"]
+        else:
+            base = lookup(installation, "rooter-001")["home_path"]
+        root = Path(posix_windows_drive_locator(base)).expanduser().resolve()
+        path = (root / address.path).resolve()
+        if path.is_relative_to(root) and path.is_file():
+            return dict(state="local", project=project, path=path.relative_to(root).as_posix(),
+                        query=address.query, fragment=address.fragment)
+    except (ValueError, OSError, RegistryProblem, AttentionServiceProblem, HomeProblem, TodoProblem) as error:
+        return dict(state="unavailable", project=project, reason=getattr(error, "code", "invalid_or_unavailable"))
+    return dict(state="unavailable", project=project, reason="file_unavailable")
+
+
+def project_lines(installation: Path, project: str, *, cross_project: bool = False) -> dict:
+    """沿一份 INDEX 查主线及其直接分工、等待。仅显式跨库时解析其他库和展示地址。
+
+    每个工位的 TODO 只在本次查询中复用。没有明确关系时不查其他工位或邮件。
     """
     from paos_mint import home_todo
     from paos_home import project_agent_home
@@ -467,13 +511,21 @@ def project_lines(installation, project):
                 home = project_agent_home(project=record, agent_id=who)
             else:
                 home = lookup(installation, who)
-                if home["home_kind"] != "rooter":
+                if not cross_project and home["home_kind"] != "rooter":
                     raise ValueError("不在本项目")
             docs[who] = home_todo(home)
         return docs[who]
 
     def staff(who):
         return staff_number(who, installation_path=installation)
+
+    def describe(doc: dict, task: dict) -> dict:
+        item = summary(doc, task, None if cross_project else allowed, data)
+        if cross_project:
+            item["project"] = doc["project_id"]
+            if item["present"]:
+                item["present_target"] = present_target(installation, doc["project_id"], item["present"])
+        return item
 
     for locator in _index_locators(index.read_text("utf-8-sig"), issues):
         try:
@@ -497,7 +549,7 @@ def project_lines(installation, project):
                     kind, condition = "wait", info["condition"]
                 else:
                     continue
-                if who not in allowed and not (owner in allowed and who == "rooter-001"):
+                if not cross_project and who not in allowed and not (owner in allowed and who == "rooter-001"):
                     continue
                 if (who, key) not in edges:
                     edge = dict(home=who, staff=staff(who), project=project, task=key,
@@ -507,9 +559,11 @@ def project_lines(installation, project):
                         peer = document(who)
                     except READ_ERRORS:
                         peer = None
+                    if cross_project:
+                        edge["project"] = peer["project_id"] if peer else None
                     member = task_by_id(peer, key) if peer else None
                     if member:
-                        edge.update(state="linked", member=summary(peer, member, allowed, data))
+                        edge.update(state="linked", member=describe(peer, member))
                 edge = edges[who, key]
                 if kind not in edge["kinds"]:
                     edge["kinds"].append(kind)
@@ -517,11 +571,11 @@ def project_lines(installation, project):
                     edge["conditions"].append(condition)
                     if edge.get("member", {}).get("state") == "cancelled":
                         edge["state"] = "needs_review"
-            if owner not in allowed and not edges:
+            if not cross_project and owner not in allowed and not edges:
                 issues.append({"locator": locator, "state": "unlinked"})
                 continue
             lines.append(dict(ok=True, project=project, owner=owner, staff=staff(owner),
-                              task=summary(doc, task, allowed, data), links=list(edges.values()),
+                              task=describe(doc, task), links=list(edges.values()),
                               issues=[], locator=locator))
         except READ_ERRORS as error:
             issues.append({"locator": locator, "state": "unavailable",
@@ -608,11 +662,13 @@ def add_link_parsers(group):
     update.add_argument("home")
     update.add_argument("task")
     update.add_argument("--plan", help="本项下一步")
-    update.add_argument("--present", help="长期成果入口，项目相对路径或 HTTPS")
+    update.add_argument("--present", help="长期成果入口，相对路径、project:项目号/相对路径或 HTTPS")
     update.add_argument("--focus", action="store_true", help="切换当前任务，保留原项等待")
     lines = group.add_parser("lines", help="从项目 INDEX 读当前主线、直接分工与等待，不查信",
                              description="INDEX.md 的 ## 当前主线 下每项一行 - **工位/任务号** · 简题。仅列未结束主线。")
     lines.add_argument("project")
+    lines.add_argument("--cross-project", action="store_true",
+                       help="沿明确关系读取其他登记项目的任务并定位 Present，不读文件内容")
     compact = group.add_parser("compact", help="预览本人任务的已办发信引用及已有等价直接分工的委托")
     compact.add_argument("home")
     compact.add_argument("task")
@@ -628,3 +684,5 @@ def add_link_parsers(group):
         relation.add_argument("--reference", metavar="FILE")
         relation.add_argument("--assignment-mail", metavar="PROJECT:MID")
         cmd.add_argument("--condition")
+        if name == "unlink":
+            cmd.add_argument("--replaced-by", metavar="HOME/TASK", help="本线已关联的新接手任务")

@@ -34,7 +34,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_mail_claim.py -v
 
 ## 把工作留在自己的项目里
 
-第一次正式使用，从[新机器安装](UPGRADE.md#新机器安装)开始，按[项目与工位模板](Project-Template/README.md)登记项目。常驻运行还需要配置本机数据目录和相应的宿主接收器。画板是可选的 Obsidian 桌面插件，启用后按 Ctrl+P 选择「打开项目画板」。
+第一次正式使用，从[新机器安装](UPGRADE.md#新机器安装)开始，按[项目与工位模板](Project-Template/README.md)登记项目。常驻运行还需要配置本机数据目录和相应的宿主接收器。如需并排看多人的进度，只在 [System 库启用总画板](Guide/guide-upgrade-adoption.md#启用总画板)。在任务里给出作品入口，就能在画板上打开同一份稿件。
 
 - 在 `INDEX.md` 看这个项目现在要做什么。`TEAM.md` 说明谁能做，`HISTORY.md` 记录重要取舍。
 - 从本人工位的 `ENTRY.md` 进来，沿 `TODO.md` 找原话、任务号和成果。要另一人接手才发信。发件人按原号看回执。

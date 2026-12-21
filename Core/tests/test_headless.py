@@ -367,6 +367,65 @@ class HeadlessTests(unittest.TestCase):
         self.assertTrue((self.vault/'Workstations/3002-s002/mailbox/mail-unknown-001.md').exists())
         self.assertIsNone(first['reminders'][0]['accepted'])
 
+    def test_library_init_and_catalog_keep_distinct_receipts_and_authored_files(self):
+        """建库报告本次创建的路径。刷新目录不会把作者改过的首页换回模板。"""
+        for kind in ('workflow', 'skill'):
+            with self.subTest(kind=kind):
+                root = self.root / ('新库 ' + kind)
+                args = (kind, '--root', str(root))
+                first = self.call('library', 'init', *args)[1]
+                self.assertEqual(first['schema'], 'paos-library-init/v1')
+                self.assertIn(str(root / 'README.md'), first['created_paths'])
+                self.assertEqual(first['catalog']['kind'], kind)
+                readme = root / 'README.md'
+                readme.write_text('我的首页', encoding='utf-8')
+                self.assertEqual(self.call('library', 'init', *args)[1]['created_paths'], [])
+                catalog = self.call('library', 'catalog', *args)[1]
+                saved = json.loads((root / '.paos/catalog.json').read_text(encoding='utf-8'))
+                self.assertEqual(catalog, {'ok': True, **saved})
+                self.assertEqual(readme.read_text(encoding='utf-8'), '我的首页')
+
+                handwritten = root / 'CATALOG.md'
+                handwritten.write_text('手写索引', encoding='utf-8')
+                code, error = self.call('library', 'catalog', *args, ok=False)
+                self.assertEqual((code, error['error_code']), (1, 'library_catalog_conflict'))
+                self.assertEqual(handwritten.read_text(encoding='utf-8'), '手写索引')
+
+    def test_inbox_lists_six_without_marking_read_or_treating_read_as_handled(self):
+        """一封已读未办和六封未读都算未办。查看列表不改变任何收件事实。"""
+        who = ('3002', '3002-s002')
+        for i in range(8):
+            self.send(f'inbox-example-{i}')
+        def notice(index):
+            return self.call('attention', 'source-status', *who, '--source-kind', 'mail',
+                             '--source-ref', f'inbox-example-{index}')[1]['notice']
+        self.call('attention', 'read', *who, notice(1)['notice_id'])
+        self.call('attention', 'handle', *who, notice(7)['notice_id'],
+                  '--resolution', '已核', '--action-ref', 'Works/result.md')
+        home = self.vault / 'Workstations' / who[1]
+        def snapshot():
+            return {path: path.read_bytes() for path in home.rglob('*') if path.is_file()}
+        before = snapshot()
+        mail = self.call('inbox', *who)[1]['durable_mail']
+        self.assertEqual(snapshot(), before)
+        self.assertEqual((mail['count'], mail['items_shown'], mail['omitted']), (8, 6, 2))
+        self.assertEqual((mail['unhandled_count'], mail['unhandled_hidden']), (7, 1))
+        self.assertTrue(all(item['input_state'] == 'pending' for item in mail['items']))
+        self.assertTrue(notice(1)['read'])
+        self.assertFalse(notice(6)['read'])
+
+    def test_inbox_missing_mailbox_is_not_an_empty_mailbox(self):
+        """没有来信和读不到信箱，需要调用者采取不同的动作。"""
+        who = ('3002', '3002-s002')
+        empty = self.call('inbox', *who)[1]['durable_mail']
+        self.assertEqual((empty['state'], empty['count']), ('ready', 0))
+        mailbox = self.vault / 'Workstations' / who[1] / 'mailbox'
+        mailbox.rmdir()
+        code, unavailable = self.call('inbox', *who, ok=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(unavailable['durable_mail']['state'], 'missing')
+        self.assertFalse(mailbox.exists())
+
     def test_library_search_runs_on_existing_filesystem_helper(self):
         r=self.call('library','search','会议')[1]
         self.assertIn('daily-intake',json.dumps(r,ensure_ascii=False))
@@ -701,6 +760,59 @@ class HeadlessTests(unittest.TestCase):
         for command in ('peers','team'):
             r=self.call(command,'3002','3002-s001')[1]
             self.assertIn('3002-s002',json.dumps(r))
+
+    def test_roster_summary_distinguishes_membership_from_availability(self):
+        """在队、暂停和在线是不同的事实。查同事也不能把安装支持算成项目成员。"""
+        (self.root / 'numbers.json').write_text(json.dumps({
+            '3002-s001': 'S032', '3002-s002': 'S029', 'rooter-001': 'S035',
+        }), encoding='utf-8')
+        (self.vault / 'TEAM.md').write_text(
+            '## 当前成员\n### S032\n- 成员状态：在队\n### S029\n- 成员状态：暂停\n',
+            encoding='utf-8')
+        flags = ('3002', 'S032', '--summary', '--probe')
+        team = self.call('team', *flags)[1]
+        peers = self.call('peers', *flags)[1]
+        self.assertEqual([row['staff_number'] for row in team['agents']], ['S032', 'S029'])
+        self.assertEqual([row['staff_number'] for row in peers['peers']], ['S029'])
+        self.assertEqual(team['schema'], 'paos-contact/v2')
+        self.assertEqual(peers['schema'], 'paos-peers/v2')
+        self.assertIn('meta', team)
+        self.assertNotIn('meta', peers)
+        self.assertEqual(team['installation_support'], peers['installation_support'])
+        support, = peers['installation_support']
+        self.assertEqual(support['contact_hint'], 'wake status rooter S035')
+        for row in (team['agents'][1], peers['peers'][0]):
+            self.assertEqual(row['member_status'], '暂停')
+            contact = row['runtime_contact']
+            self.assertEqual(contact['state_basis'], 'probe_never_run')
+            self.assertIsNone(contact['checked_at'])
+            self.assertEqual(contact['online_state'], 'unknown')
+
+    def test_peers_text_keeps_the_caller_label_when_the_caller_is_not_a_row(self):
+        """无员工号时不冒用同事的号码，有号码时也不能用历史工位名做标题。"""
+        for label in ('员工号未登记', 'S032'):
+            if label == 'S032':
+                (self.root / 'numbers.json').write_text(
+                    json.dumps({'3002-s001': label, '3002-s002': 'S029'}), encoding='utf-8')
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = paos.main(['--installation-file', str(self.install),
+                                  'peers', '3002', '3002-s001', '--summary'])
+            self.assertEqual(code, 0)
+            text = output.getvalue()
+            self.assertEqual(text.splitlines()[0], f'PAOS peers — {label} @ 3002')
+            self.assertIn('Home 3002-s002', text)
+            self.assertNotIn('Home 3002-s001', text)
+            self.assertNotIn('Installation locator:', text)
+
+    def test_rooter_can_read_registered_roster_without_joining_or_redirecting_it(self):
+        """Rooter 在项目外查同事时，排除本人不应误删项目负责人。"""
+        peers = self.call('peers', '3002', 'rooter-001')[1]
+        self.assertEqual([row['agent_id'] for row in peers['peers']], self.project['homes'])
+        for command in ('team', 'peers'):
+            code, refusal = self.call(command, '3002', 'rooter-001', '--root', str(self.rooter), ok=False)
+            self.assertEqual(code, 1)
+            self.assertEqual(refusal['error_code'], 'project_root_mismatch')
 
     def test_wake_status_does_not_require_server(self):
         self.assertEqual(self.call('wake','status','3002','3002-s001')[1]['agent_id'],'3002-s001')

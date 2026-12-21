@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 from urllib.parse import quote
+
+if TYPE_CHECKING:
+    from paos import RestClient
+
 
 from paos_attention_service import resolve_home_by_registry
 from paos_content import original_version
@@ -46,7 +52,7 @@ def add_team_parsers(sub):
     accept.add_argument("home")
     accept.add_argument("--task", required=True)
     accept.add_argument("--artifact", required=True)
-    accept.add_argument("--basis", required=True)
+    accept.add_argument("--basis", required=True, help="验收原件。普通自验也可引用 fact:事实、session:会话、stage:交付号或 HTTPS 链接")
     accept.add_argument("--remaining", required=True)
     accept.add_argument("--room")
     accept.add_argument("--read-to", type=int)
@@ -101,26 +107,29 @@ def add_team_actions(group):
             mode.add_argument("--interactive", action="store_true", help="Use the optional window as the direct decision entry")
 
 
-def finish_current(current, task, evidence):
+def finish_current(current: dict, task: dict, evidence: dict) -> bool:
+    """只在内存中移出已验任务的焦点。返回 False 表示本任务不在 Current 中。"""
     anchor = "task:" + task["id"]
     if anchor not in current["context_refs"]:
         return False
     current["context_refs"] = [ref for ref in current["context_refs"] if ref != anchor]
     current["result_refs"] = with_refs(current["result_refs"], [evidence["artifact"], evidence["basis"]])
-    if not any(ref.startswith("task:") for ref in current["context_refs"]):
-        remaining = evidence["remaining"].strip()
-        current.update(
-            objective="已验收：" + task["title"],
-            next_action="接回下一项已授权责任" if remaining.casefold() in {"none", "无"} else remaining,
-            waiting="",
-            inflight="",
-        )
+    # Accepting a task removes its focus. Free-form Current text may describe
+    # another responsibility and remains the owner's next decision.
+    if current["waiting"] in (task["id"], anchor):
+        current["waiting"] = ""
     current["updated_at"] = datetime.now(timezone.utc).isoformat()
     return True
 
 
-def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), installation=None):
-    """Accept own work; only Rooter may read explicitly registered Project originals."""
+def accept_task(home: dict, staff: str, args: Namespace, client: RestClient,
+                resolve: Callable[[str], dict], data: Path, *,
+                source_roots: Sequence[str | Path] = (), installation: Path | None = None) -> dict[str, Any]:
+    """验收本人任务。返回任务、房间、Current 和输入清理各自的结果。
+
+    有专用房时先向 CAT 提交验收，再写本人 TODO。若返回 accepted_room_todo_pending，
+    回读 TODO 后用相同参数补办。最后才清理输入，清理受阻不撤销已写入的验收。
+    """
     path, before, doc, task = task_snapshot(home, args.task)
     if any(r.startswith(PLAN) for r in task["source_refs"]) and not args.room:
         raise ValueError("此计划需关联已有专用房后验收")
@@ -165,7 +174,8 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
         if team["accepted"] is None and team["plan"]["close_policy"] == "human_confirm":
             raise ValueError("此目标需先在 Human 入口完成同一项验收")
     if not accepted and (team is None or team["accepted"] is None):
-        check_goal_originals(home, staff, doc, task, evidence, source_roots=source_roots)
+        check_goal_originals(home, staff, doc, task, evidence, source_roots=source_roots,
+                             self_review=team is None)
     if not accepted:
         task.update(state="done", result=note, artifact_ref=args.artifact, waiting="")
         # Record the explicit acceptance in the existing task, independently
@@ -228,7 +238,9 @@ def accept_task(home, staff, args, client, resolve, data, *, source_roots=(), in
     return with_guidance_hint(result, "result")
 
 
-def execute_team_actions(args, installation, identity, cat_client, text_arg):
+def execute_team_actions(args: Namespace, installation: Path, identity: Callable[..., dict],
+                         cat_client: Callable[..., RestClient], text_arg: Callable[..., str]) -> dict:
+    """普通任务直接走文件入口。团队计划与正式验收再按房间读取已确认的决定。"""
     data = effective_data_root(load_installation_descriptor(installation))
 
     def resolve(h):

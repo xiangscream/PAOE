@@ -166,7 +166,7 @@ class MintCloseoutTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         task_id = fixture.claim()
-        result = fixture.finish("--artifact-ref", "out.md")
+        result = fixture.finish("--close-task", "--artifact-ref", "out.md")
         self.assertTrue(result["cleanup"]["complete"])
         hint, = result["closeout_hints"]
         self.assertEqual(hint["task_id"], task_id)
