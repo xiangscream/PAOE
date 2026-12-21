@@ -103,6 +103,15 @@ def check(path, commit):
         subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
                        cwd=root, check=True)
         subprocess.run([*python, "Core/tests/board/verify.py"], cwd=root, check=True)
+        # Exercise the unpacked files, including the catalog that the
+        # browser-only interaction fixture substitutes with sample data.
+        print("System board: packaged reader, local open and offline interactions", flush=True)
+        subprocess.run(["node", "--check", "Core/obsidian/system-board/main.js"], cwd=root, check=True)
+        subprocess.run(["node", "-e", "const {methods} = require('./Core/obsidian/board/methods.mjs');"
+                        "require('node:assert/strict').equal(typeof methods,'function')"], cwd=root, check=True)
+        subprocess.run([*python, "Core/tests/system-board/test_system.py", "-v"], cwd=root, check=True)
+        subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
+        subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, check=True)
         subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)

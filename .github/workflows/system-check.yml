@@ -62,6 +62,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install the offline System board test browser
+        run: |
+          python -m pip install playwright==1.65.3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m playwright install --only-shell chromium
       - name: Build once from the checked-out commit
         run: python -B release.py build --ref HEAD --output "$env:RUNNER_TEMP/package"
       - name: Exercise required behaviours, install, upgrade and Core inside this ZIP
