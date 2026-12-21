@@ -9,22 +9,14 @@ from pathlib import Path
 
 from paos_content import (changes_db, db_path, original_version, pack, record_version,
                           save_snapshot, scoped_file, snapshot_original)
-from paos_todo import parse_todo, render_todo, write_todo
+from paos_todo import parse_home_task, render_todo, write_todo
 
 
 def task_snapshot(home, task_id):
+    """Read the registered task and a version for whole-document writers."""
     path = Path(home["home_path"]) / "TODO.md"
     raw = path.read_bytes()
-    doc = parse_todo(raw.decode("utf-8-sig"))
-    if (doc["home_kind"], doc["home_id"], doc["project_id"]) != (
-        home["home_kind"],
-        home["home_id"],
-        home["project_id"],
-    ):
-        raise ValueError("TODO 身份与登记工位不一致")
-    task = next((item for item in doc["tasks"] if item["id"] == task_id), None)
-    if task is None:
-        raise ValueError(f"本人 TODO 没有任务 {task_id}")
+    doc, task = parse_home_task(home, task_id, raw)
     return path, hashlib.sha256(raw).hexdigest(), doc, task
 
 
@@ -44,37 +36,34 @@ def with_refs(existing, extra):
 
 
 def _apply(doc, task, req, marker):
+    """Attach this delivery and its explicit continuation to the original task."""
     if marker in task["source_refs"]:
         return False
     if task["state"] in {"done", "cancelled"}:
         raise ValueError(f"任务 {task['id']} 已结束，不能写新阶段")
     from paos_todo import arm_checkpoints
     arm_checkpoints(task, 'stage')
-    task.update(
-        result=req["result"],
-        artifact_ref=req["artifacts"][0],
-        waiting=req["waiting"],
-        state="waiting" if req["waiting"] else "doing",
-    )
+    # Stage records retain their own result and artifacts in the existing
+    # delivery ledger. Keep the task's main artifact, Present and longer plan.
+    previous_wait = task["waiting"]
+    task.update(waiting=req["waiting"], state="waiting" if req["waiting"] else "doing")
     task["source_refs"] = with_refs(
-        task["source_refs"], [marker, *req["intents"], *req["artifacts"][1:]]
+        task["source_refs"], [marker, *req["intents"], *req["artifacts"]]
     )
-    if task.get("plan"):
-        task["plan"] = req["next"] or ""
     current = doc["current"]
     anchor = "task:" + task["id"]
-    if req["current"] or anchor in current["context_refs"]:
-        if anchor not in current["context_refs"]:
+    focused = [r for r in current["context_refs"] if r.startswith("task:")] == [anchor]
+    if req["current"] or focused:
+        if req["current"] and not focused:
             from paos_todo import focus_task
             focus_task(doc, task)
-            current["objective"] = task["title"]
-            remaining = [ref for ref in current["context_refs"] if not ref.startswith("task:")]
-            current["context_refs"] = with_refs([anchor, *req["intents"]], remaining)
-        current.update(next_action=req["next"] or req["waiting"], waiting=req["waiting"], inflight="")
+        # The explicit stage continuation can replace only its own wait.
+        # A background export may still be running, so leave Inflight alone.
+        current["next_action"] = req["next"] or req["waiting"]
+        if current["waiting"] in ("", previous_wait, task["id"], anchor):
+            current["waiting"] = req["waiting"]
         current["result_refs"] = with_refs(current["result_refs"], req["artifacts"])
         current["updated_at"] = datetime.now(timezone.utc).isoformat()
-    elif req["next"]:
-        task["result"] += " 下一步：" + req["next"]
     return True
 
 

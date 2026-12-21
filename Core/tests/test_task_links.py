@@ -81,6 +81,42 @@ class LinkTests(unittest.TestCase):
         self.assertNotIn("mail:addressed",x["source_refs"])
         self.assertIn("mail:addressed",y["source_refs"])
 
+    def test_task_update_reads_latest_unrelated_edit_inside_writer(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from paos_todo import todo_lock
+        path = self.paths[A]
+        @contextmanager
+        def wait_and_edit(target):
+            doc = read_todo(path)
+            next(t for t in doc["tasks"] if t["id"] == "Y")["title"] = "Human revised Y"
+            path.write_text(render(doc), encoding="utf8")
+            with todo_lock(target):
+                yield
+        with patch("paos_todo.todo_lock", wait_and_edit):
+            self.call("task", "update", A, "X", "--plan", "Revised X")
+        doc = read_todo(path)
+        self.assertEqual(next(t for t in doc["tasks"] if t["id"] == "Y")["title"], "Human revised Y")
+        self.assertEqual(next(t for t in doc["tasks"] if t["id"] == "X")["plan"], "Revised X")
+
+    def test_same_field_conflict_shows_both_values_and_retains_the_latest_text(self):
+        from contextlib import contextmanager
+        from paos_todo import todo_lock
+        path = self.paths[A]
+        @contextmanager
+        def wait_and_edit(target):
+            doc = read_todo(path)
+            doc["tasks"][0]["plan"] = "Human changed X"
+            path.write_text(render(doc), encoding="utf8")
+            with todo_lock(target):
+                yield
+        with patch("paos_todo.todo_lock", wait_and_edit):
+            error = self.call("task", "update", A, "X", "--plan", "Proposed X", ok=False)
+        self.assertEqual(error["error_code"], "todo_field_conflict")
+        self.assertEqual(error["details"]["current"], "Human changed X")
+        self.assertEqual(error["details"]["proposed"], "Proposed X")
+        self.assertEqual(read_todo(path)["tasks"][0]["plan"], "Human changed X")
+
     def test_task_update_moves_only_owned_wait_preserves_plan_and_entrance(self):
         path = self.paths[B]
         doc = read_todo(path)
@@ -304,6 +340,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.paths[B].read_bytes(),before[B])
         self.assertIn('sent-mail:3002:job', self.paths[A].read_text('utf8'))
         self.assertFalse(self.compact()['applied'])
+        self.call('mail','result','3002',B,'job','--result','handled')
         self.finish(B,1)
         self.call('input-cleanup', B, '--task','Y','--preserved-ref','proof.md')
         status = self.call('mail','status','3002','job')
@@ -371,6 +408,8 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(row['member']['plan'], '')
         self.assertEqual(self.view(B,'Y')['task']['plan'], 'Other plan')
         self.assertEqual(len(self.view(B)['incoming']), 2)
+        for mid in ('tracked','first','second'):
+            self.call('mail','result','3002',B,mid,'--result','handled')
         self.finish(B)
         block = self.call('input-cleanup', B, '--task','X','--preserved-ref','proof.md',ok=False)
         self.assertIn('active_dependency',str(block))
@@ -522,8 +561,11 @@ class LinkTests(unittest.TestCase):
         self.finish(B)
         self.write(B,lambda rows: rows.pop(0),ok=False)
         self.change('--assign',remove=True,ok=False)
+        self.change('--assign',B+'/Y')
+        self.call('task','unlink',A,'X','--assign',B+'/X','--replaced-by',B+'/Y')
+        self.assertEqual(self.view()['task']['state'], 'doing')
+        self.assertIn('assign:'+B+'/Y', read_todo(self.paths[A])['tasks'][0]['source_refs'])
         self.finish(A)
-        self.change('--assign',remove=True)
         self.write(B,lambda rows: rows.pop(0),ok=False)
         self.finish(ROOT)
         self.change('--assign',home=ROOT,remove=True)
@@ -625,7 +667,8 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(runner.step(), [])
             self.wake.assert_not_called()
         task = read_todo(self.paths[B])["tasks"][0]
-        self.assertEqual((task["present"], task["artifact_ref"]), ("Works/course.md", "proof.md"))
+        self.assertEqual((task["present"], task["artifact_ref"]), ("Works/course.md", ""))
+        self.assertIn("proof.md", task["source_refs"])
 
     def test_member_only_refresh_reaches_unedited_waiter_and_deduplicates_after_restart(self):
         from paos_task_links import lookup

@@ -204,10 +204,10 @@ def change_link(installation, args):
     if args.task_command == "compact":
         return compact_mail(installation, lookup(installation, args.home), args.task, apply=args.apply, mail=args.mail)
     home = lookup(installation, args.home)
-    path, before, doc, task = task_snapshot(home, args.task)
     if args.task_command == "update":
         from paos_todo import update_task
-        return update_task(path, before, doc, task, plan=args.plan, present=args.present, focus=args.focus)
+        return update_task(home, args.task, plan=args.plan, present=args.present, focus=args.focus)
+    path, before, doc, task = task_snapshot(home, args.task)
     owner = home["home_id"]
     remove = args.task_command == "unlink"
     refs = task["source_refs"]
@@ -248,13 +248,28 @@ def change_link(installation, args):
                 with read_changes_db(data) as db:
                     after = latest_stage(db, other, target_task) if db else ""
                 ref = prefix + pack({"condition": condition, "after": after})
+    if getattr(args, "replaced_by", None) and not args.assign:
+        raise ValueError("--replaced-by 仅用于改派直接分工")
     if args.condition and not args.wait_for:
         raise ValueError("--condition 仅用于等待关系")
     changed = (ref in refs) == remove
     if changed:
         if remove:
-            if ref.startswith(("assign:", "assign-mail:")) and task["state"] not in CLOSED:
-                raise ValueError("主线未结束，保留分工")
+            if ref.startswith("assign-mail:") and task["state"] not in CLOSED:
+                raise ValueError("请先用直接分工接回邮件关系，再用 task compact 解除")
+            if ref.startswith("assign:") and task["state"] not in CLOSED:
+                # The replacement has to be a real direct assignment already
+                # accepted on this line. Other lines still own their own edges.
+                replacement = getattr(args, "replaced_by", None)
+                if not replacement:
+                    raise ValueError("改派请先关联接手任务，再用 --replaced-by 指明")
+                successor, successor_id = split_target(replacement)
+                replacement_home = lookup(installation, successor)
+                replacement_ref = "assign:" + replacement_home["home_id"] + "/" + successor_id
+                if replacement_ref == ref or replacement_ref not in refs:
+                    raise ValueError("请先在本主线关联另一项接手任务")
+                if task_snapshot(replacement_home, successor_id)[-1]["state"] in CLOSED:
+                    raise ValueError("接手任务已结束")
             refs.remove(ref)
         else:
             if task["state"] in CLOSED and not args.reference:
@@ -628,3 +643,5 @@ def add_link_parsers(group):
         relation.add_argument("--reference", metavar="FILE")
         relation.add_argument("--assignment-mail", metavar="PROJECT:MID")
         cmd.add_argument("--condition")
+        if name == "unlink":
+            cmd.add_argument("--replaced-by", metavar="HOME/TASK", help="本线已关联的新接手任务")

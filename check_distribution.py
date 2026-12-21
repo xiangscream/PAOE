@@ -33,7 +33,7 @@ REQUIRED = (
     "test_task_links.LinkTests.test_stage_notifications_are_targeted_without_unlocking_waiters",
     "test_task_links.LinkTests.test_empty_index_and_renamed_heading_are_distinct",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_cross_project_and_rooter_retry_only_definite_refusals",
-    "test_wake_delivery.WakeDeliveryTests.test_bridge_rejects_other_senders_sources_and_claimed_or_handled_mail",
+    "test_wake_delivery.WakeDeliveryTests.test_generic_retry_uses_source_facts_and_skips_claimed_or_handled_mail",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_changed_binding_stop_and_uncertain_do_not_retry",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_prior_mint_claim_keeps_original_refusal_and_request_id",
     "test_wake_delivery.WakeDeliveryTests.test_bridge_busy_mint_bundle_does_not_authorize_a_separate_send",

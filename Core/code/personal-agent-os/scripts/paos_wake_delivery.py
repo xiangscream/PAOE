@@ -102,7 +102,7 @@ def _settle(data, result):
 
 def deliver(data, home, reminder_key, target, message, *, model=None, source_refs=(), source_keys=(),
             sender=None, retry_unsubmitted=False):
-    """Reserve before submission. Only a verified bridge reply may retry a refusal."""
+    """Reserve before submission. A verified pending input may retry a definite refusal."""
     from paos_presence import read_record
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,
@@ -117,9 +117,9 @@ def deliver(data, home, reminder_key, target, message, *, model=None, source_ref
         db.execute("BEGIN IMMEDIATE")
         previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
-            # 只有云桥可凭原绑定和明确的 busy/offline 拒绝申请重试。
+            # 仅原持久输入可凭原绑定和明确拒绝恢复。
             # 不从旧诊断推断资格，也不能拆开 Mint 合并送出的来源。
-            if (not retry_unsubmitted or not reminder_key.startswith("mail:dot-re-")
+            if (not retry_unsubmitted or not reminder_key.startswith(("mail:", "cat:"))
                     or previous["state"] != "not_submitted" or previous.get("accepted") is not False
                     or previous.get("reason") not in {"busy", "offline"}):
                 return {**previous, "replayed": True}
@@ -134,23 +134,22 @@ def deliver(data, home, reminder_key, target, message, *, model=None, source_ref
                 reason = "source_claimed_by_mint" if old["status"] == "uncertain" else "historical_reminder"
                 return {"agent_id": home, "reminder_key": reminder_key, "state": "not_submitted",
                         "reason": reason, "accepted": False, "replayed": True, "retry": False}
-        # Any historical claim above must leave the old receipt and ID intact.
+        # A confirmed refusal may reserve another attempt. If the Agent is
+        # active, defer mail (including retries) until its reported sleep turn.
+        if reminder_key.startswith("mail:") and model is None and context["session_id"]:
+            presence = read_record(db, home, context["session_id"])
+            if presence and presence["state"] == "active":
+                reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
+                db.execute("""CREATE INDEX IF NOT EXISTS deferred_mail ON delivery_ledger(home)
+                              WHERE json_extract(receipt,'$.state')='deferred'""")
         if previous is not None:
             context["retry"] = reserved["retry"] = True
             db.execute("UPDATE delivery_ledger SET request_id=?, receipt=? WHERE home=? AND reminder_key=?",
                        (request_id, pack(reserved), home, reminder_key))
         else:
-            # A normal Mail already exists. Keep only its locator, never duplicate
-            # its body or persist a custom prompt/model in the delivery ledger.
-            if reminder_key.startswith("mail:") and model is None and context["session_id"]:
-                presence = read_record(db, home, context["session_id"])
-                if presence and presence["state"] == "active":
-                    reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
-                    db.execute("""CREATE INDEX IF NOT EXISTS deferred_mail ON delivery_ledger(home)
-                                  WHERE json_extract(receipt,'$.state')='deferred'""")
             db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
-            if reserved["state"] == "deferred":
-                return {**reserved, "replayed": False}
+        if reserved["state"] == "deferred":
+            return {**reserved, "replayed": False}
     submitted = _submit(target, message, model, request_id, sender or inject)
     result = {**submitted, **context, "replayed": False}
     return {**_settle(data, result), "replayed": False}

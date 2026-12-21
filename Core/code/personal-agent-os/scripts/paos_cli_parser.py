@@ -643,7 +643,7 @@ def _add_wake(sub):
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("--retry-unsubmitted", action="store_true",
-                   help="S033 bridge replies only. Retry busy or offline refusals on the original Contact.")
+                   help="Retry a definite busy or offline refusal for a pending durable input on the original Contact.")
     x.add_argument("--prompt", help="Literal, @FILE or '-' inject message")
     x.add_argument("--source-kind", default="manual", choices=["manual", "system"])
     x.add_argument("--source-id", help="Use mail:<id> or cat:<room>:<exchange> to reuse a durable reminder identity")
@@ -703,7 +703,7 @@ def _add_mail(sub):
     x.add_argument("message_id")
     x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
     x.add_argument("--task", help="Task ID; omit to use the Task linked by claim")
-    x.add_argument("--artifact-ref", help="Preservation locator for this result; sets Task artifact only with --close-task")
+    x.add_argument("--artifact-ref", help="Result location for cleanup or explicit task completion")
 
     x = mails.add_parser(
         "rooter-claim",
@@ -720,7 +720,7 @@ def _add_mail(sub):
     x.add_argument("message_id")
     x.add_argument("--result", required=True, help="One line up to 500 characters (literal, @FILE or -)")
     x.add_argument("--task", help="Rooter Task ID; omit to use the linked Task")
-    x.add_argument("--artifact-ref", help="Preservation locator for this result; sets Task artifact only with --close-task")
+    x.add_argument("--artifact-ref", help="Result location for cleanup or explicit task completion")
 
     for command in (mails.choices["result"], mails.choices["rooter-result"]):
         command.add_argument("--close-task", action="store_true", help="Explicitly complete the linked Task")

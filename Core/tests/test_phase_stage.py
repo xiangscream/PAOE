@@ -190,6 +190,23 @@ class StageCliTests(unittest.TestCase):
         self.assertIn("body", result["context"]["documents"][0])
         self.assertTrue(all("body" not in source for source in result["sources"]))
 
+    def test_stage_keeps_main_plan_artifact_and_parallel_export(self):
+        from paos_stage import render
+        doc = parse_todo(self.todo.read_text(encoding="utf8"))
+        doc["tasks"][0].update(plan="Whole draft", artifact_ref="main.md",
+                               present="main.md", result="Overall progress")
+        doc["current"].update(waiting="Other review", inflight="Exporting chapter 5")
+        self.todo.write_text(render(doc), encoding="utf8")
+        result = self.cli(*self.args)
+        self.assertTrue(result["ok"])
+        got = parse_todo(self.todo.read_text(encoding="utf8"))
+        for field in ("plan", "artifact_ref", "present", "result"):
+            self.assertEqual(got["tasks"][0][field], doc["tasks"][0][field])
+        self.assertIn("out.md", got["tasks"][0]["source_refs"])
+        self.assertEqual(got["current"]["inflight"], "Exporting chapter 5")
+        self.assertEqual(got["current"]["waiting"], "Other review")
+        self.assertEqual(got["current"]["next_action"], "Review it")
+
     def test_delivery_replay_and_consume_after_later_edits(self):
         large_original = "Current business\n" * 20000
         (self.project / "INDEX.md").write_text(large_original, encoding="utf8")
@@ -318,7 +335,8 @@ class StageCliTests(unittest.TestCase):
         got = self.cli(*args)
         self.assertTrue(got["ok"])
         self.assertEqual(got["home_id"], "rooter-001")
-        self.assertEqual(parse_todo((rooter / "TODO.md").read_text(encoding="utf-8"))["tasks"][0]["result"], "First result")
+        self.assertEqual(got["result"], "First result")
+        self.assertEqual(parse_todo((rooter / "TODO.md").read_text(encoding="utf-8"))["tasks"][0]["result"], "")
 
     def test_failure_after_todo_publishes_each_original_once_on_resume(self):
         home = dict(

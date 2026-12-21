@@ -182,18 +182,23 @@ class WakeDeliveryTests(TestCase):
                 self.assertEqual(replay["request_id"], final["request_id"])
                 self.assertEqual(send.call_count, 2)
 
-    def test_bridge_rejects_other_senders_sources_and_claimed_or_handled_mail(self):
+    def test_generic_retry_uses_source_facts_and_skips_claimed_or_handled_mail(self):
         self.bind()
         self.bridge_mail("dot-re-other", sender="3002-s001")
         self.bridge_mail("ordinary")
         with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
             for mid in ("ordinary", "dot-re-other"):
-                self.assertEqual(self.trigger_bridge(mid, ok=False)["error_code"], "wake_bridge_mismatch")
-            for kind, key in (("manual", "mail:dot-re-other"), ("system", "cat:room:msg")):
-                result = self.f.call("wake", "trigger", "3002", self.home, "--source-kind", kind,
-                                     "--source-id", key, "--retry-unsubmitted", ok=False)[1]
-                self.assertEqual(result["error_code"], "wake_bridge_mismatch")
-            send.assert_not_called()
+                first = self.trigger_bridge(mid)
+                second = self.trigger_bridge(mid)
+                self.assertEqual(second["state"], "not_submitted")
+                self.assertNotEqual(first["request_id"], second["request_id"])
+            result = self.f.call("wake", "trigger", "3002", self.home, "--source-kind", "manual",
+                                 "--source-id", "mail:ordinary", "--retry-unsubmitted", ok=False)[1]
+            self.assertEqual(result["error_code"], "wake_retry_mismatch")
+            self.f.call("wake", "trigger", "3002", self.home, "--source-kind", "system",
+                        "--source-id", "cat:room:msg", "--retry-unsubmitted", ok=False)
+            self.assertEqual(send.call_count, 4)
+            send.reset_mock()
             for action in ("claim", "handle"):
                 mid = "dot-re-" + action
                 self.bridge_mail(mid)
@@ -207,6 +212,34 @@ class WakeDeliveryTests(TestCase):
                 self.assertEqual(self.trigger_bridge(mid, ok=False)["error_code"], "wake_source_not_pending")
                 self.assertEqual(read_deliveries(self.f.data, self.home), before)
             self.assertEqual(send.call_count, 2)
+
+    def test_paused_recovery_keeps_refusal(self):
+        self.bind()
+        mid = "dot-order-1221"
+        self.bridge_mail(mid)
+        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+            self.trigger_bridge(mid)
+            before = read_deliveries(self.f.data, self.home)
+            pause = self.f.data / "mint-paused" / self.home
+            pause.parent.mkdir(exist_ok=True)
+            pause.touch()
+            self.assertEqual(self.trigger_bridge(mid, ok=False)["error_code"], "wake_retry_paused")
+            self.assertEqual(before, read_deliveries(self.f.data, self.home))
+            send.assert_called_once()
+
+    def test_generic_retry_defers_during_active_turn(self):
+        self.bind()
+        mid = "normal-notice"
+        self.bridge_mail(mid, sender="3002-s001")
+        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+            first = self.trigger_bridge(mid)
+            self.assertEqual(first["state"], "not_submitted")
+            report(self.f.data, self.home, self.session, self.session, "active")
+            retry = self.trigger_bridge(mid)
+            self.assertEqual(retry["state"], "deferred")
+            self.assertTrue(retry["retry"])
+            self.assertEqual(self.trigger_bridge(mid)["request_id"], retry["request_id"])
+            send.assert_called_once()
 
     def test_bridge_changed_binding_stop_and_uncertain_do_not_retry(self):
         self.bind()

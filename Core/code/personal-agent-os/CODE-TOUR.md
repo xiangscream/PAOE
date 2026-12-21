@@ -19,14 +19,20 @@ mail claim 1001 S032 claim-source-001 --task T-EXIST
 mail result 1001 S032 claim-source-001 --result "step done"
 ```
 
+办完这封信后，原任务仍可接收别的意见。若本次也要结束任务，在首次提交结果时明确写 `--close-task`。已有正式成果和依据时用 `task accept` 单独验收。每封信由收件人分别办理。安装级收件人用 `paos mail read rooter rooter-001 <消息号>` 读取同一收件库。
+
+阶段交付由 `paos_stage._apply` 把阶段号、意图和成果链接到任务，阶段结果沿原交付号回读。主成果由整项验收指定。改派时先用 `task link --assign` 关联已接手的新任务，再用 `task unlink <本人> <主任务> --assign <原工位/原任务> --replaced-by <新工位/新任务>` 解除本线旧分工。
+
+普通计划编辑从 `paos_todo.update_task` 进入，按任务号核对待改字段。可恢复的唤醒以原输入、绑定及投递回执为准。查看 `paos_wake_delivery.deliver` 了解拒绝、延期与已受理的分支。
+
 对照同文件的第二项实验。在第一项实验的 `mail status` 回执里，`handoff.task_id` 就是发件人看到的接手任务号。再比较两次交付后各自的状态。
 
 | 收件时 | 办信后 | 读哪处证据 |
 | --- | --- | --- |
 | 指向一个已有任务 | 这封信已办，改稿还在进行。写着“还有其他事”的等待说明原样保留 | `notice.state = handled`，`task_state = doing` |
-| 找不到已关联任务，系统为这封信新建一项 | 这一项随信完成。等待内容恰好只指向它时才清空 | `task_state = done`，再看 TODO 的 `Current` |
+| 认领时新建任务，交结果时指定 `--close-task` | 本人明确结束这一项，Current 等待由本人另行维护 | `task_state = done`，再看 TODO 的 `Current` |
 
-**动手改一次。** 在第一项测试里找到 `T-EXIST plus other work`，对照第二项里只写任务号的等待条件。先预测两种情况下谁能清空等待，再看 [_exact_waiting](scripts/paos_mail_claim.py) 的比较。只改测试副本，不用真实信箱做练习。
+**动手改一次。** 在第二项测试副本里去掉 `--close-task`。预测这封信的处理状态和关联任务状态，再看 [_record_result](scripts/paos_mail_claim.py) 的分支。
 
 ## 认领这封信时，代码依次回答哪些问题
 
@@ -38,7 +44,7 @@ mail result 1001 S032 claim-source-001 --result "step done"
 
 ## 办完之后，原件去哪了
 
-先看 `_record_result` 如何保留已有任务的进度，再看 `_cleanup_mail_result`。自动创建的任务已结束，仍要由 [paos_input_cleanup.py](scripts/paos_input_cleanup.py) 判断原话、成果和依赖是否有去向。`cleanup.complete` 单独说明清理结果。碰到成果无法回读时，先补入口，避免重复交付。
+先看 `_record_result` 如何保留已有任务的进度，再看 `_cleanup_mail_result`。明确结束任务后，仍要由 [paos_input_cleanup.py](scripts/paos_input_cleanup.py) 判断原话、成果和依赖是否有去向。`cleanup.complete` 单独说明清理结果。碰到成果无法回读时，先补入口，避免重复交付。
 
 - **普通已办输入**在满足清理条件后退出，收件方保留删除记录。另见[任务办结测试](../../tests/test_default_completion_cleanup.py)，其中 `test_rooter_followup_uses_one_task_and_replay_preserves_owner_edits` 展示后来一封意见为何不能覆盖先前交付。
 - **确需回看的历史**走 [paos_input_history.py](scripts/paos_input_history.py)。已读和已办都成立才可归档。`attention history-read` 能按原号回查。再次投递同一原号时已有归档的收件人返回 `archived`，不重建信件或通知。

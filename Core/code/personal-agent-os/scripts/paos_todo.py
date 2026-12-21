@@ -485,7 +485,7 @@ def todo_lock(path: Path, *, timeout: float = LOCK_TIMEOUT_SECONDS):
 
 def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
                   expected_fingerprint: str | None = None) -> None:
-    current = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    current = hashlib.sha256(path.read_bytes()).hexdigest() if expected_fingerprint is not None and path.exists() else None
     if expected_fingerprint is not None and current != expected_fingerprint:
         raise TodoProblem("todo_fingerprint_conflict", "TODO 已被其他写者修改，请重新读取。",
                           {"expected": expected_fingerprint, "actual": current})
@@ -525,35 +525,68 @@ def focus_task(doc, target):
                    next_action=target.get("plan") or target.get("waiting") or target["title"])
 
 
-def update_task(path, fingerprint, doc, task, *, plan=None, present=None, focus=False):
-    """工位本人调整打算、展示入口或当前焦点。画板下次从这里读。
+def parse_home_task(home: dict, task_id: str, raw: bytes) -> tuple[dict, dict]:
+    """Resolve one stable task ID and verify the registered Home in the same read."""
+    doc = parse_todo(raw.decode("utf-8-sig"))
+    if (doc["home_kind"], doc["home_id"], doc["project_id"]) != (
+        home["home_kind"],
+        home["home_id"],
+        home["project_id"],
+    ):
+        raise ValueError("TODO 身份与登记工位不一致")
+    task = next((item for item in doc["tasks"] if item["id"] == task_id), None)
+    if task is None:
+        raise ValueError(f"本人 TODO 没有任务 {task_id}")
+    return doc, task
 
-    一份设计稿可以保持同一个 Present 地址反复修改。某次实际交付用
-    Artifact 留证，改链接不会顺带交付或验收。只有唯一焦点的打算
-    变动才同步 Current，避免改一条支线时把眼下的主线挤掉。
+
+def update_task(home: dict, task_id: str, *, plan=None, present=None, focus=False) -> dict:
+    """Apply an owner's requested fields to the latest text under the existing writer lock.
+
+    Another writer may have changed a different task while we waited. Only
+    overlapping edits need the owner's decision. A stale snapshot is never
+    used as the output document.
     """
-    if plan is None and present is None and not focus:
+    path = Path(home["home_path"]) / "TODO.md"
+    updates = {key: _scalar(value, key) for key, value in (("plan", plan), ("present", present))
+               if value is not None}
+    if not updates and not focus:
         _bad("请指定 --plan、--present 或 --focus。")
-    if task["state"] in {"done", "cancelled"}:
-        _bad("已结束任务不能更新打算或切换焦点。")
-    before = dict(doc["current"])
-    changed = False
-    for key, value in (("plan", plan), ("present", present)):
-        if value is not None and task[key] != value.strip():
-            task[key] = _scalar(value, key)
-            changed = True
-    if focus:
-        focus_task(doc, task)
-    current = doc["current"]
-    if plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == ["task:" + task["id"]]:
-        current["next_action"] = task["plan"] or task["title"]
-    if current != before:
-        current["updated_at"] = datetime.now(timezone.utc).isoformat()
-        changed = True
-    if changed:
-        write_todo(path, doc, expected_fingerprint=fingerprint)
-    return dict(ok=True, changed=changed, home=doc["home_id"], task_id=task["id"],
-                plan=task["plan"], present=task["present"])
+    before, observed = parse_home_task(home, task_id, path.read_bytes())
+    with todo_lock(path):
+        raw = path.read_bytes()
+        doc, task = parse_home_task(home, task_id, raw)
+        if task["state"] in {"done", "cancelled"}:
+            _bad("已结束任务不能更新打算或切换焦点。")
+        current = doc["current"]
+        anchor = "task:" + task_id
+        changes = [(field, observed[field], task[field], value) for field, value in updates.items()]
+        if focus:
+            changes.append(("focus", before["current"]["context_refs"], current["context_refs"], [anchor]))
+        elif plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == [anchor]:
+            changes.append(("next_action", before["current"]["next_action"], current["next_action"],
+                            updates["plan"] or task["title"]))
+        for field, prior, live, proposed in changes:
+            if live != prior and live != proposed:
+                raise TodoProblem("todo_field_conflict", "同一字段已变化，请核对现值和拟改值。",
+                                  {"task": task_id, "field": field, "current": live, "proposed": proposed})
+        # Only the focused task and the previous focus can be changed by focus_task.
+        snapshot = {**doc, "tasks": [dict(item) for item in doc["tasks"]], "current": dict(current)}
+        task.update(updates)
+        if focus:
+            focus_task(doc, task)
+        if plan is not None and [r for r in current["context_refs"] if r.startswith("task:")] == [anchor]:
+            current["next_action"] = task["plan"] or task["title"]
+        if current != snapshot["current"]:
+            current["updated_at"] = datetime.now(timezone.utc).isoformat()
+        changed = doc != snapshot
+        if changed:
+            text = _patch_tasks(raw, snapshot, doc)
+            parse_todo(text)
+            encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+            _write_locked(path, text.encode(encoding))
+        return dict(ok=True, changed=changed, home=doc["home_id"], task_id=task_id,
+                    plan=task["plan"], present=task["present"])
 
 
 def _patch_tasks(raw, previous, doc):
