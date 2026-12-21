@@ -4,7 +4,7 @@ CAT让Human与多个Agent围绕同一话题直接讨论。房间可以跨项目�
 
 ## 打开与使用
 
-在已[启用项目画板](../Guide/guide-upgrade-adoption.md#在项目库启用画板)的 Obsidian 项目库中，按 Ctrl+P 选「打开项目画板」，点底栏「CAT」进入本项目讨论。无需额外打开网页工作台。房间与消息仍由 CAT 后台提供。
+在 [System 总画板](../Guide/guide-upgrade-adoption.md#启用总画板)打开 CAT，选择原房间。消息仍由 CAT 服务保存，关掉画板后可沿同一房间接话。
 
 不用画板也可以从命令行接续。把尖括号内的值换为实际工位、房间和已读序号。
 
