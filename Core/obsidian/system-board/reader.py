@@ -1,4 +1,5 @@
 """System view. Read each registered home once, reload only explicit file changes."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,13 +19,15 @@ from paos_content import read_changes_db
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_presence import read_record
 from paos_registry import ProjectRegistry
-from paos_task_links import READ_ERRORS, split_target, waits
-from paos_todo import parse_todo
+from paos_task_links import READ_ERRORS, present_target, split_target, waits
+from paos_todo import parse_todo, split_present
+from feedback import Feedback
 from paos_workstation import posix_windows_drive_locator
 
 FORMATS = {'.md','.txt','.html','.htm','.png','.jpg','.jpeg','.webp','.pdf','.mp4','.webm','.mp3','.wav'}
 ERRORS = READ_ERRORS + (sqlite3.Error, KeyError, TypeError, subprocess.SubprocessError)
 ROOTER = 'rooter-001'
+RELOCATED = Path(__file__).with_name('legacy-links.json')
 
 
 def local(value):
@@ -42,6 +45,7 @@ class Reader:
         self.roots, self.people, self.files = {}, {}, {}
         self.errors = {}
         self.reads = []
+        self.feedback = Feedback(self)
 
     def catalog(self):
         self.roots.clear()
@@ -108,12 +112,18 @@ class Reader:
                 if focus==t['id']:
                     item['plan']=item['plan'] or cur['next_action']
                     item['waiting']=item['waiting'] or cur['waiting']
+                if item['present']:
+                    explicit,address=split_present(item['present'])
+                    item['work']=item['present'] if address.scheme=='https' else (
+                        (explicit or person['pid'])+'/'+address.path+
+                        ('?'+address.query if address.query else '')+('#'+address.fragment if address.fragment else ''))
                 tasks.append(dict(item,links=links))
             person.update(tasks=tasks,focus=focus)
         except ERRORS as exc:
             person['error']=str(exc)
 
-    def snapshot(self,changed=None):
+    def snapshot(self, changed: list[str] | None = None) -> dict:
+        """Read registered summaries at startup. For later events reload named homes only."""
         self.reads=[]
         if changed is None:
             self.catalog()
@@ -137,17 +147,24 @@ class Reader:
         url=urlsplit(ref)
         if url.scheme=='https' and url.hostname and not url.username and not url.password:
             return dict(kind='url',url=ref)
-        if url.scheme not in ('','file') and not re.match(r'^[a-zA-Z]:[/\\]',ref):
+        if url.scheme=='project':
+            target=present_target(self.install,pid,ref)
+            if target['state']!='local':
+                raise ValueError('目标项目或原件暂不可读')
+            pid,url=split_present(ref)
+            name=url.path
+            if target['path']!=Path(name).as_posix():
+                raise ValueError('不能读取重定向文件')
+            base=''
+        elif url.scheme not in ('','file') and not re.match(r'^[a-zA-Z]:[/\\]',ref):
             raise ValueError('不支持此链接类型')
         if url.netloc or ref.startswith(('//',chr(92)*2)):
             raise ValueError('不能打开网络共享路径')
-        name,_,anchor=ref.partition('#')
-        if url.scheme=='file':
-            name=url.path.lstrip('/') if os.name=='nt' else url.path
-        name=unquote(name).replace('\\','/')
-        cross=re.fullmatch(r'(\d+)/(Works/.*)',name)
-        if cross:
-            pid,name=cross.groups()
+        anchor=url.fragment
+        if url.scheme!='project':
+            name=unquote(url.path if len(url.scheme)!=1 else ref.partition('#')[0]).replace('\\','/')
+        if url.scheme=='file' and os.name=='nt':
+            name=name.lstrip('/')
         path=Path(name)
         if name.startswith('//'):
             raise ValueError('外部共享未登记')
@@ -159,7 +176,7 @@ class Reader:
         else:
             if pid not in self.roots:raise ValueError('缺少目标库登记')
             root=self.roots[pid]
-            if base and not cross:
+            if base:
                 path=(root/base).parent/path if name else root/base
             else:
                 path=root/path
@@ -173,17 +190,31 @@ class Reader:
         if clean.suffix.lower() not in FORMATS:
             raise ValueError('此格式暂不支持预览')
         return dict(kind=clean.suffix.lower()[1:],pid=pid,name=clean.relative_to(root).as_posix(),
-                    path=str(clean),anchor=unquote(anchor),url=clean.as_uri()+('#'+anchor if anchor else ''))
+                    path=str(clean),anchor=unquote(anchor),url=clean.as_uri()+('?'+url.query if url.query else '')+('#'+anchor if anchor else ''))
 
-    def preview(self,req):
+    def preview(self, req: dict) -> dict:
+        """Resolve an explicit click. Never guess which link on a navigation page to follow."""
         doc=self.resolve(req['pid'],req['ref'],req.get('base',''))
         if doc['kind']=='url':
             return doc
         file=Path(doc['path'])
         if not file.is_file():
+            # Only an operator-confirmed, exact old Works address can open a moved copy.
+            links=json.loads(RELOCATED.read_text('utf-8-sig')) if RELOCATED.exists() else {}
+            new=links.get(doc['pid']+'/'+doc['name'])
+            if new:
+                path=Path(new)
+                if (not path.is_absolute() or new.startswith(('//',chr(92)*2))
+                        or path.suffix.lower()!=file.suffix.lower() or not path.is_file() or path.resolve()!=path):
+                    raise ValueError('迁移原件不可用，请复核旧版去向')
+                return dict(kind='relocated',pid=doc['pid'],name=doc['name'],url=path.as_uri()+
+                            ('#'+urlsplit(doc['url']).fragment if doc['anchor'] else ''))
             raise ValueError('原件暂不可读，请核对来源库及文件位置')
-        if doc['kind'] in ('md','txt'):
-            doc['text']=file.read_text('utf-8-sig')
+        doc['version']=self.feedback.version(file)
+        if doc['kind'] in ('md','txt','html','htm'):
+            content=file.read_bytes()
+            doc['text']=content.decode('utf-8-sig')
+            doc['seen']=hashlib.sha256(content).hexdigest()
         return doc
 
     def legacy(self,pid):
@@ -216,10 +247,15 @@ class Reader:
             raise ValueError(p.stderr.strip() or 'CAT 暂不可用')
         return json.loads(p.stdout)
 
-    def request(self,op,value):
+    def request(self, op: str, value: object) -> object:
+        """Route one UI operation. The worker reports failures with the same request ID."""
         if op=='snapshot':return self.snapshot(value)
         if op=='member':return self.text(value)[0]
         if op=='preview':return self.preview(value)
+        if op=='contact':return self.feedback.contact(value)
+        if op=='contact_status':return self.feedback.status(value['pid'],value)
+        if op in ('feedback','history','receipt','resend'):
+            return self.feedback.handle(op,value)
         if op=='legacy':return self.legacy(value)
         if op=='cat':return self.cat(value)
         if op=='place':return layout.patch(move=(value['id'],value['x'],value['y']))

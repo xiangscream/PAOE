@@ -20,7 +20,7 @@ module.exports=function mount(root,api){
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
  let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,epoch=0,history=[],dead=false
  const zoom=button('100%',()=>magnify(1))
- nav.append(button('成员',team),button('CAT',rooms),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
+ nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
    button('−',()=>magnify(scale/1.16)),zoom,button('＋',()=>magnify(scale*1.16)),button('全览',fit))
  foot.append(count,el('span','hint','拖动留白平移　·　Ctrl 多选　·　F 全览'))
  function transform(){
@@ -57,6 +57,11 @@ module.exports=function mount(root,api){
    if(add&&remove)selected.delete(key);else selected.add(key)
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
  }
+ const mediaUrls=new Set()
+ function releaseMedia(){
+   for(const url of mediaUrls)win.URL.revokeObjectURL(url)
+   mediaUrls.clear()
+ }
  function overlay(title,wide=false,remember=true){
    const token=++epoch
    if(remember&&!panel.hidden)history.push({nodes:[...panel.childNodes],wide:panel.classList.contains('wide')})
@@ -64,14 +69,69 @@ module.exports=function mount(root,api){
    const bar=el('div'),body=el('article')
    if(history.length)bar.append(button('←',()=>{
      ++epoch
-     const last=history.pop();panel.replaceChildren(...last.nodes);panel.classList.toggle('wide',last.wide)
+     releaseMedia();const last=history.pop();panel.replaceChildren(...last.nodes);panel.classList.toggle('wide',last.wide)
    }))
    const label=el('strong','clip',title);label.title=title
    bar.append(label,button('关闭',close))
    panel.replaceChildren(bar,body)
    return {bar,body,valid:()=>token===epoch}
  }
- function close(){++epoch;panel.hidden=true;panel.replaceChildren();history=[]}
+ function close(){releaseMedia();++epoch;panel.hidden=true;panel.replaceChildren();history=[]}
+ function contact(ids,task='',invite=false){
+   const members=people.filter(p=>ids.includes(p.id))
+   if(!members.length)throw Error('请先选中成员，按 Ctrl 可以多选')
+   const kind=invite?'加入协作':members.length>1?'邀请协作':'留言'
+   const {body}=overlay(kind)
+   const lead=el('select'),pid=el('select'),input=el('textarea'),ref=el('input'),status=el('div','line')
+   function option(select,value,title){
+     const o=el('option','',title);o.value=value;select.append(o)
+   }
+   for(const id of new Set([...members.map(p=>p.pid).filter(Boolean),...Object.keys(data.roots)]))option(pid,id,'项目 '+id)
+   const targets=[]
+   for(const p of members){
+     option(lead,p.id,'负责人 '+p.staff)
+     const check=el('input'),label=el('label')
+     check.type='checkbox'
+     label.append(check,'提醒 '+p.staff)
+     targets.push([p.id,check,label])
+   }
+   lead.value=ids[0]
+   const picks=el('div','audience')
+   for(const [, ,label] of targets)picks.append(label)
+   const draftKey='paoe.system.contact.'+JSON.stringify([ids,task])
+   const draft=JSON.parse(api.legacy.getItem(draftKey)||'{}')
+   input.placeholder=invite?'补充分工与加入原因':'给选中成员写下原话'
+   input.value=draft.text||'';ref.value=draft.ref||''
+   ref.placeholder='附参考 · 工作流、技能或原件链接（选填）'
+   const send=button('发送'+kind,async()=>{
+     if(!input.value.trim())throw Error('请填写原话')
+     const request={pid:pid.value,id:'board-'+crypto.randomUUID().replaceAll('-',''),kind,
+       to:ids,lead:lead.value,notify:targets.filter(v=>v[1].checked).map(v=>v[0]),
+       text:input.value,anchor:[task,ref.value].filter(Boolean).join(' · ')}
+     send.disabled=true
+     input.readOnly=ref.readOnly=true
+     api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value,id:request.id,pid:request.pid,to:ids}))
+     try{
+       const result=await api.ask('contact',request)
+       status.textContent=result.deliveries.map(v=>v.home+' · '+v.state).join('\n')+'\n'+request.id
+       if(result.deliveries.every(v=>v.state==='delivered'))api.legacy.removeItem(draftKey)
+     }catch(e){status.textContent=request.id+' · '+e.message+'，请查原号'}
+   })
+   input.oninput=ref.oninput=()=>api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value}))
+   if(draft.id){
+     send.disabled=true;input.readOnly=ref.readOnly=true
+     status.textContent='已有未核实提交 '+draft.id
+     status.append(button('查原号',async()=>{
+       const rows=await api.ask('contact_status',draft)
+       status.textContent=rows.map(r=>r.home+' · '+r.state).join(' / ')+' · '+draft.id
+       if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)))api.legacy.removeItem(draftKey)
+     }))
+   }
+   body.append(el('p','',members.map(m=>m.staff).join(' · ')),el('p','',task),pid)
+   if(members.length>1)body.append(lead)
+   body.append(input,ref,picks,send,status)
+ }
+
  function team(){
    const {body}=overlay('团队 · '+people.length+' 人')
    const q=el('input'),list=el('div','list')
@@ -147,13 +207,13 @@ module.exports=function mount(root,api){
      body.append(group)
    }
  }
- function markdown(body,d){
+ function markdown(body,d,scope){
    const nodes=[]
    for(const line of d.text.split(/\r?\n/)){
      const row=el(/^#/.test(line)?'h3':'div','line')
      let end=0
      for(const m of line.matchAll(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
-       row.append(line.slice(end,m.index),button(m[1],()=>preview(d.pid,m[2].replace(/^<|>$/g,''),d.name)))
+       row.append(line.slice(end,m.index),button(m[1],()=>preview(d.pid,m[2].replace(/^<|>$/g,''),d.name,scope)))
        end=m.index+m[0].length
      }
      row.append(line.slice(end));body.append(row);nodes.push(row)
@@ -164,21 +224,46 @@ module.exports=function mount(root,api){
      else body.prepend(el('p','','未找到原章节 · '+d.anchor))
    }
  }
- async function preview(pid,ref,base=''){
+ async function preview(pid,ref,base='',scope=null){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
    view.bar.insertBefore(button('外开 ↗',()=>api.open(d.url)),view.bar.lastChild)
-   if(d.kind==='md')markdown(view.body,d)
+   if(d.kind==='relocated'){
+     view.body.append(el('p','','原入口已迁移。请外开原版，保留配套文件的相对位置。'),button(decodeURI(d.url),()=>api.open(d.url)))
+     return
+   }
+   if(d.kind==='md')markdown(view.body,d,scope)
    else if(d.kind==='txt')view.body.append(el('pre','',d.text))
    else if(d.kind==='url')view.body.append(button('在浏览器打开 '+d.url,()=>api.open(d.url)))
-   else{
-     const tag=['html','htm','pdf'].includes(d.kind)?'iframe':['mp4','webm'].includes(d.kind)?'video':['mp3','wav'].includes(d.kind)?'audio':'img'
+   else if(d.kind==='pdf')view.body.append(button('用本机阅读器打开 PDF ↗',()=>api.open(d.url)))
+   else if(['html','htm'].includes(d.kind)){
+     // Obsidian cannot frame file: URLs. Keep the page opaque, including its scripts.
+     const frame=el('iframe')
+     frame.title=d.name;frame.setAttribute('sandbox','allow-scripts')
+     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri \'none\'; form-action \'none\'">'
+     const loc=JSON.stringify(d.anchor).replaceAll('<','\\u003c')
+     const scroll=d.anchor?'<script>addEventListener("load",()=>document.getElementById('+loc+')?.scrollIntoView())</script>':''
+     frame.srcdoc='<!doctype html>'+policy+d.text.replace(/^\s*<!doctype[^>]*>/i,'')+scroll
+     view.body.append(el('small','','单页预览 · 如需配套文件、网址参数或完整演示，请点外开'),frame)
+   }else{
+     const tag=['mp4','webm'].includes(d.kind)?'video':['mp3','wav'].includes(d.kind)?'audio':'img'
+     const types={jpg:'image/jpeg',mp3:'audio/mpeg'}
+     const type=types[d.kind]||(tag==='img'?'image':tag)+'/'+d.kind
      const media=el(tag);media.controls=true;media.title=d.name
-     if(tag==='iframe')media.setAttribute('sandbox','allow-scripts')
-     media.onerror=()=>error('预览失败，请核对原件或使用外开')
-     media.src=d.url;view.body.append(media)
+     const hint=el('p','line','正在读取媒体，亦可直接外开')
+     view.body.append(hint)
+     let bytes
+     try{bytes=await api.mediaBytes(d.path)}
+     catch(e){hint.textContent='无法读取媒体，请核对原件或点外开';throw e}
+     if(!view.valid())return
+     const url=win.URL.createObjectURL(new win.Blob([bytes],{type}))
+     d.fingerprint=async()=>Array.from(new Uint8Array(await win.crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('')
+     mediaUrls.add(url)
+     media.onerror=()=>{hint.textContent='此媒体无法预览，请点外开';media.remove()}
+     media.onload=media.onloadeddata=()=>hint.remove()
+     media.src=url;view.body.append(media)
    }
-   api.annotate?.(view,d,people,api)
+   if(scope&&api.annotate)api.annotate({view,d,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error})
  }
  function detail(c,p){
    const box=el('div','detail')
@@ -193,7 +278,13 @@ module.exports=function mount(root,api){
          open.add(target.id);render();locate(target.id)
        }))
      }
-     if(task.present)section.append(button('看成果 ↗',()=>preview(p.pid,task.present)))
+     section.append(button('留言',()=>contact([p.id],p.id+'/'+task.id)))
+     section.append(button('邀请加入',()=>{
+       const ids=[...new Set([p.id,...selected])]
+       if(ids.length<2)throw Error('请按 Ctrl 选中要加入的成员')
+       contact(ids,p.id+'/'+task.id,true)
+     }))
+     if(task.present)section.append(button('看成果 ↗',()=>preview(p.pid,task.present,'',{pid:p.pid,work:task.work,task:p.id+'/'+task.id})))
      if(task.artifact_ref)section.append(button('本次交付 ↗',()=>preview(p.pid,task.artifact_ref)))
      box.append(section)
    }
@@ -221,9 +312,10 @@ module.exports=function mount(root,api){
      render()
    })
    expand.setAttribute('aria-expanded',open.has(p.id));expand.append(el('i','chev'));ops.append(expand)
-   if(focus?.present)ops.append(button('成果 ↗',()=>preview(p.pid,focus.present)))
+   if(focus?.present)ops.append(button('成果 ↗',()=>preview(p.pid,focus.present,'',{pid:p.pid,work:focus.work,task:p.id+'/'+focus.id})))
    else if(p.tasks.some(t=>t.waiting))ops.append(el('span','total','有等待'))
    content.append(identity,title,plan,ops)
+   main.oncontextmenu=ev=>{ev.preventDefault();contact([p.id])}
    main.append(art,content,el('i','pin west'),el('i','pin east'));node.append(main)
    if(open.has(p.id))detail(node,p)
    return node
@@ -260,7 +352,7 @@ module.exports=function mount(root,api){
    paths()
  }
  function render(){
-   const docs=new Map(),active=people.filter(p=>p.tasks.length||p.error||pinned.has(p.id))
+   const docs=new Map(),active=people.filter(p=>p.tasks.length||p.presence==='active'||p.error||pinned.has(p.id))
    const cols=Math.min(3,Math.max(1,Math.floor(stage.clientWidth/440)))
    const measure=[]
    graph=[]
@@ -269,7 +361,7 @@ module.exports=function mount(root,api){
        for(const edge of t.links)if(active.some(a=>a.id===edge.home&&a.tasks.some(q=>q.id===edge.task)))
          graph.push([p.id,edge.home,edge.kind==='wait'])
        if(!t.present)continue
-       const key='work:'+(t.present.match(/^\d+\/Works\//)||t.present.startsWith('https://')?'':p.pid+'/')+t.present
+       const key='work:'+t.work
        if(!docs.has(key))docs.set(key,{pid:p.pid,ref:t.present,people:new Set()})
        docs.get(key).people.add(p.staff)
        graph.push([p.id,key,false])
@@ -331,7 +423,7 @@ module.exports=function mount(root,api){
    for(const [id,d] of docs){
      const node=el('section','node work')
      const label=[...d.people].join(' · ')
-     node.append(el('small','',label+'　／　'+d.pid),button(d.ref.split('/').pop()+' ↗',()=>preview(d.pid,d.ref)),el('i','pin west'),el('i','pin east'))
+     node.append(el('small','',label+'　／　'+d.pid),button(d.ref.split('/').pop()+' ↗',()=>preview(d.pid,d.ref,'',{pid:d.pid,work:id.slice(5)})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
    if(old)for(const [id,c] of old)if(!cards.has(id))c.node.remove()

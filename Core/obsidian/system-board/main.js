@@ -62,7 +62,9 @@ class SystemView extends ItemView{
       unwatch?.();unwatch=null
       current?.close();current=null
     }
-    const board=mount(root,{cat:load('cat.js'),ask:(...a)=>current.ask(...a),
+    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask:(...a)=>current.ask(...a),
+      // Only the reader returns a checked local file, never take a path from an HTML frame.
+      mediaBytes:file=>fs.promises.readFile(file),
       open:uri=>shell.openExternal(uri),legacy:win.localStorage,
       refresh:()=>refresh(null)})
     function report(e){board.error(e.message||String(e))}

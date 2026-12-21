@@ -1,7 +1,7 @@
 const {spawn}=require('child_process')
 
 // One pipe per visible view. IDs let panel, graph and presence reads overlap.
-// Neither the document nor any mutation is sent to the worker.
+// Only explicit submissions invoke mail or feedback. Never replay a failed request.
 module.exports=function openReader(script){
  const child=spawn('python',['-B','-X','utf8',script,'--serve'],{windowsHide:true})
  const pending=new Map()
