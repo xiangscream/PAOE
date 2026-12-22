@@ -75,8 +75,32 @@ class SystemBoard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.intent(dict(work="2102/Works/topic.md",snapshot=key))
         update_task(home,'copy',present="Works/elsewhere.md")
+        self.assertEqual(r.intent(dict(task="S901/copy",snapshot=key))["text"],"原话2")
+        self.assertEqual(len(r.intent(dict(task="S901/copy"))[0]["stages"]),2)
         with self.assertRaises(ValueError):
             r.intent(dict(work=work,snapshot=key))
+
+    def test_intent_without_present_or_stage(self):
+        path=self.a/'Workstations/S901/TODO.md'
+        draft=self.a/'Works/first.md'
+        draft.write_text("修改以前的原话",encoding="utf8")
+        lines=path.read_text(encoding="utf8").splitlines()
+        index=next(i for i,line in enumerate(lines) if '**copy**' in line)
+        lines.insert(index+1,'[意图稿](Works/first.md)')
+        lines=[line for line in lines if '**Present:**' not in line]
+        path.write_text(chr(10).join(lines)+chr(10),encoding="utf8")
+        r=self.reader
+        r.snapshot()
+        result,=r.intent(dict(task='S901/copy'))
+        self.assertEqual(result['drafts'][0]['name'],'Works/first.md')
+        self.assertEqual(result['staff'],'S901')
+        self.assertEqual(r.intent(dict(work=None)),[])
+        self.assertEqual(r.intent(dict(task='S901/other'))[0]['drafts'],[])
+        self.assertEqual(r.intent(dict(task='S901/missing')),[])
+        path.write_text(path.read_text(encoding="utf8").replace('Works/first.md','../../Works/first.md'),encoding="utf8")
+        self.assertEqual(r.intent(dict(task='S901/copy'))[0]['drafts'],result['drafts'])
+        path.write_text(path.read_text(encoding="utf8").replace('Works/first.md','../TEAM.md'),encoding="utf8")
+        self.assertFalse(r.intent(dict(task='S901/copy'))[0]['drafts'])
 
     def test_documents(self):
         r=self.reader

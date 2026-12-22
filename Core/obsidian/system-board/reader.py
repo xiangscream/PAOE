@@ -250,24 +250,29 @@ class Reader:
                 yield source,key,info['version'],stage['result']
 
     def intent(self, req: dict) -> list[dict] | dict:
-        """One work can have several authors. Read only their TODOs on explicit opening.
-        Current drafts use the regular preview. History reads the exact text saved at delivery.
-        """
-        work=req['work']
+        """A task owns its intent even before its first output. A work groups related tasks."""
+        target=split_target(req['task']) if req.get('task') else None
+        work=req.get('work')
         selection=req.get('snapshot')
         authors=[]
         with read_changes_db(self.data) as db:
             staged=db is not None and db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stages'").fetchone()
             for who,person in self.people.items():
-                ids={t['id'] for t in person['tasks'] if t.get('work')==work}
-                if not ids:
+                if target:
+                    if who!=target[0]:
+                        continue
+                elif not work or not any(t.get('work')==work for t in person['tasks']):
                     continue
                 pid=person['pid']
                 _,doc=self.text(who)
                 for t in doc['tasks']:
-                    if (t['id'] not in ids or t['state'] in ('done','cancelled') or not t['present']
-                            or self.work_id(pid,t['present'])!=work):
+                    if t['state'] in ('done','cancelled'):
+                        continue
+                    if target:
+                        if t['id']!=target[1]:
+                            continue
+                    elif not t['present'] or self.work_id(pid,t['present'])!=work:
                         continue
                     drafts={}
                     stages=[]
@@ -282,6 +287,19 @@ class Reader:
                             drafts.pop(src['url'],None)
                             drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
                             stages.append(dict(snapshot=key,result=result,file=Path(src['name']).name))
+                    # A plain TODO link can point at the live draft before any delivery.
+                    link=re.search(r'\[意图稿\]\((<[^>]+>|[^)]+)\)',t['body'])
+                    if link:
+                        try:
+                            ref=link[1].strip('<>')
+                            # Obsidian can write a link relative to the author's TODO.
+                            base=str(self.files[who]) if ref.startswith('../') else ''
+                            src=self.resolve(pid,ref,base)
+                        except ValueError:
+                            src=None  # Keep the original text visible outside the preview scope.
+                        if src and src['kind'] in ('md','txt') and src['name'] not in ('Works/作品批注.md','Works/作品意图.md'):
+                            drafts.pop(src['url'],None)
+                            drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
                     authors.append(dict(staff=person['staff'],task=t['id'],title=t['title'],
                                         body=t['body'].strip(),plan=t['plan'],
                                         drafts=list(drafts.values()),stages=stages))

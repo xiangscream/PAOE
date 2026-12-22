@@ -379,12 +379,10 @@ module.exports=function mount(root,api){
    if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
    story(host,draft)
  }
- async function intent(body,work,pid,task){
-   const authors=await api.ask('intent',{work})
-   const priority=a=>task&&a.task===task.id&&a.staff===task.staff?0:a.drafts.length?1:2
-   authors.sort((a,b)=>priority(a)-priority(b))
+ async function intent(body,source,pid){
+   const authors=await api.ask('intent',source)
    body.replaceChildren()
-   if(!authors.length)body.append(el('p','','当前没有任务关联这件作品。'))
+   if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
    for(const a of authors){
      const group=el('section','intent')
      body.append(group)
@@ -406,27 +404,27 @@ module.exports=function mount(root,api){
        part.replaceChildren()
        for(const {snapshot,result,file} of a.stages){
          fold(part,result,async text=>{
-           const saved=await api.ask('intent',{work,snapshot})
+           const saved=await api.ask('intent',{...source,snapshot})
            text.replaceChildren(el('small','',file),el('div','line',saved.text))
          })
        }
      })
    }
    if(pid)fold(body,'你的批注与决定',async part=>{
-     const rows=await api.ask('history',{pid,work})
+     const rows=await api.ask('history',{pid,work:source.work})
      part.textContent=rows.length?'':'这件作品还没有批注。'
      for(const r of rows)part.append(el('small','',r.at.slice(0,19).replace('T',' ')+' · '+r.kind),el('div','line',r.text))
    })
  }
- function showIntent(work,name,pid,task){
+ function showIntent(source,name,pid){
    const view=overlay('意图稿 · '+name,true)
    view.body.textContent='正在读取…'
-   return intent(view.body,work,pid,task)
+   return intent(view.body,source,pid)
  }
  async function preview(pid,ref,base='',scope=null){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
-   if(scope)fold(view.body,'意图稿',part=>intent(part,scope.work))
+   if(scope)fold(view.body,'意图稿',part=>intent(part,scope.task?{task:scope.task}:{work:scope.work}))
    const address=new URL(d.url)
    const positioned=address.protocol==='file:'&&(address.search||address.hash)
    const launch=()=>api.open(d,!!positioned)
@@ -477,6 +475,9 @@ module.exports=function mount(root,api){
    }
    if(scope&&api.annotate)api.annotate({view,d,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
  }
+ function taskIntent(p,t){
+   return button('意图稿',()=>showIntent({task:p.id+'/'+t.id},t.title))
+ }
  function detail(c,p){
    const box=el('div','detail')
    for(const task of p.tasks){
@@ -496,6 +497,7 @@ module.exports=function mount(root,api){
        if(ids.length<2)throw Error('请按 Ctrl 选中要加入的成员')
        contact(ids,p.id+'/'+task.id,true)
      }))
+     section.append(taskIntent(p,task))
      if(task.present)section.append(button('看成果 ↗',()=>preview(p.pid,task.present,'',{pid:p.pid,work:task.work,task:p.id+'/'+task.id})))
      if(task.artifact_ref)section.append(button('本次交付 ↗',()=>preview(p.pid,task.artifact_ref)))
      box.append(section)
@@ -524,11 +526,10 @@ module.exports=function mount(root,api){
      render()
    })
    expand.setAttribute('aria-expanded',open.has(p.id));expand.append(el('i','chev'));ops.append(expand)
-   if(focus?.present){
-     const pid=p.pid||focus.work.match(/^([0-9]+)\//)?.[1]||''
-     ops.append(button('意图稿',()=>showIntent(focus.work,focus.present.split('/').pop(),pid,{staff:p.staff,id:focus.id})),
-       button('成果 ↗',()=>preview(p.pid,focus.present,'',{pid,work:focus.work,task:p.id+'/'+focus.id})))
-   }
+   const current=focus||(p.tasks.length===1?p.tasks[0]:null)
+   if(current)ops.append(taskIntent(p,current))
+   if(current?.present)ops.append(button('成果 ↗',()=>preview(p.pid,current.present,'',
+     {pid:p.pid,work:current.work,task:p.id+'/'+current.id})))
    else if(p.tasks.some(t=>t.waiting))ops.append(el('span','total','有等待'))
    content.append(identity,title,plan,ops)
    main.oncontextmenu=ev=>{ev.preventDefault();contact([p.id])}
@@ -641,7 +642,7 @@ module.exports=function mount(root,api){
      const label=[...d.people].join(' · ')
      const work=id.slice(5),name=d.ref.split('/').pop(),pid=d.pid||work.match(/^([0-9]+)\//)?.[1]||''
      const head=el('div','work-head')
-     head.append(el('small','clip',pid?label+'　／　'+pid:label),button('意图稿',()=>showIntent(work,name,pid)))
+     head.append(el('small','clip',pid?label+'　／　'+pid:label),button('意图稿',()=>showIntent({work},name,pid)))
      node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
