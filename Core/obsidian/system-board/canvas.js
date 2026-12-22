@@ -346,39 +346,71 @@ module.exports=function mount(root,api){
    }
    return box
  }
- async function intent(body,work,pid){
+ // Display the author's own headings and quotes. No inferred decisions or required template.
+ function story(host,d){
+   if(d.kind!=='md'){host.append(el('div','line',d.text));return}
+   let block=host
+   for(const line of d.text.split(/\r?\n/)){
+     if(!line.trim())continue
+     const heading=line.match(/^(#{1,6})\s+(.+)/)
+     if(heading){
+       if(heading[1]==='##'){
+         block=el('section','turn')
+         host.append(block)
+       }
+       block.append(el(heading[1]==='#'?'h2':'h3','',heading[2]))
+       continue
+     }
+     const row=el(line.startsWith('>')?'blockquote':'p','line')
+     const text=line.replace(/^> ?/,'')
+     let end=0
+     for(const m of text.matchAll(/\*\*(.+?)\*\*|\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
+       row.append(text.slice(end,m.index))
+       if(m[1])row.append(el('b','',m[1]))
+       else row.append(button(m[2],()=>preview(d.pid,m[3].replace(/^<|>$/g,''),d.name)))
+       end=m.index+m[0].length
+     }
+     row.append(text.slice(end));block.append(row)
+   }
+ }
+ async function readDraft(host,doc){
+   const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
+   host.replaceChildren()
+   if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
+   story(host,draft)
+ }
+ async function intent(body,work,pid,task){
    const authors=await api.ask('intent',{work})
+   const priority=a=>task&&a.task===task.id&&a.staff===task.staff?0:a.drafts.length?1:2
+   authors.sort((a,b)=>priority(a)-priority(b))
    body.replaceChildren()
    if(!authors.length)body.append(el('p','','当前没有任务关联这件作品。'))
    for(const a of authors){
      const group=el('section','intent')
-     group.append(el('h3','',a.staff+' · '+a.title),el('small','',a.task+(a.body?' · 任务原文':'')))
-     if(a.body)group.append(el('div','line',a.body))
-     if(!a.drafts.length){
+     body.append(group)
+     group.append(el('div','byline',a.staff+'　/　'+a.title))
+     const current=a.drafts.at(-1)
+     if(current){
+       const main=el('div','story','正在读取原稿…')
+       group.append(main)
+       readDraft(main,current).catch(e=>{main.textContent=e.message})
+     }else{
+       if(a.body)group.append(el('div','line',a.body))
        if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
-       group.append(el('p','quiet','这项任务还没有可展开的独立意图稿。'))
+       group.append(el('p','quiet','作者尚未关联独立稿。'))
      }
      for(const doc of a.drafts){
-       const file=doc.name.split('/').pop()
-       const current=fold(group,'当前稿 · '+file,async part=>{
-         const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
-         if(draft.text==null){part.textContent='原稿已迁移，可展开下方交付记录。';return}
-         part.replaceChildren()
-         if(draft.kind==='md')markdown(part,draft,null)
-         else part.append(el('div','line',draft.text))
-       })
-       current.open=a.drafts.length===1
+       if(doc!==current)fold(group,doc.name.split('/').pop(),part=>readDraft(part,doc))
      }
-     if(a.stages.length)fold(group,'历次交付 · '+a.stages.length+' 份记录',part=>{
+     if(a.stages.length)fold(group,'交付时的原文',part=>{
        part.replaceChildren()
-       a.stages.forEach(({snapshot,result,file},i)=>{
-         fold(part,(i+1)+'　'+result,async text=>{
+       for(const {snapshot,result,file} of a.stages){
+         fold(part,result,async text=>{
            const saved=await api.ask('intent',{work,snapshot})
-           text.replaceChildren(el('small','',file+' · 交付时原文'),el('div','line',saved.text))
+           text.replaceChildren(el('small','',file),el('div','line',saved.text))
          })
-       })
+       }
      })
-     body.append(group)
    }
    if(pid)fold(body,'你的批注与决定',async part=>{
      const rows=await api.ask('history',{pid,work})
@@ -386,10 +418,10 @@ module.exports=function mount(root,api){
      for(const r of rows)part.append(el('small','',r.at.slice(0,19).replace('T',' ')+' · '+r.kind),el('div','line',r.text))
    })
  }
- function showIntent(work,name,pid){
+ function showIntent(work,name,pid,task){
    const view=overlay('意图稿 · '+name,true)
    view.body.textContent='正在读取…'
-   return intent(view.body,work,pid)
+   return intent(view.body,work,pid,task)
  }
  async function preview(pid,ref,base='',scope=null){
    const d=await api.ask('preview',{pid,ref,base})
@@ -492,7 +524,11 @@ module.exports=function mount(root,api){
      render()
    })
    expand.setAttribute('aria-expanded',open.has(p.id));expand.append(el('i','chev'));ops.append(expand)
-   if(focus?.present)ops.append(button('成果 ↗',()=>preview(p.pid,focus.present,'',{pid:p.pid,work:focus.work,task:p.id+'/'+focus.id})))
+   if(focus?.present){
+     const pid=p.pid||focus.work.match(/^([0-9]+)\//)?.[1]||''
+     ops.append(button('意图稿',()=>showIntent(focus.work,focus.present.split('/').pop(),pid,{staff:p.staff,id:focus.id})),
+       button('成果 ↗',()=>preview(p.pid,focus.present,'',{pid,work:focus.work,task:p.id+'/'+focus.id})))
+   }
    else if(p.tasks.some(t=>t.waiting))ops.append(el('span','total','有等待'))
    content.append(identity,title,plan,ops)
    main.oncontextmenu=ev=>{ev.preventDefault();contact([p.id])}
@@ -603,10 +639,10 @@ module.exports=function mount(root,api){
    for(const [id,d] of docs){
      const node=el('section','node work')
      const label=[...d.people].join(' · ')
-     const work=id.slice(5),name=d.ref.split('/').pop()
+     const work=id.slice(5),name=d.ref.split('/').pop(),pid=d.pid||work.match(/^([0-9]+)\//)?.[1]||''
      const head=el('div','work-head')
-     head.append(el('small','clip',label+'　／　'+d.pid),button('意图稿',()=>showIntent(work,name,d.pid)))
-     node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid:d.pid,work})),el('i','pin west'),el('i','pin east'))
+     head.append(el('small','clip',pid?label+'　／　'+pid:label),button('意图稿',()=>showIntent(work,name,pid)))
+     node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
    if(old)for(const [id,c] of old)if(!cards.has(id))c.node.remove()

@@ -27,7 +27,7 @@ def run(root,browser):
     draft.write_text('先看分镜',encoding='utf8')
     deliver(reader.data,home,task_id='copy',operation='intent-first',artifacts=['Works/topic.md'],
             intents=['Works/意图.md'],result='确认分镜',next_action='改稿',waiting='',current=False)
-    draft.write_text('再核镜头',encoding='utf8')
+    draft.write_text('# 短片\n**当前共识** 再核镜头\n## 先定分镜\n> 留下背影\n保留第一镜。\n## 改转场\n> 慢一点\n已调整。',encoding='utf8')
     host=root/'test.html'
     host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh"></div></body>')
     p=browser.new_page(offline=True,viewport=dict(width=1440,height=900))
@@ -72,7 +72,11 @@ def run(root,browser):
     expect(p.locator('.panel .intent')).to_have_count(3)
     expect(p.locator('.panel textarea')).to_have_count(0)
     expect(p.locator('.panel')).to_contain_text('再核镜头')
-    p.get_by_text('历次交付 · 1 份记录').click()
+    expect(p.locator('.intent .story .turn')).to_have_count(2)
+    expect(p.locator('.intent blockquote').first).to_have_text('留下背影')
+    expect(p.locator('.intent .story b')).to_have_text('当前共识')
+    expect(p.locator('.intent details[open]')).to_have_count(0)
+    p.get_by_text('交付时的原文',exact=True).click()
     p.locator('.panel summary').filter(has_text='确认分镜').click()
     expect(p.locator('.panel')).to_contain_text('先看分镜')
     p.get_by_text('关闭',exact=True).click()

@@ -85,3 +85,17 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .intent details{padding-left:12px;border-left:1px solid #ddd;border-bottom:0}
 .intent summary{font-weight:500}
 .intent .line{white-space:pre-wrap;user-select:text}
+
+.intent{max-width:710px;margin:0 auto 18px;user-select:text}
+.intent .byline{font-size:13px;color:#626262;margin:4px 0 14px}
+.intent h2{font-size:23px;line-height:1.4;margin:0 0 12px;letter-spacing:.01em}
+.intent .story{font-size:15px;line-height:1.75;margin-bottom:24px}
+.intent .story>.line{margin:0 0 22px}
+.intent .turn{margin-left:5px;border-left:1px solid #d2d2d2;padding:0 0 22px 24px}
+.intent .turn:last-child{border-color:transparent;padding-bottom:0}
+.intent .turn h3{position:relative;font-size:16px;margin:0 0 8px}
+.intent .turn h3:first-child:before{content:"";position:absolute;left:-29px;top:.6em;width:7px;height:7px;border:1px solid #333;border-radius:50%;background:white}
+.intent .turn:last-child h3:first-child:before{background:#222}
+.intent blockquote.line{font-weight:550;border:0;border-left:2px solid #444;padding:2px 0 2px 14px;margin:8px 0;white-space:pre-wrap}
+.intent .turn p.line{margin:7px 0 0;color:#454545}
+.intent+.intent{border-top:1px solid #ddd;padding-top:20px}

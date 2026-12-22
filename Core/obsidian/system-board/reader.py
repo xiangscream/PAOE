@@ -278,6 +278,8 @@ class Reader:
                                 if not saved:
                                     raise ValueError('该阶段未留存文字原稿')
                                 return dict(text=saved[0].decode('utf-8-sig'))
+                            # A later edit may return to a previously used draft.
+                            drafts.pop(src['url'],None)
                             drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
                             stages.append(dict(snapshot=key,result=result,file=Path(src['name']).name))
                     authors.append(dict(staff=person['staff'],task=t['id'],title=t['title'],
