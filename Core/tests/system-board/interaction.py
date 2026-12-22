@@ -95,7 +95,7 @@ def run(root,browser):
         box.fill('改第二页')
         p.locator('.primary').click()
         expect(box).to_have_value('')
-        expect(p.locator('.comment')).to_contain_text('S911 · 已入箱 · 提醒已登记')
+        expect(p.locator('.comment')).to_contain_text('S911 · 已入箱 · 提醒未提交')
     assert len(list(root.glob('项目 */Workstations/*/mailbox/*.md')))==4
     assert not list(root.glob('项目 */Workstations/S901/mailbox/*.md'))
     expect(p.locator('.comment details')).to_have_count(3)
@@ -160,7 +160,7 @@ def run(root,browser):
         entry.locator('summary').click()
         entry.get_by_text('查原号',exact=True).click()
         p.get_by_text(repair,exact=True).click()
-        expect(p.locator('.comment')).to_contain_text('S901 · 已入箱 · 提醒已登记')
+        expect(p.locator('.comment')).to_contain_text('S901 · 已入箱 · 提醒未提交')
     p.get_by_text('关闭',exact=True).click()
     person=p.locator('[data-node="S901"] .main')
     person.click(button='right')

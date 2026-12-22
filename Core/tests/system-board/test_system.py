@@ -234,6 +234,62 @@ class SystemBoard(unittest.TestCase):
                     with self.assertRaises(ValueError):r.request(command,op)
             self.assertEqual(len(r.request('history',op)),2)
 
+    def test_selected_opinion_wakes_once_and_unknown_never_replays(self):
+        from unittest.mock import patch
+        import layout
+        from paos_todo import update_task
+        update_task(dict(home_id='S902',home_kind='project_agent',project_id='2101',
+                         home_path=str(self.a/'Workstations/S902')),'copy',present='project:2101/Works/topic.md')
+        r=self.reader
+        r.snapshot()
+        for name in ('S901','S902'):
+            (self.a/'Workstations'/name/'mailbox').mkdir()
+        op=dict(pid='2101',id='board-'+'7'*32,work='2101/Works/topic.md',kind='意见',
+                note='Works/作品意图.md',target=dict(pid='2101',ref='Works/topic.md'),
+                text='first',anchor='01',version='v1',tasks=['S901/copy'],to=['S901','S902'],notify=['S901'])
+        target={'runtime':'codex','session_id':'fixture'}
+        with (patch.object(layout,'FILE',self.root/'layout.json'),
+              patch('paos_contact.load_native_targets',return_value={'S901':target,'S902':target}),
+              patch('paos_wake_delivery.inject',side_effect=[{'accepted':True},TimeoutError()]) as send):
+            rows=r.request('feedback',op)['deliveries']
+            self.assertEqual([x.get('wake') for x in rows],['submitted',None])
+            send.assert_called_once()
+            self.assertIn(op['id'],send.call_args.kwargs['message'])
+            op.update(id='board-'+'8'*32,previous=op['id'],kind='撤回意见')
+            self.assertEqual(r.request('feedback',op)['deliveries'][0]['wake'],'uncertain')
+            self.assertEqual(r.request('receipt',op)['deliveries'][0]['wake'],'uncertain')
+            with self.assertRaises(ValueError):r.request('remind',op)
+            self.assertEqual(send.call_count,2)
+
+    def test_registered_only_repair_then_sleep(self):
+        from unittest.mock import patch
+        from paos_presence import report
+        from paos_wake_delivery import deferred_mail
+        from paos_attention_service import resolve_home_by_registry
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S901/mailbox').mkdir()
+        op=dict(pid='2101',id='board-'+'9'*32,kind='留言',lead='S901',
+                to=['S901'],notify=['S901'],anchor='',text='请核对')
+        target={'runtime':'codex','session_id':'fixture'}
+        homes={'S901':resolve_home_by_registry('S901',installation_file=str(r.install))}
+        with patch('feedback.remind_mail',side_effect=OSError('after registration')):
+            with self.assertRaises(OSError):r.request('contact',op)
+        with (patch('paos_contact.load_native_targets',return_value={'S901':target}),
+              patch('paos_presence.bound_target',return_value=target),
+              patch('paos_wake_delivery.inject',return_value={'accepted':True}) as send):
+            self.assertEqual(r.request('contact_status',op)[0]['wake'],'missing')
+            turn=report(r.data,'S901','fixture','fixture','active')
+            with patch('feedback.send_mail_source',side_effect=AssertionError('duplicate')):
+                self.assertEqual(r.request('contact_remind',op)['deliveries'][0]['wake'],'deferred')
+            self.assertFalse(list(deferred_mail(r.data,r.install,homes,set())))
+            send.assert_not_called()
+            report(r.data,'S901','fixture','fixture','sleeping',generation=turn['generation'])
+            self.assertEqual(len(list(deferred_mail(r.data,r.install,homes,set()))),1)
+            self.assertEqual(r.request('contact_status',op)[0]['wake'],'submitted')
+            with self.assertRaises(ValueError):r.request('contact_remind',op)
+            send.assert_called_once()
+
     def test_invitation_repair(self):
         r=self.reader
         r.snapshot()

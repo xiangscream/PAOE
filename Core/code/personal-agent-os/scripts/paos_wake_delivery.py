@@ -163,6 +163,18 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
     return {**_settle(data, result), "replayed": False}
 
 
+def remind_mail(root: Path, *, installation_path: Path | None, agent_id: str,
+                message_id: str, sender_id: str, subject: str, sender=None) -> dict:
+    """已确认入箱的显式提醒。CLI 和画板共用原信号、活跃延后及原生受理回执。"""
+    from paos_contact import load_native_targets
+    targets = load_native_targets(root, installation_path=installation_path) or {}
+    target = target_for_home(targets, agent_id, installation_path)
+    source = "mail:" + message_id
+    message = f"{sender_id} 发来新消息：{subject}\n请读原信，接着处理。\n（原信：{message_id}）"
+    return deliver(delivery_data(root, installation_path), agent_id, source, target,
+                   message, source_refs=(source,), sender=sender)
+
+
 def read_deliveries(data, home, *, request_id="", limit=20):
     """Read persisted transport outcomes without creating an installation database."""
     with read_changes_db(data) as db:

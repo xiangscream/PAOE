@@ -10,6 +10,7 @@ from paos_attention_service import read_source_status
 from paos_content import original_version
 from paos_mail import MailProblem, send_mail
 from paos_mail_tracking import handoff_status
+from paos_wake_delivery import read_reminder, remind_mail
 
 JOURNAL = 'Works/作品批注.md'
 HEADER = '<!-- board-opinion '
@@ -95,9 +96,17 @@ class Feedback:
             notice=original.get('notice')
             if not notice or notice['notice_id']!=handoff['notice_id']:
                 continue
+            pending=handoff['state']=='awaiting_claim' and notice['state']=='pending' and not notice.get('read') and not notice.get('claimed')
+            wake=read_reminder(self.reader.data,who,'mail:'+row['id'])
+            if wake:
+                item['wake']=wake['state']
             if notice.get('activation_requested_at') or notice.get('activation_request_id') or notice.get('activation_requests'):
                 item['alert']='registered'
-            elif handoff['state']=='awaiting_claim' and notice['state']=='pending' and not notice.get('read') and not notice.get('claimed'):
+                # Registration alone never reached the transport in 0.6.0.
+                # Repair only on explicit request, never on history lookup.
+                if pending and not wake:
+                    item['wake']='missing'
+            elif pending and not wake:
                 item['alert']='missing'
             else:
                 item['alert']='closed'
@@ -126,6 +135,12 @@ class Feedback:
         if selected:
             request_mail_activation(**self.args(pid,row),agents=selected)
             receipts=self.status(pid,row)
+        for item in receipts:
+            if item['home'] in notify and item.get('wake')=='missing':
+                receipt=remind_mail(root=self.reader.roots[pid],installation_path=self.reader.install,
+                                    agent_id=item['home'],message_id=row['id'],sender_id='human',
+                                    subject='画板 · '+row['kind'])
+                item['wake']=receipt['state']
         alerts=[dict(agent_id=r['home'],state='activation_requested') for r in receipts
                 if r['alert']=='registered' and r['home'] in notify]
         return dict(id=row['id'],deliveries=receipts,alerts=alerts)
@@ -139,7 +154,7 @@ class Feedback:
         """An explicit reminder repair never creates mail. No repair on unknown status."""
         current=self.status(pid,row)
         if reminders:
-            if not any(r['alert']=='missing' for r in current):
+            if not any(r['alert']=='missing' or r.get('wake')=='missing' for r in current):
                 raise ValueError('没有可补的提醒，请核对原号')
             return self.result(pid,row,current,set(row['notify']))
         missing={r['home'] for r in current if r['state']=='missing'}

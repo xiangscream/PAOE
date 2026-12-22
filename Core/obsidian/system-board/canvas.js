@@ -83,11 +83,13 @@ module.exports=function mount(root,api){
  function showDelivery(status,rows,repair){
    const words={delivered:'已入箱',deleted:'已清理',archived:'已归档',missing:'缺件',unknown:'投递待核，不能补发'}
    const alerts={registered:'提醒已登记',missing:'提醒未登记',unknown:'提醒待核',closed:'无需再提醒'}
-   status.textContent=rows.map(r=>[r.home,words[r.state]||r.state,alerts[r.alert],
+   const wakes={submitted:'原生已受理',deferred:'等待休眠',not_submitted:'提醒未提交',uncertain:'提醒结果待核',
+     missing:'提醒已登记，尚未提交',binding_lost:'会话绑定失效',cancelled:'提醒已取消'}
+   status.textContent=rows.map(r=>[r.home,words[r.state]||r.state,r.wake?(wakes[r.wake]||'提醒待核'):alerts[r.alert],
      ['claimed','resolved','transferred'].includes(r.handoff)?'已接手':''].filter(Boolean).join(' · ')).join('\n')
    if(rows.some(r=>r.state==='missing')&&rows.every(r=>['delivered','missing','deleted','archived'].includes(r.state)))
      status.append(button('原号补缺',()=>repair(false)))
-   const missing=rows.filter(r=>r.alert==='missing').map(r=>r.home)
+   const missing=rows.filter(r=>r.alert==='missing'||r.wake==='missing').map(r=>r.home)
    if(missing.length)status.append(button('只补提醒 '+missing.join('、'),()=>repair(true)))
  }
  function references(body,ref){
@@ -172,7 +174,7 @@ module.exports=function mount(root,api){
        }catch(e){lookup(request,e.message)}
      })
      status.append('\n'+request.id)
-     if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)&&!['unknown','missing'].includes(r.alert)))
+     if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)&&!['unknown','missing'].includes(r.alert)&&r.wake!=='missing'))
        api.legacy.removeItem(draftKey)
    }
    input.oninput=ref.oninput=()=>api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value}))

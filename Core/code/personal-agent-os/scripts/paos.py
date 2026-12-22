@@ -827,12 +827,9 @@ def _inject_from_contact_store(
     subject: str,
     installation_path: Path | None = None,
 ) -> dict[str, Any]:
-    targets = load_native_targets(contact_home_root, installation_path=installation_path) or {}
-    target = _native_target_for_home(targets, agent_id, installation_path)
-    source = "mail:" + message_id
-    message = f"{sender_id} 发来新消息：{subject}\n请读原信，接着处理。\n（原信：{message_id}）"
-    return deliver(delivery_data(contact_home_root, installation_path), agent_id, source, target,
-                   message, source_refs=(source,), sender=native_inject)
+    from paos_wake_delivery import remind_mail
+    return remind_mail(contact_home_root, installation_path=installation_path, agent_id=agent_id,
+                       message_id=message_id, sender_id=sender_id, subject=subject, sender=native_inject)
 
 
 def _validate_new_staff_homes(registry: ProjectRegistry, project_id: str, homes: list[str],
