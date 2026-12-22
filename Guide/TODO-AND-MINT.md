@@ -50,6 +50,8 @@ paos --json task lines 3002 --cross-project
 
 ### 开工对齐
 
+首次认领或首次直派开工时，回执开头的 `guidance_hint` 就是本次开工提示。同一任务只提示一次。另列的 `schedule_missing` 表示没有预约定时复核，无需补设。
+
 ```paoe-ssot
 先读原输入，确认交付与接手人。Mail 首次认领或 1 类首次落责时更新本人 TODO，Human 直派先反馈理解。简单事直接办。做法不清，先查 Libraries 标题与用途，再读匹配小节。多阶段任务按「写 TODO 时选节点」只挂下一步要读的原件。0 类按 WORK-LEAD 走计划与分工。
 ```

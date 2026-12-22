@@ -2765,6 +2765,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     try:
         result = execute(args, ProjectRegistry(installation_path), installation_path=installation_path)
+        # Keep the one-time cue visible even when the host clips a long notice receipt.
+        if isinstance(result, dict) and "guidance_hint" in result:
+            result = {"guidance_hint": result["guidance_hint"], **result}
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("ok") is False else 0
     except (CliError, RegistryProblem, InstallationProblem, LibraryProblem, NumbersProblem, WorkstationProblem,
