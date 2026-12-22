@@ -229,6 +229,25 @@ class ContextReadTests(unittest.TestCase):
         self.assertNotIn("current", bodies)
         self.assertNotIn("task", bodies)
 
+    def test_late_reminder_only_skips_mail_with_a_completed_cleanup_receipt(self):
+        import json
+        from paos_input_cleanup import deletion_path, SCHEMA
+
+        self.source.unlink()
+        marker = deletion_path(self.home, "mail", "one")
+        marker.parent.mkdir()
+        record = dict(schema=SCHEMA, home_id="S001", source_kind="mail", source_ref="one")
+        def read(reason):
+            return read_context(self.ref, staff_number="S001", reason=reason, sources=["mail:one"])
+
+        self.assertFalse(read("request")["ok"])
+        for seen, handled in [(False, False), (True, False), (True, True)]:
+            marker.write_text(json.dumps(dict(record, was_read=seen, was_handled=handled)), encoding="utf8")
+            got = read("request")
+            self.assertEqual(got["ok"], seen and handled)
+        self.assertIn("mail_already_handled", [i["reason"] for i in got["omitted"]])
+        self.assertFalse(read("resume")["ok"])
+
     def test_missing_original_is_actionable_and_not_a_load_receipt(self):
         self.source.unlink()
         (self.home / "AGENTS.md").write_text("", encoding="utf8")

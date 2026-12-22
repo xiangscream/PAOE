@@ -163,6 +163,15 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     stat = os.fstat(f.fileno())
                     version = f"{stat.st_mtime_ns}:{stat.st_size}"
         except FileNotFoundError:
+            # A queued reminder can arrive after the recipient has filed the mail.
+            # Only a request may use that receipt. Explicit recovery still needs the original.
+            if reason == "request" and kind == "input" and path.parent == home_path / "mailbox":
+                from paos_input_cleanup import read_deleted
+
+                receipt = read_deleted(home_path, "mail", path.stem, home["home_id"])
+                if receipt and receipt["was_read"] and receipt["was_handled"]:
+                    omitted.append({"kind": kind, "path": str(path), "reason": "mail_already_handled"})
+                    return ""
             issues.append({"kind": kind, "path": str(path), "reason": "missing"})
             return ""
         except (OSError, UnicodeError) as exc:
