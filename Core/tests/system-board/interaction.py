@@ -29,7 +29,7 @@ def run(root,browser):
             intents=['Works/意图.md'],result='确认分镜',next_action='改稿',waiting='',current=False)
     draft.write_text('# 短片\n**当前共识** 再核镜头\n## 先定分镜\n> 留下背影\n保留第一镜。\n## 改转场\n> 慢一点\n已调整。',encoding='utf8')
     host=root/'test.html'
-    host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh"></div></body>')
+    host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh;user-select:none"></div></body>')
     p=browser.new_page(offline=True,viewport=dict(width=1440,height=900))
     p.set_default_timeout(4000)
     errors=[]
@@ -68,6 +68,45 @@ def run(root,browser):
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
     expect(card).to_have_count(1)
     expect(card).to_contain_text('S901 · S902 · S911')
+    # Drag across actual glyphs. Intercept copy so the test leaves the user's clipboard alone.
+    def check_copy(label,preview=False):
+        x,y,end,text=label.evaluate("""el=>{
+            const range=document.createRange(),node=el.firstChild
+            range.setStart(node,0)
+            range.setEnd(node,Math.min(4,node.length))
+            const r=range.getBoundingClientRect()
+            window.copied=''
+            document.addEventListener('copy',e=>{
+                e.preventDefault()
+                window.copied=window.getSelection().toString()
+            },{once:true})
+            return [r.left+1,r.top+r.height/2,r.right-1,range.toString()]
+        }""")
+        before=label.bounding_box()
+        p.mouse.move(x,y)
+        p.mouse.down()
+        p.mouse.move(end,y,steps=8)
+        p.mouse.up()
+        assert label.bounding_box()==before,'Selecting text moved the node'
+        if not preview:expect(p.locator('.panel')).to_be_hidden()
+        p.keyboard.press('Control+c')
+        assert p.evaluate('window.copied')==text,(label,text,p.evaluate('window.copied'))
+        p.evaluate('window.getSelection().removeAllRanges()')
+    # Obsidian prevents selection on the host. Both preview types must opt back in.
+    (root/'项目 2101/Works/sample.txt').write_text('原文可以直接摘录',encoding='utf8')
+    (root/'项目 2101/Works/topic.md').write_text('正文可以直接摘录\n[阅读文本](sample.txt)',encoding='utf8')
+    card.get_by_text('topic.md ↗',exact=True).click()
+    check_copy(p.locator('.reading article .line').first,preview=True)
+    p.get_by_text('阅读文本',exact=True).click()
+    check_copy(p.locator('.panel article pre').first,preview=True)
+    p.get_by_text('关闭',exact=True).click()
+    print('PASS select and copy Markdown and TXT in the reader')
+    copy_target=p.locator('[data-node="S901"]')
+    check_copy(copy_target.locator('h2'))
+    check_copy(copy_target.locator('.identity b'))
+    check_copy(card.locator('.work-head small'))
+    check_copy(card.get_by_text('topic.md ↗',exact=True))
+    print('PASS node text selection and Ctrl+C without moving or opening a card')
     # A long manuscript and its history scroll without moving the bottom-right composer.
     (root/'项目 2101/Works/topic.md').write_text('正文段落\n'*120,encoding='utf8')
     card.get_by_text('对照',exact=True).click()
@@ -253,6 +292,7 @@ def run(root,browser):
     p.get_by_text('关闭',exact=True).click()
     p.locator('[data-node="S902"] .main').click(modifiers=['Control'])
     person.locator('button[aria-expanded]').click()
+    check_copy(copy_target.locator('.detail h3').first)
     p.locator('[data-node="S901"] .detail').get_by_text('邀请加入',exact=True).first.click()
     p.locator('.panel textarea').fill('一起检查')
     p.get_by_text('发送加入协作',exact=True).click()
@@ -306,6 +346,13 @@ def run(root,browser):
     assert wires()!=edges
     print('PASS distinct work anchors, heavier dashed collaboration, repositioning')
     print('PASS receipt and reminder repair, reference picker, contact, invite, CAT reply (mock room)')
+    cat=copy_target.locator('.art').bounding_box()
+    x,y=cat['x']+cat['width']/2,cat['y']+cat['height']/2
+    p.mouse.move(x,y)
+    p.mouse.down()
+    p.mouse.move(x+28,y,steps=5)
+    p.mouse.up()
+    assert copy_target.locator('.art').bounding_box()['x']>cat['x']+20
     assert not errors,errors
     print('PASS shared work, three people, no default, note only, two comments, one reminder target, select and clear all, draft and lost receipt')
     p.close()

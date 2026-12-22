@@ -39,10 +39,9 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .work button{max-width:100%;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:0;text-decoration:underline;text-underline-offset:3px}
 .work .pin{border-color:#171717;background:white}
 /* Node text can be selected and copied; blank areas and the cat stay draggable. */
-.node{-webkit-user-select:none;user-select:none}
-.node :is(h2,.summary,.identity,.identity *,.ops,.ops *,.detail,.detail *,small,b,button){-webkit-user-select:text;user-select:text}
-.node :is(h2,.summary,.identity,.identity *,small){cursor:text}
-.node button{-webkit-appearance:none;appearance:none;border-radius:0;cursor:text}
+.node{user-select:none}
+.node :is(h2,.summary,.identity,.identity *,.detail,.work-head small,.total),.work>button{user-select:text;cursor:text}
+.work>button{appearance:none}
 .panel{position:absolute;right:0;top:0;bottom:0;width:min(510px,100%);border-left:1px solid #222;background:white;z-index:20;display:flex;flex-direction:column;box-shadow:-12px 0 28px #0001}
 .panel.wide{width:min(930px,78%)}
 .panel[hidden]{display:none}
