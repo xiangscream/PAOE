@@ -232,6 +232,46 @@ def run(root,browser):
     p.get_by_text('发送到原房间 · 不提醒',exact=True).click()
     expect(p.locator('.panel')).to_contain_text('已在原房间读到第 2 条')
     assert len(messages)==2
+    # The author's two results used to share the center of the teammate link.
+    p.get_by_text('关闭',exact=True).click()
+    person.locator('button[aria-expanded=true]').click()
+    by_id={a['id']:a for a in snap['people']}
+    lead,peer=by_id['S901'],by_id['S902']
+    snap['people']=[lead,peer]
+    for t,ref in zip(lead['tasks'],('A','B')):
+        t.update(present='Works/'+ref+'.md',work=ref,links=[])
+    lead['tasks'][0]['links']=[dict(home='S902',task='copy',kind='wait')]
+    peer['tasks'][0]['present']=''
+    snap['layout']={k:dict(x=x,y=y) for k,x,y in [
+        ('S901',0,250),('S902',480,250),('work:A',500,0),('work:B',1040,540)]}
+    # Seed the same positions on disk so a measurement reply retains the test coordinates.
+    import json
+    layout.FILE.write_text(json.dumps(snap['layout']),encoding='utf8')
+    p.evaluate('data=>board.update(data)',snap)
+    def wires():
+        return p.locator('.wires path').evaluate_all('''paths=>paths.map(p=>{
+           const a=p.getPointAtLength(0),b=p.getPointAtLength(p.getTotalLength())
+           const line=getComputedStyle(p)
+           return [parseFloat(line.strokeWidth),line.strokeDasharray!=='none',a.x,a.y,b.x,b.y]
+        })''')
+    edges=wires()
+    assert len(edges)==3,edges
+    wait,=[e for e in edges if e[1]]
+    assert all(e[0]<wait[0] for e in edges if e!=wait),edges
+    starts=[(x,y) for e in edges for x,y in (e[2:4],e[4:]) if 0<=x<=400 and 250<=y<=464]
+    assert len(set(starts))==3,edges
+    # A long work wire must not disappear behind S902 and emerge as its own.
+    assert p.locator('.wires path').evaluate_all('''paths=>paths.every(p=>{
+        for(let d=0;d<p.getTotalLength();d++){
+            const {x,y}=p.getPointAtLength(d)
+            if(480<x && x<880 && 250<y && y<464)return false
+        }
+        return true
+    })''')
+    assert all(x in (0,400) or y in (250,464) for x,y in starts),starts
+    p.evaluate("()=>board.position({'work:A':{x:0,y:0}})")
+    assert wires()!=edges
+    print('PASS distinct work anchors, heavier dashed collaboration, repositioning')
     print('PASS receipt and reminder repair, reference picker, contact, invite, CAT reply (mock room)')
     assert not errors,errors
     print('PASS shared work, three people, no default, note only, two comments, one reminder target, select and clear all, draft and lost receipt')
