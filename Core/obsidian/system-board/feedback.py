@@ -257,10 +257,16 @@ class Feedback:
             if row['to']:
                 self.reserve(pid,row)
             append(file,row)
+        signal_error=''
         try:
             self.reader.signals.annotation(pid,row,self.reader.roots)
-        except (OSError, ValueError, TypeError, KeyError):
-            # Logging is secondary to the annotation and its delivery.
-            pass
-        if not row['to']:return dict(id=mid,deliveries=[],alerts=[])
-        return self.deliver(pid,row)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            # Keep delivery alive, but expose the missing side record.
+            signal_error='信号日志未写入：'+str(exc)
+        if not row['to']:
+            result=dict(id=mid,deliveries=[],alerts=[])
+            if signal_error:result['signal_error']=signal_error
+            return result
+        result=self.deliver(pid,row)
+        if signal_error:result['signal_error']=signal_error
+        return result

@@ -67,6 +67,59 @@ class BoardSignalTests(unittest.TestCase):
         self.assertEqual(len(later), 1)
         self.assertEqual(later[0]["changes"]["present"]["after"], "Works/other.md")
 
+    def test_intent_entry_and_member_time_rules(self):
+        from paos_todo import parse_todo, render_todo
+
+        r = self.reader
+        r.snapshot()
+        path = self.a / "Workstations/S901/TODO.md"
+        doc = parse_todo(path.read_text(encoding="utf8"))
+        doc["tasks"][0]["body"] = "[意图稿](Works/intent.md)\n"
+        doc["tasks"][0]["source_refs"].append("stage:review-1")
+        path.write_text(render_todo(
+            home_kind=doc["home_kind"], home_id=doc["home_id"],
+            project_id=doc["project_id"], pinned=doc["pinned"],
+            tasks=doc["tasks"], **doc["current"],
+        ), encoding="utf8")
+        r.snapshot(["S901"])
+        events = r.signals.read()["events"]
+        task = next(event for event in events if event["kind"] == "task")
+        self.assertEqual(task["changes"]["intent"]["after"], {
+            "links": ["Works/intent.md"], "stages": ["stage:review-1"],
+        })
+        self.assertIn("todo_mtime", task["occurred_basis"])
+        state_before = r.signals.state_path.read_bytes()
+        state_mtime = r.signals.state_path.stat().st_mtime_ns
+        r.snapshot(["S901"])
+        self.assertEqual(r.signals.state_path.read_bytes(), state_before)
+        self.assertEqual(r.signals.state_path.stat().st_mtime_ns, state_mtime)
+
+        # Focus is a member field. Its occurrence time is unknown, not TODO time.
+        current = "  - task:copy"
+        path.write_text(path.read_text(encoding="utf8").replace(current, "  - task:other"), encoding="utf8")
+        r.snapshot(["S901"])
+        member = next(event for event in r.signals.read()["events"] if event["kind"] == "member")
+        self.assertIsNone(member["occurred_at"])
+        self.assertEqual(member["occurred_basis"], "unknown")
+
+    def test_annotation_signal_failure_does_not_block_delivery(self):
+        r = self.reader
+        r.snapshot()
+        (self.a / "Workstations/S902/mailbox").mkdir(parents=True)
+        target = dict(pid="2101", ref="Works/topic.md")
+        op = dict(
+            pid="2101", id="board-" + "c" * 32, work="2101/Works/topic.md",
+            note="Works/作品意图.md", anchor="00:02",
+            version=r.preview(target)["version"], kind="意见",
+            tasks=[], text="保留原话", to=["S902"], notify=[], target=target,
+        )
+        with patch.object(self.layout, "FILE", self.root / "layout.json"), \
+                patch.object(r.signals, "annotation", side_effect=OSError("disk full")):
+            result = r.request("feedback", op)
+        self.assertEqual(result["deliveries"][0]["state"], "delivered")
+        self.assertIn("信号日志未写入", result["signal_error"])
+        self.assertEqual(len(r.signals.read()["events"]), 0)
+
     def test_annotation_log_keeps_text_target_kind_and_dedupes_by_id(self):
         r = self.reader
         r.snapshot()

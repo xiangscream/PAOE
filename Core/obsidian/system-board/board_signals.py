@@ -26,7 +26,7 @@ STATE_SCHEMA = "paoe-board-signal-state/v1"
 STATE_FILE = "signals.state.json"
 LOG_FILE = "signals.jsonl"
 ANNOTATION_FILES = ("Works/作品意图.md", "Works/作品批注.md")
-TASK_FIELDS = ("title", "state", "waiting", "plan", "present", "work", "artifact_ref")
+TASK_FIELDS = ("title", "state", "waiting", "plan", "present", "work", "artifact_ref", "intent")
 PERSON_FIELDS = ("pid", "id", "staff", "role", "focus", "presence", "error")
 
 
@@ -95,14 +95,19 @@ class BoardSignals:
         self.state_path = self.directory / STATE_FILE
 
     # ----- reading -----------------------------------------------------
-    def events(self) -> list[dict[str, Any]]:
+    def _iter_events(self):
         if not self.path.is_file():
-            return []
-        rows = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rows.append(json.loads(line))
-        return rows
+            return
+        with self.path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    yield json.loads(line)
+
+    def _last_seq(self) -> int:
+        last = 0
+        for event in self._iter_events():
+            last = max(last, int(event.get("seq", 0)))
+        return last
 
     def read(
         self,
@@ -119,8 +124,10 @@ class BoardSignals:
         start, end = _parse_time(since), _parse_time(until)
         allowed = set(kinds or ())
         rows = []
-        for event in self.events():
-            if int(event.get("seq", 0)) <= int(after):
+        cursor = int(after)
+        for event in self._iter_events():
+            seq = int(event.get("seq", 0))
+            if seq <= int(after):
                 continue
             if allowed and event.get("kind") not in allowed:
                 continue
@@ -130,9 +137,9 @@ class BoardSignals:
             if end and (stamp is None or stamp > end):
                 continue
             rows.append(event)
+            cursor = seq
             if limit is not None and len(rows) >= limit:
                 break
-        cursor = rows[-1]["seq"] if rows else int(after)
         return {
             "ok": True,
             "schema": READ_SCHEMA,
@@ -143,17 +150,24 @@ class BoardSignals:
         }
 
     def status(self) -> dict[str, Any]:
-        rows = self.events()
+        count = 0
+        cursor = 0
+        first = last = None
+        for event in self._iter_events():
+            count += 1
+            cursor = max(cursor, int(event.get("seq", 0)))
+            first = first if first is not None else event.get("observed_at")
+            last = event.get("observed_at") or last
         return {
             "ok": True,
             "schema": READ_SCHEMA,
             "path": str(self.path),
             "state_path": str(self.state_path),
             "exists": self.path.is_file(),
-            "event_count": len(rows),
-            "next_cursor": int(rows[-1].get("seq", 0)) if rows else 0,
-            "first_observed_at": rows[0].get("observed_at") if rows else None,
-            "last_observed_at": rows[-1].get("observed_at") if rows else None,
+            "event_count": count,
+            "next_cursor": cursor,
+            "first_observed_at": first,
+            "last_observed_at": last,
         }
 
     # ----- writing -----------------------------------------------------
@@ -163,10 +177,9 @@ class BoardSignals:
         return json.loads(self.state_path.read_text(encoding="utf-8"))
 
     def _empty_state(self) -> dict[str, Any]:
-        rows = self.events()
         return {
             "schema": STATE_SCHEMA,
-            "cursor": int(rows[-1].get("seq", 0)) if rows else 0,
+            "cursor": self._last_seq(),
             "snapshot_initialized": False,
             "people": {},
             "tasks": {},
@@ -224,7 +237,9 @@ class BoardSignals:
             before, after = old_people.get(home), people.get(home)
             if before == after:
                 continue
-            occurred, basis = self._mtime(snapshot, home)
+            # Presence/role changes do not have a trustworthy occurrence time;
+            # a TODO mtime belongs to task writes, not to this member event.
+            occurred, basis = None, "unknown"
             action = "added" if before is None else "removed" if after is None else "changed"
             event = {
                 "kind": "member",
@@ -366,6 +381,8 @@ class BoardSignals:
                 return
             events, people, tasks = self._diff_snapshot(snapshot, state)
             events.extend(self._collect_annotations(roots, state, observed))
+            if not events:
+                return
             for event in events:
                 event["seq"] = self._next_seq(state)
             self._append(state, events)
@@ -384,6 +401,8 @@ class BoardSignals:
                 state.setdefault("annotations", {}).pop(str(row["id"]), None)
             observed = _now()
             events = self._annotation_events([(pid, row)], state, observed)
+            if not events:
+                return
             for event in events:
                 event["seq"] = self._next_seq(state)
             self._append(state, events)

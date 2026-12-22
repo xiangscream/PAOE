@@ -94,6 +94,14 @@ class Reader:
         return raw,doc
 
     @staticmethod
+    def intent_entry(task: dict) -> dict:
+        """Pure entry references only; no file read or stage database lookup."""
+        links = [match[1].strip('<>') for match in re.finditer(
+            r'\[意图稿\]\((<[^>]+>|[^)]+)\)', task.get('body') or '')]
+        stages = [ref for ref in task.get('source_refs') or [] if str(ref).startswith('stage:')]
+        return dict(links=links, stages=stages)
+
+    @staticmethod
     def work_id(pid: str, ref: str) -> str:
         """Keep decoded filenames distinct from URL query and chapter separators."""
         explicit,address=split_present(ref)
@@ -121,6 +129,7 @@ class Reader:
                         h,k=split_target(ref[7:])
                         links.append(dict(home=h,task=k,kind='assign'))
                 item={k:t[k] for k in ('id','title','state','waiting','plan','present','artifact_ref')}
+                item['intent']=self.intent_entry(t)
                 if focus==t['id']:
                     item['plan']=item['plan'] or cur['next_action']
                     item['waiting']=item['waiting'] or cur['waiting']
@@ -296,10 +305,8 @@ class Reader:
                             drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
                             stages.append(dict(snapshot=key,result=result,file=Path(src['name']).name))
                     # A plain TODO link can point at the live draft before any delivery.
-                    link=re.search(r'\[意图稿\]\((<[^>]+>|[^)]+)\)',t['body'])
-                    if link:
+                    for ref in self.intent_entry(t)['links']:
                         try:
-                            ref=link[1].strip('<>')
                             # Obsidian can write a link relative to the author's TODO.
                             base=str(self.files[who]) if ref.startswith('../') else ''
                             src=self.resolve(pid,ref,base)
