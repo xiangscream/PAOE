@@ -41,16 +41,41 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel{position:absolute;right:0;top:0;bottom:0;width:min(510px,100%);border-left:1px solid #222;background:white;z-index:20;display:flex;flex-direction:column;box-shadow:-12px 0 28px #0001}
 .panel.wide{width:min(930px,78%)}
 .panel[hidden]{display:none}
-/* A comparison shares the work card's reader. Each side keeps its own scroll. */
-.reading{display:grid;flex:1;min-height:0;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
-.panel .reading>details{padding:0;overflow:auto;overscroll-behavior:contain}
-.reading>details>summary{position:sticky;top:0;background:white;z-index:1;padding:10px 20px}
-.reading>details>div{padding:0 20px 16px;overflow-wrap:anywhere;line-height:1.7}
-.reading:has(>details[open]){grid-template-rows:42% minmax(0,1fr)}
+/* In single view and narrow panes the draft, intent and comment scroll as one column.
+   Wide comparison docks the comment at bottom right beside the full-height draft. */
+.panel .reading{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.panel .reading>details{flex:none;max-height:42%;padding:0;overflow:auto;overscroll-behavior:contain}
+.panel .reading>details>summary{position:sticky;top:0;background:white;z-index:1;padding:10px 20px}
+.panel .reading>details>div{padding:0 20px 16px;overflow-wrap:anywhere;line-height:1.7}
+.panel .reading>article{flex:none;min-height:0;overflow:visible}
+.panel .reading>.comment{flex:none;margin:20px}
 .panel.wide:has(.reading>details[open]){width:min(1580px,96%)}
 @container (min-width:860px){
- .reading:has(>details[open]){grid-template-columns:3fr 2fr;grid-template-rows:minmax(0,1fr)}
- .panel .reading>details[open]{grid-area:1/2;border:0;border-left:1px solid #ddd}
+ .panel .reading:has(>details[open]){
+  display:grid;
+  grid-template-columns:minmax(0,3fr) minmax(0,2fr);
+  grid-template-rows:minmax(0,.85fr) minmax(0,1.15fr);
+  overflow:hidden;
+ }
+ .panel .reading:has(>details[open])>details[open]{grid-area:1/2;max-height:none;border:0;border-left:1px solid #ddd}
+ .panel .reading:has(>details[open])>article{grid-area:1/1/3/2;min-height:0;overflow:auto}
+ .panel .reading:has(>details[open])>.comment{
+  grid-area:2/2;margin:0;padding:10px 18px 0;border-top:1px solid #ddd;
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+ }
+ .panel .reading:has(>details[open])>.comment>*{flex:none}
+ .panel .reading:has(>details[open])>.comment>h3{margin:0 0 4px;font-size:15px}
+ .panel .reading:has(>details[open])>.comment .row{margin:4px 0;gap:4px}
+ .panel .reading:has(>details[open])>.comment .row select{padding:4px 6px}
+ .panel .reading:has(>details[open])>.comment .audience{margin:4px 0;gap:4px 8px}
+ .panel .reading:has(>details[open])>.comment .audience span{padding:3px 6px;gap:5px}
+ .panel .reading:has(>details[open])>.comment textarea{min-height:76px;margin-top:4px}
+ .panel .reading:has(>details[open])>.comment>.line{font-size:12px;margin:3px 0;max-height:4.8em;overflow:auto}
+ .panel .reading:has(>details[open])>.comment .comment-log{
+  flex:1 1 60px;min-height:0;margin-top:4px;padding:0 2px 8px 0;
+  overflow:auto;overscroll-behavior:contain;
+ }
+ .panel .reading:has(>details[open])>.comment .comment-log>details{padding:5px 0}
 }
 .panel>div:first-child{padding:12px;display:flex;align-items:center;gap:6px;border-bottom:1px solid #ddd}
 .panel strong{flex:1}
@@ -66,7 +91,7 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .line button{text-decoration:underline;padding:0 2px;font-weight:600;text-align:left;min-height:auto}
 .alert{position:absolute;top:70px;left:12px;max-width:85%;background:#fff;border:1px solid;padding:8px 14px;z-index:30}
 .alert:empty{display:none}
-@container (max-width:700px){header,footer{gap:3px;padding:4px 8px}nav{gap:0}button{padding:0 5px}.panel.wide{width:100%}.hint{display:none}.panel article{padding:12px}}
+@container (max-width:700px){header,footer{gap:3px;padding:4px 8px}nav{gap:0}button{padding:0 5px}.panel.wide{width:100%}.hint{display:none}.panel article{padding:12px}.panel .reading>.comment{margin:16px 12px 20px}}
 .comment{margin:20px 0;border-top:2px solid #171717}
 .comment input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
 .comment .row{flex-wrap:wrap;gap:6px;justify-content:flex-end;margin:10px 0}
