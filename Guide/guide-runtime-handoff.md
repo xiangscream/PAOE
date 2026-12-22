@@ -32,7 +32,7 @@ version: 15
    - 避免将长篇过程草稿堆在当前会话；必要事实写入正式文件。
 2. **压缩后恢复（Orient）**：
    - 压缩或新会话启动后，执行本工位 ENTRY 的恢复命令（`orient <project> <Sxxx> --read` 或 Codex 的 `--resume`）。
-   - 完整读取返回的 AGENTS、INDEX、ENTRY、TODO，以最新原件纠正压缩摘要可能带来的偏差，立即接续 Next action。
+   - 完整读取返回的 AGENTS、INDEX、ENTRY、TODO，从当前任务打开意图稿，先读最近的共识和未决处，再对照正在改的作品。遇到冲突按当时的版本追溯原话，接续 Next action。
 
 ---
 
