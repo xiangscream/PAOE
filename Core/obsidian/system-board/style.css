@@ -80,6 +80,7 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 }
 .panel>div:first-child{padding:12px;display:flex;align-items:center;gap:6px;border-bottom:1px solid #ddd}
 .panel strong{flex:1}
+.reading>article{user-select:text}
 .panel article{flex:1;overflow:auto;line-height:1.7;padding:20px;overflow-wrap:anywhere}
 .panel article>button,.list button{display:block;text-align:left;width:100%;border-bottom:1px solid #ddd;padding:10px 2px}
 .panel input,.panel textarea{width:100%;cursor:text;border:1px solid #aaa;padding:9px}
