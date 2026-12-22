@@ -736,14 +736,28 @@ module.exports=function mount(root,api){
    alert.textContent=Object.entries(data.errors).map(([id,v])=>id+' · '+v).join('　')
    render()
  }
+ let pick,clickTimer,suppressClick=false
+ // Selected node text cancels the click that would otherwise activate its button.
+ stage.addEventListener('click',e=>{
+   if(!suppressClick)return
+   suppressClick=false;e.preventDefault();e.stopImmediatePropagation()
+ },true)
  stage.onpointerdown=e=>{
-   if(e.button!==0||e.target.closest('button,details,.detail'))return
+   const skip=e.target.closest('button,details,.detail')
+   if(e.button===0){
+     clearTimeout(clickTimer);suppressClick=false
+     pick={id:e.pointerId,x:e.clientX,y:e.clientY,text:!!skip||win.getComputedStyle(e.target).userSelect==='text'}
+   }
+   if(e.button!==0||skip)return
    const n=e.target.closest('[data-node]'),key=n?.dataset.node,c=cards.get(key)
    if(c)select(key,e.ctrlKey||e.metaKey)
+   // Mouse selection owns drags that begin on text; blank areas and the cat still drag cards.
+   if(win.getComputedStyle(e.target).userSelect==='text')return
    drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y,multi:e.ctrlKey||e.metaKey}
    stage.setPointerCapture(e.pointerId)
  }
  stage.onpointermove=e=>{
+   if(pick&&pick.id===e.pointerId&&!pick.moved&&Math.hypot(e.clientX-pick.x,e.clientY-pick.y)>=4)pick.moved=true
    if(!drag)return
    const {c,ox,oy}=drag
    const dx=e.clientX-ox,dy=e.clientY-oy
@@ -754,7 +768,12 @@ module.exports=function mount(root,api){
      c.node.style.left=c.x+'px';c.node.style.top=c.y+'px';paths()
    }else{x=drag.x+dx;y=drag.y+dy;transform()}
  }
- stage.onpointerup=async()=>{
+ stage.onpointerup=async e=>{
+   const p=pick;pick=null
+   if(p&&p.id===e.pointerId&&p.text&&p.moved){
+     suppressClick=true;clearTimeout(clickTimer)
+     clickTimer=setTimeout(()=>{suppressClick=false},0)
+   }
    const move=drag;drag=null
    if(!move)return
    // Pointer capture also sends node drags here. Only a plain tap on free space dismisses the panel.
@@ -766,7 +785,7 @@ module.exports=function mount(root,api){
    try{position(await api.ask('place',{id:move.key,x:move.c.x,y:move.c.y}))}
    catch(e){position(data.layout);error(e)}
  }
- stage.onpointercancel=()=>{drag=null;position(data.layout)}
+ stage.onpointercancel=()=>{pick=null;drag=null;position(data.layout)}
  stage.onwheel=e=>{
    if(e.target.closest('.detail')&&!e.ctrlKey)return
    e.preventDefault()
