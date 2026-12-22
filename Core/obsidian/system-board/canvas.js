@@ -15,6 +15,9 @@ module.exports=function mount(root,api){
  const wire=doc.createElementNS('http://www.w3.org/2000/svg','svg')
  wire.classList.add('wires');scene.append(wire);stage.append(scene)
  const brand=el('div','row');brand.append(el('b','','PAOE'),el('span','','／'),el('strong','','System 画板'))
+ brand.title='收起侧栏，返回画板'
+ brand.style.cursor='pointer'
+ brand.onclick=()=>{if(!panel.hidden)close()}
  top.append(brand,nav);panel.hidden=true;alert.onclick=()=>alert.textContent=''
  shell.append(top,stage,foot,panel,alert);root.append(shell)
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
@@ -564,7 +567,7 @@ module.exports=function mount(root,api){
    if(e.button!==0||e.target.closest('button,details,.detail'))return
    const n=e.target.closest('[data-node]'),key=n?.dataset.node,c=cards.get(key)
    if(c)select(key,e.ctrlKey||e.metaKey)
-   drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y}
+   drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y,multi:e.ctrlKey||e.metaKey}
    stage.setPointerCapture(e.pointerId)
  }
  stage.onpointermove=e=>{
@@ -580,7 +583,13 @@ module.exports=function mount(root,api){
  }
  stage.onpointerup=async()=>{
    const move=drag;drag=null
-   if(!move?.c||!move.moved)return
+   if(!move)return
+   // Pointer capture also sends node drags here. Only a plain tap on free space dismisses the panel.
+   if(!move.c){
+     if(!move.moved&&!move.multi&&!panel.hidden)close()
+     return
+   }
+   if(!move.moved)return
    try{position(await api.ask('place',{id:move.key,x:move.c.x,y:move.c.y}))}
    catch(e){position(data.layout);error(e)}
  }
