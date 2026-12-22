@@ -547,17 +547,117 @@ module.exports=function mount(root,api){
  }
  function paths(){
    wire.replaceChildren()
+   const W=400,collab=[],works=[],used=[]
+   const trim=pts=>pts.filter((p,i)=>!i||Math.abs(p[0]-pts[i-1][0])>.001||Math.abs(p[1]-pts[i-1][1])>.001)
+   const segments=pts=>{
+     pts=trim(pts);const out=[]
+     for(let i=1;i<pts.length;i++)out.push([pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1]])
+     return out
+   }
+   // Two orthogonal segments share an edge only when collinear with positive overlap;
+   // a crossing point does not count.
+   const share=(a,b)=>{
+     const ah=Math.abs(a[1]-a[3])<.01,bh=Math.abs(b[1]-b[3])<.01
+     if(ah!==bh)return false
+     if(ah)return Math.abs(a[1]-b[1])<.5&&
+       Math.min(Math.max(a[0],a[2]),Math.max(b[0],b[2]))-Math.max(Math.min(a[0],a[2]),Math.min(b[0],b[2]))>.5
+     return Math.abs(a[0]-b[0])<.5&&
+       Math.min(Math.max(a[1],a[3]),Math.max(b[1],b[3]))-Math.max(Math.min(a[1],a[3]),Math.min(b[1],b[3]))>.5
+   }
+   const clear=pts=>{
+     const own=segments(pts)
+     return !own.some(s=>used.some(u=>share(s,u)))
+   }
+   const number=n=>Math.round(n*100)/100
+   const draw=(pts,width,dashed)=>{
+     const p=trim(pts)
+     let d='M'+number(p[0][0])+' '+number(p[0][1])
+     for(let i=1;i<p.length;i++){
+       const [x,y]=p[i],[px,py]=p[i-1]
+       d+=Math.abs(y-py)<.01?'H'+number(x):'V'+number(y)
+     }
+     const path=doc.createElementNS(wire.namespaceURI,'path')
+     path.setAttribute('d',d);path.setAttribute('stroke-width',width)
+     if(dashed)path.setAttribute('stroke-dasharray','5 4')
+     wire.append(path);used.push(...segments(p))
+   }
    for(const [a,b,dashed] of graph){
      const l=cards.get(a),r=cards.get(b)
      if(!l||!r||a===b)continue
+     const wa=String(a).startsWith('work:'),wb=String(b).startsWith('work:')
+     if(wa||wb){
+       const ownerKey=wa?b:a,key=wa?a:b
+       works.push({ownerKey,owner:cards.get(ownerKey),work:cards.get(key),dashed})
+     }else collab.push([l,r,dashed])
+   }
+   // Collaboration lines stay thick and keep their midpoint routes, including wait dashes.
+   for(const [l,r,dashed] of collab){
      const from=l.x<r.x?l:r,to=l.x<r.x?r:l
-     const x1=from.x+400,x2=to.x,y1=from.y+from.anchor,y2=to.y+to.anchor
-     const mid=(x1+x2)/2
-     const path=doc.createElementNS(wire.namespaceURI,'path')
-     path.setAttribute('d',x2>x1?'M'+x1+' '+y1+'H'+mid+'V'+y2+'H'+x2:
-       'M'+x1+' '+y1+'H'+(Math.max(x1,x2+400)+16)+'V'+y2+'H'+(x2+400))
-     if(dashed)path.setAttribute('stroke-dasharray','5 4')
-     wire.append(path)
+     const x1=from.x+W,x2=to.x,y1=from.y+from.anchor,y2=to.y+to.anchor
+     const mid=(x1+x2)/2,outer=Math.max(x1,x2+W)+16
+     draw(x2>x1?[[x1,y1],[mid,y1],[mid,y2],[x2,y2]]:[[x1,y1],[outer,y1],[outer,y2],[x2+W,y2]],'2.4',dashed)
+   }
+   const groups=new Map()
+   for(const e of works){
+     const {owner,work}=e
+     const gapRight=work.x-(owner.x+W),gapLeft=owner.x-(work.x+W)
+     if(gapRight>=16){e.side='east';e.across=true;e.tx=work.x}
+     else if(gapLeft>=16){e.side='west';e.across=true;e.tx=work.x+W}
+     else if(work.x+W/2>=owner.x+W/2){e.side='east';e.across=false;e.tx=work.x+W}
+     else{e.side='west';e.across=false;e.tx=work.x}
+     const key=e.ownerKey+'|'+e.side
+     if(!groups.has(key))groups.set(key,[])
+     groups.get(key).push(e)
+   }
+   const portOffsets=n=>{
+     const step=Math.min(14,84/Math.max(1,Math.ceil(n/2))),vals=[]
+     for(let i=1;i<=Math.ceil(n/2);i++)vals.push(i*step,-i*step)
+     return vals.slice(0,n).sort((a,b)=>a-b)
+   }
+   const firstRoute=(e,sx,sy,ty)=>{
+     if(e.across){const mid=(sx+e.tx)/2;return [[sx,sy],[mid,sy],[mid,ty],[e.tx,ty]]}
+     const dir=e.side==='east'?1:-1
+     const base=e.side==='east'?Math.max(sx,e.tx):Math.min(sx,e.tx)
+     return [[sx,sy],[base+dir*16,sy],[base+dir*16,ty],[e.tx,ty]]
+   }
+   const cleanRoute=(e,sx,sy,ty)=>{
+     if(e.across){
+       const lo=Math.min(sx,e.tx),hi=Math.max(sx,e.tx),mid=(sx+e.tx)/2
+       for(let d=0;d<(hi-lo)/2;d+=4){
+         for(const lane of d?[mid+d,mid-d]:[mid]){
+           if(lane<=lo+3||lane>=hi-3)continue
+           const pts=[[sx,sy],[lane,sy],[lane,ty],[e.tx,ty]]
+           if(clear(pts))return pts
+         }
+       }
+       return null
+     }
+     const dir=e.side==='east'?1:-1
+     const base=e.side==='east'?Math.max(sx,e.tx):Math.min(sx,e.tx)
+     for(let k=0;k<64;k++){
+       const lane=base+dir*(16+k*8),pts=[[sx,sy],[lane,sy],[lane,ty],[e.tx,ty]]
+       if(clear(pts))return pts
+     }
+     return null
+   }
+   // A work line leaves its owning agent edge at its own port, never at the
+   // collaboration pin, and takes a lane clear of every collaboration segment.
+   for(const list of groups.values()){
+     list.sort((a,b)=>(a.work.y+a.work.anchor)-(b.work.y+b.work.anchor)||a.work.x-b.work.x)
+     const pref=portOffsets(list.length),portYs=[],pool=[]
+     for(let i=1;i<=8;i++)for(const sign of [1,-1])pool.push(sign*i*12)
+     for(let idx=0;idx<list.length;idx++){
+       const e=list[idx],owner=e.owner,sx=e.side==='east'?owner.x+W:owner.x,ty=e.work.y+e.work.anchor
+       let route=null,sy=0
+       for(const off of [pref[idx],...pool]){
+         sy=owner.y+owner.anchor+off
+         if(portYs.some(y=>Math.abs(y-sy)<.5)||sy<owner.y+4||sy>owner.y+owner.anchor*2-4)continue
+         route=cleanRoute(e,sx,sy,ty)
+         if(route)break
+       }
+       if(!route){sy=owner.y+owner.anchor+pref[idx];route=firstRoute(e,sx,sy,ty)}
+       portYs.push(sy);draw(route,'1.1',e.dashed)
+     }
    }
  }
  function position(rows){
