@@ -9,6 +9,7 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 import layout
+from board_signals import BoardSignals
 
 INSTALL = Path(os.environ.get('PAOS_INSTALLATION_FILE',Path.home()/'.paos/installation.json'))
 SCRIPTS = Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scripts'
@@ -45,6 +46,7 @@ class Reader:
         self.roots, self.people, self.files = {}, {}, {}
         self.errors = {}
         self.reads = []
+        self.signals = BoardSignals(self.data)
         self.feedback = Feedback(self)
 
     def catalog(self):
@@ -144,10 +146,16 @@ class Reader:
                 target=targets.get(who) or targets.get(person['staff']) or {}
                 state=read_record(db,who,target['session_id']) if target.get('session_id') else None
                 person['presence']=state['state'] if state else 'unknown'
-        return dict(people=list(self.people.values()),errors=self.errors,
+        snapshot=dict(people=list(self.people.values()),errors=self.errors,
                     roots={pid:str(root) for pid,root in self.roots.items()},
                     watch={who:str(f) for who,f in self.files.items()},
                     registration=str(self.registration),reads=self.reads,layout=layout.layout())
+        try:
+            self.signals.observe(snapshot, self.roots)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            # The signal log is a side record; it must not break the board read.
+            snapshot['signal_error']=str(exc)
+        return snapshot
 
     def resolve(self,pid,ref,base=''):
         """Local documents stay under a registered Works root, including Markdown links."""

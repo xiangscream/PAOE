@@ -257,5 +257,10 @@ class Feedback:
             if row['to']:
                 self.reserve(pid,row)
             append(file,row)
+        try:
+            self.reader.signals.annotation(pid,row,self.reader.roots)
+        except (OSError, ValueError, TypeError, KeyError):
+            # Logging is secondary to the annotation and its delivery.
+            pass
         if not row['to']:return dict(id=mid,deliveries=[],alerts=[])
         return self.deliver(pid,row)
