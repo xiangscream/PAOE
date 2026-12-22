@@ -5,11 +5,10 @@ const id='system-board'
 
 function readHighlight(file){
   try{
-    const raw=JSON.parse(fs.readFileSync(file,'utf8'))
-    const nodes=Array.isArray(raw?.nodes)?[...new Set(raw.nodes.filter(n=>typeof n==='string'&&n))]:[]
-    return {nodes,note:typeof raw?.note==='string'?raw.note:''}
+    return JSON.parse(fs.readFileSync(file,'utf8'))
   }catch(e){
-    return {nodes:[],note:''}
+    if(e.code==='ENOENT')return {nodes:[],note:''}
+    throw e
   }
 }
 
@@ -37,9 +36,8 @@ function watch(snapshot,dir,refresh,issue){
     if(!timer)timer=setTimeout(()=>{
       timer=null
       const changed=full?null:[...queue]
-      const mode=!full&&!queue.size?(geometry&&signal?'both':geometry?'layout':signal?'highlight':null):null
-      const onlyLayout=mode==='layout'||mode==='both'
-      const onlyHighlight=mode==='highlight'||mode==='both'
+      const viewOnly=!full&&!queue.size
+      const onlyLayout=viewOnly&&geometry,onlyHighlight=viewOnly&&signal
       full=false;geometry=false;signal=false;queue.clear()
       refresh(changed,onlyLayout,onlyHighlight)
     },90)

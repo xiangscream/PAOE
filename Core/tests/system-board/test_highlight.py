@@ -22,7 +22,7 @@ SNAP = {
               'present': 'Works/topic.md', 'artifact_ref': '', 'work': '2101/Works/topic.md',
               'links': [{'home': 'S902', 'task': 'copy', 'kind': 'assign'}]},
          ]},
-        {'pid': '2101', 'id': 'S902', 'staff': 'S902', 'role': '校对', 'error': '', 'focus': 'copy', 'presence': 'active',
+        {'pid': '2101', 'id': 'S902', 'staff': 'S992', 'role': '校对', 'error': '', 'focus': 'copy', 'presence': 'active',
          'tasks': [{'id': 'copy', 'title': '校对目录', 'state': 'doing', 'waiting': '', 'plan': '检查标点', 'result': '',
                     'present': '', 'artifact_ref': '', 'work': '', 'links': []}]},
     ],
@@ -146,7 +146,7 @@ class HighlightTests(unittest.TestCase):
                     self.assertEqual(s['plain'], 'none')
 
                     # Directory-style live update reaches only the canvas highlight state.
-                    page.evaluate("board.highlight({nodes:['S902'],note:'只看这一步'})")
+                    page.evaluate("board.highlight({nodes:['S992'],note:'只看这一步'})")
                     s = signal_state()
                     self.assertEqual(s['nodes'], ['S902'])
                     self.assertEqual(s['note'], '只看这一步')

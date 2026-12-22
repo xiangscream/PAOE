@@ -69,10 +69,10 @@ def highlight(nodes=(), note='', clear=False, path=None):
         if not picked:
             raise ValueError('至少指定一个节点，或使用 highlight --clear')
         state = dict(nodes=picked, note=note)
-    with editing(path):
-        with tempfile.NamedTemporaryFile('w', encoding='utf8', dir=path.parent, delete=False) as f:
-            json.dump(state, f, ensure_ascii=False, allow_nan=False)
-        os.replace(f.name, path)
+    # Each suggestion replaces the last one. Readers only see complete files.
+    with tempfile.NamedTemporaryFile('w', encoding='utf8', dir=path.parent, delete=False) as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.replace(f.name, path)
     return state
 
 

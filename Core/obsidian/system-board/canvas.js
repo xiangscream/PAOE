@@ -63,7 +63,7 @@ module.exports=function mount(root,api){
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
  }
  function applyHighlight(){
-   for(const [id,c] of cards)c.node.classList.toggle('highlighted',signal.set.has(id))
+   for(const [id,c] of cards)c.node.classList.toggle('highlighted',signal.set.has(id)||(!id.startsWith('work:')&&signal.set.has(c.label)))
    highlightNote.textContent=signal.note
    highlightNote.hidden=!signal.note.trim()
  }
