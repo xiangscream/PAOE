@@ -68,19 +68,43 @@ def run(root,browser):
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
     expect(card).to_have_count(1)
     expect(card).to_contain_text('S901 · S902 · S911')
-    # Compare in the same card without selecting a recipient or creating a second work.
+    # A long manuscript and its history scroll without moving the bottom-right composer.
+    (root/'项目 2101/Works/topic.md').write_text('正文段落\n'*120,encoding='utf8')
     card.get_by_text('对照',exact=True).click()
     result=p.locator('.reading>article')
     history=p.locator('.reading>details')
     expect(history.locator('.intent')).to_have_count(3)
     expect(history).to_contain_text('再核镜头')
-    expect(result.locator('.comment')).to_be_visible()
-    expect(result.locator('.audience input:checked')).to_have_count(0)
-    a,b=result.bounding_box(),history.bounding_box()
+    composer=p.locator('.reading .comment')
+    field=composer.get_by_role('textbox',name='作品批注')
+    expect(composer.locator('.audience input:checked')).to_have_count(0)
+    a,b,c=result.bounding_box(),history.bounding_box(),composer.bounding_box()
     assert a['x']+a['width']<=b['x']+1 and a['height']>500
+    assert abs(c['x']-b['x'])<2 and b['y']+b['height']<=c['y']+1
+    assert abs(a['y']+a['height']-c['y']-c['height'])<2
+    expect(field).to_be_in_viewport(ratio=1)
+    field.fill('这段保留')
+    fixed=field.bounding_box()
+    result.evaluate('n=>n.scrollTop=640')
+    history.evaluate('n=>n.scrollTop=130')
+    assert result.evaluate('n=>n.scrollTop')==640
+    assert history.evaluate('n=>n.scrollTop')>0
+    assert field.bounding_box()==fixed
+    expect(field).to_be_focused()
+    expect(field).to_have_value('这段保留')
+    for _ in range(2):
+        history.locator(':scope > summary').click()
+        expect(field).to_have_value('这段保留')
+        assert field.bounding_box()==fixed
+        assert result.evaluate('n=>n.scrollTop')==640
     p.set_viewport_size(dict(width=660,height=850))
     a,b=result.bounding_box(),history.bounding_box()
     assert b['y']+b['height']<=a['y']+1 and b['height']>200
+    field.scroll_into_view_if_needed()
+    expect(field).to_be_in_viewport()
+    expect(field).to_have_value('这段保留')
+    field.fill('')
+    print('PASS fixed right composer, independent reading, narrow draft')
     p.get_by_text('关闭',exact=True).click()
     p.set_viewport_size(dict(width=1440,height=900))
     member=p.locator('[data-node="S911"]')
@@ -144,6 +168,15 @@ def run(root,browser):
     assert len(list(root.glob('项目 */Workstations/*/mailbox/*.md')))==4
     assert not list(root.glob('项目 */Workstations/S901/mailbox/*.md'))
     expect(p.locator('.comment details')).to_have_count(3)
+    # Receipt history stays available beneath the composer without displacing it.
+    history.locator(':scope > summary').click()
+    log=composer.locator('.comment-log')
+    expect(log).to_be_in_viewport()
+    pos=field.bounding_box()
+    log.locator('summary').last.click()
+    assert field.bounding_box()==pos
+    expect(field).to_be_in_viewport(ratio=1)
+    history.locator(':scope > summary').click()
     p.get_by_text('全选',exact=True).click()
     expect(p.locator('.audience span label:first-child input:checked')).to_have_count(3)
     p.get_by_text('清空',exact=True).click()

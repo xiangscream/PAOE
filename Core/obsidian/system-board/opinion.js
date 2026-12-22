@@ -5,7 +5,7 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  })))
  if(!authors.length)return
  const container=el('section','comment')
- const pin=el('input'),text=el('textarea'),log=el('div'),status=el('div','line')
+ const pin=el('input'),text=el('textarea'),log=el('div','comment-log'),status=el('div','line')
  const kind=el('select'),tasks=el('select')
  const audience=el('div','audience'),toolbar=el('div','row')
  function option(select,value,title=value){
@@ -32,6 +32,7 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  const saved=JSON.parse(api.legacy.getItem(draftKey)||'null')
  const pid=saved?.pid||scope.pid||d.pid
  text.placeholder='写下意见或决定…'
+ text.setAttribute('aria-label','作品批注')
  let pinned=null,busy=false,previous='',pending='',loadNumber=0
  if(saved){
    // The former path field was also used to describe a file. Keep that wording as context.
@@ -169,6 +170,7 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  pin.oninput=kind.onchange=persist
  tasks.onchange=()=>{persist();history().catch(error)}
  audience.onchange=persist
- view.body.append(container)
+ // One form for both layouts. Keep it outside the scrolling manuscript.
+ view.body.after(container)
  persist();history().catch(error)
 }

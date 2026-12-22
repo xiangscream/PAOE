@@ -426,7 +426,7 @@ module.exports=function mount(root,api){
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
    if(scope){
      // Keep the original preview and comment form mounted while comparing.
-     const reading=el('div','reading')
+     const reading=el('div',compare?'reading compare':'reading')
      const source=scope.task?{task:scope.task}:{work:scope.work}
      const draft=fold(reading,'意图稿',part=>intent(part,source))
      view.body.replaceWith(reading)
