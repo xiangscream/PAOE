@@ -68,6 +68,21 @@ def run(root,browser):
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
     expect(card).to_have_count(1)
     expect(card).to_contain_text('S901 · S902 · S911')
+    # Compare in the same card without selecting a recipient or creating a second work.
+    card.get_by_text('对照',exact=True).click()
+    result=p.locator('.reading>article')
+    history=p.locator('.reading>details')
+    expect(history.locator('.intent')).to_have_count(3)
+    expect(history).to_contain_text('再核镜头')
+    expect(result.locator('.comment')).to_be_visible()
+    expect(result.locator('.audience input:checked')).to_have_count(0)
+    a,b=result.bounding_box(),history.bounding_box()
+    assert a['x']+a['width']<=b['x']+1 and a['height']>500
+    p.set_viewport_size(dict(width=660,height=850))
+    a,b=result.bounding_box(),history.bounding_box()
+    assert b['y']+b['height']<=a['y']+1 and b['height']>200
+    p.get_by_text('关闭',exact=True).click()
+    p.set_viewport_size(dict(width=1440,height=900))
     member=p.locator('[data-node="S911"]')
     member.locator('.ops').get_by_text('意图稿',exact=True).click()
     expect(p.locator('.intent')).to_have_count(1)

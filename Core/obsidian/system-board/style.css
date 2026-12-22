@@ -41,6 +41,17 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel{position:absolute;right:0;top:0;bottom:0;width:min(510px,100%);border-left:1px solid #222;background:white;z-index:20;display:flex;flex-direction:column;box-shadow:-12px 0 28px #0001}
 .panel.wide{width:min(930px,78%)}
 .panel[hidden]{display:none}
+/* A comparison shares the work card's reader. Each side keeps its own scroll. */
+.reading{display:grid;flex:1;min-height:0;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+.panel .reading>details{padding:0;overflow:auto;overscroll-behavior:contain}
+.reading>details>summary{position:sticky;top:0;background:white;z-index:1;padding:10px 20px}
+.reading>details>div{padding:0 20px 16px;overflow-wrap:anywhere;line-height:1.7}
+.reading:has(>details[open]){grid-template-rows:42% minmax(0,1fr)}
+.panel.wide:has(.reading>details[open]){width:min(1580px,96%)}
+@container (min-width:860px){
+ .reading:has(>details[open]){grid-template-columns:3fr 2fr;grid-template-rows:minmax(0,1fr)}
+ .panel .reading>details[open]{grid-area:1/2;border:0;border-left:1px solid #ddd}
+}
 .panel>div:first-child{padding:12px;display:flex;align-items:center;gap:6px;border-bottom:1px solid #ddd}
 .panel strong{flex:1}
 .panel article{flex:1;overflow:auto;line-height:1.7;padding:20px;overflow-wrap:anywhere}
@@ -78,6 +89,7 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel .entry button{margin-left:8px;text-decoration:underline}
 
 .work-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.work-head small{flex:1}
 .work-head button{flex:none;font-size:13px;min-height:20px;text-decoration:none}
 .intent{padding:4px 0 18px}
 .intent h3{margin:12px 0 2px}

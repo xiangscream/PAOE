@@ -421,10 +421,18 @@ module.exports=function mount(root,api){
    view.body.textContent='正在读取…'
    return intent(view.body,source,pid)
  }
- async function preview(pid,ref,base='',scope=null){
+ async function preview(pid,ref,base='',scope=null,compare=false){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
-   if(scope)fold(view.body,'意图稿',part=>intent(part,scope.task?{task:scope.task}:{work:scope.work}))
+   if(scope){
+     // Keep the original preview and comment form mounted while comparing.
+     const reading=el('div','reading')
+     const source=scope.task?{task:scope.task}:{work:scope.work}
+     const draft=fold(reading,'意图稿',part=>intent(part,source))
+     view.body.replaceWith(reading)
+     reading.append(view.body)
+     draft.open=compare
+   }
    const address=new URL(d.url)
    const positioned=address.protocol==='file:'&&(address.search||address.hash)
    const launch=()=>api.open(d,!!positioned)
@@ -642,7 +650,9 @@ module.exports=function mount(root,api){
      const label=[...d.people].join(' · ')
      const work=id.slice(5),name=d.ref.split('/').pop(),pid=d.pid||work.match(/^([0-9]+)\//)?.[1]||''
      const head=el('div','work-head')
-     head.append(el('small','clip',pid?label+'　／　'+pid:label),button('意图稿',()=>showIntent({work},name,pid)))
+     head.append(el('small','clip',pid?label+'　／　'+pid:label),
+       button('意图稿',()=>showIntent({work},name,pid)),
+       button('对照',()=>preview(d.pid,d.ref,'',{pid,work},true)))
      node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
