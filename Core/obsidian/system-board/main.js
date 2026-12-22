@@ -3,21 +3,45 @@ const fs=require('fs'), path=require('path')
 const {shell}=require('electron')
 const id='system-board'
 
+function readHighlight(file){
+  try{
+    const raw=JSON.parse(fs.readFileSync(file,'utf8'))
+    const nodes=Array.isArray(raw?.nodes)?[...new Set(raw.nodes.filter(n=>typeof n==='string'&&n))]:[]
+    return {nodes,note:typeof raw?.note==='string'?raw.note:''}
+  }catch(e){
+    return {nodes:[],note:''}
+  }
+}
+
+function writeHighlight(file,value){
+  const temp=file+'.'+process.pid+'.'+Date.now()+'.tmp'
+  try{
+    fs.writeFileSync(temp,JSON.stringify(value),'utf8')
+    fs.renameSync(temp,file)
+  }catch(e){
+    try{fs.unlinkSync(temp)}catch(_){}
+    throw e
+  }
+}
+
 // Watch only while visible. A directory notification names the affected home;
 // it is not a request to reload every vault.
 function watch(snapshot,dir,refresh,issue){
   const watchers=[],queue=new Set()
-  let timer,full=false,geometry=false
+  let timer,full=false,geometry=false,signal=false
   function invalidate(who){
     if(who===null) full=true
     else if(who==='geometry') geometry=true
+    else if(who==='signal') signal=true
     else queue.add(who)
     if(!timer)timer=setTimeout(()=>{
       timer=null
       const changed=full?null:[...queue]
-      const onlyLayout=!full&&!queue.size&&geometry
-      full=false;geometry=false;queue.clear()
-      refresh(changed,onlyLayout)
+      const mode=!full&&!queue.size?(geometry&&signal?'both':geometry?'layout':signal?'highlight':null):null
+      const onlyLayout=mode==='layout'||mode==='both'
+      const onlyHighlight=mode==='highlight'||mode==='both'
+      full=false;geometry=false;signal=false;queue.clear()
+      refresh(changed,onlyLayout,onlyHighlight)
     },90)
   }
   function on(folder,fn){
@@ -27,7 +51,10 @@ function watch(snapshot,dir,refresh,issue){
       watchers.push(w)
     }catch(e){issue(e.message)}
   }
-  on(dir,n=>{if(n==='layout.json')invalidate('geometry')})
+  on(dir,n=>{
+    if(n==='layout.json')invalidate('geometry')
+    else if(n==='highlight.json')invalidate('signal')
+  })
   on(snapshot.registration,n=>{if(!n||n.endsWith('.json'))invalidate(null)})
   for(const root of Object.values(snapshot.roots)){
     if(fs.existsSync(root))on(root,n=>{if(!n||n==='TEAM.md'||n==='Workstations')invalidate(null)})
@@ -53,6 +80,7 @@ class SystemView extends ItemView{
     host.style.height='100%'
     const root=host.attachShadow({mode:'open'})
     const doc=host.ownerDocument,win=doc.defaultView
+    const highlightFile=path.join(dir,'highlight.json')
     const styles=doc.createElement('style')
     styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
     root.append(styles)
@@ -67,24 +95,33 @@ class SystemView extends ItemView{
       mediaBytes:file=>fs.promises.readFile(file),
       methods:()=>require(path.join(vault,'Core','obsidian','board','methods.mjs')),
       open:load('open.js')(shell),legacy:win.localStorage,
+      highlightClear:()=>writeHighlight(highlightFile,{nodes:[],note:''}),
       refresh:()=>refresh(null)})
     function report(e){board.error(e.message||String(e))}
-    async function refresh(changed,onlyLayout=false){
+    async function refresh(changed,onlyLayout=false,onlyHighlight=false){
       const session=epoch
       if(!current)return
       try{
         if(onlyLayout){
           const rows=await current.ask('layout')
-          if(session===epoch)board.position(rows)
+          if(session!==epoch)return
+          board.position(rows)
+          if(onlyHighlight)board.highlight(readHighlight(highlightFile))
+          return
+        }
+        if(onlyHighlight){
+          board.highlight(readHighlight(highlightFile))
           return
         }
         const snap=await current.ask('snapshot',changed)
         if(session!==epoch)return
+        snap.highlight=readHighlight(highlightFile)
         board.update(snap)
         if(changed===null){
           unwatch?.()
           unwatch=watch(snap,dir,refresh,report)
           // Reconcile files touched while attaching the initial watchers.
+          board.highlight(readHighlight(highlightFile))
           const recent=Object.entries(snap.watch).filter(([,file])=>{
             try{return fs.statSync(file).mtimeMs>=query}catch(e){return e.code==='ENOENT'}
           }).map(([who])=>who)

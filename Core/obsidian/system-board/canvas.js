@@ -14,6 +14,7 @@ module.exports=function mount(root,api){
  const foot=el('footer'),panel=el('aside','panel'),alert=el('div','alert'),count=el('span')
  const wire=doc.createElementNS('http://www.w3.org/2000/svg','svg')
  wire.classList.add('wires');scene.append(wire);stage.append(scene)
+ const highlightNote=el('div','highlight-note');highlightNote.hidden=true;highlightNote.setAttribute('role','status');stage.append(highlightNote)
  const brand=el('div','row');brand.append(el('b','','PAOE'),el('span','','／'),el('strong','','System 画板'))
  brand.title='收起侧栏，返回画板'
  brand.style.cursor='pointer'
@@ -21,7 +22,8 @@ module.exports=function mount(root,api){
  top.append(brand,nav);panel.hidden=true;alert.onclick=()=>alert.textContent=''
  shell.append(top,stage,foot,panel,alert);root.append(shell)
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
- let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,epoch=0,history=[],dead=false
+ let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,tap,epoch=0,history=[],dead=false
+ let signal={nodes:[],set:new Set(),note:''}
  const zoom=button('100%',()=>magnify(1))
  nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
    button('−',()=>magnify(scale/1.16)),zoom,button('＋',()=>magnify(scale*1.16)),button('全览',fit))
@@ -59,6 +61,23 @@ module.exports=function mount(root,api){
    if(!add)selected.clear()
    if(add&&remove)selected.delete(key);else selected.add(key)
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
+ }
+ function applyHighlight(){
+   for(const [id,c] of cards)c.node.classList.toggle('highlighted',signal.set.has(id))
+   highlightNote.textContent=signal.note
+   highlightNote.hidden=!signal.note.trim()
+ }
+ function showHighlight(value){
+   const raw=value&&typeof value==='object'?value:{}
+   const nodes=[...new Set(Array.isArray(raw.nodes)?raw.nodes.filter(n=>typeof n==='string'&&n):[])]
+   const note=typeof raw.note==='string'?raw.note:''
+   signal={nodes,set:new Set(nodes),note}
+   applyHighlight()
+ }
+ function clearHighlight(){
+   if(!signal.nodes.length&&!signal.note.trim())return
+   showHighlight({nodes:[],note:''})
+   if(api.highlightClear)Promise.resolve().then(()=>api.highlightClear()).catch(error)
  }
  const mediaUrls=new Set()
  function releaseMedia(){
@@ -720,6 +739,7 @@ module.exports=function mount(root,api){
      put(id,node,label,d.ref)
    }
    if(old)for(const [id,c] of old)if(!cards.has(id))c.node.remove()
+   applyHighlight()
    position(data.layout)
    for(const [id,c] of cards){
      const row={id,x:c.x,y:c.baseY,width:c.node.offsetWidth,height:c.node.offsetHeight,label:c.label,
@@ -734,6 +754,7 @@ module.exports=function mount(root,api){
  function update(snapshot){
    data=snapshot;people=data.people
    alert.textContent=Object.entries(data.errors).map(([id,v])=>id+' · '+v).join('　')
+   showHighlight(data.highlight)
    render()
  }
  // A drag over the file name selects text. Only a click opens the work.
@@ -743,6 +764,7 @@ module.exports=function mount(root,api){
      e.stopPropagation()
  },true)
  stage.onpointerdown=e=>{
+   if(e.button===0)tap={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false}
    if(e.button!==0||e.target.closest('button,details,.detail'))return
    const n=e.target.closest('[data-node]'),key=n?.dataset.node,c=cards.get(key)
    if(c&&!e.ctrlKey&&!e.metaKey&&win.getComputedStyle(e.target).userSelect==='text')return
@@ -751,6 +773,7 @@ module.exports=function mount(root,api){
    stage.setPointerCapture(e.pointerId)
  }
  stage.onpointermove=e=>{
+   if(tap&&tap.id===e.pointerId&&!tap.moved&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=4)tap.moved=true
    if(!drag)return
    const {c,ox,oy}=drag
    const dx=e.clientX-ox,dy=e.clientY-oy
@@ -761,7 +784,10 @@ module.exports=function mount(root,api){
      c.node.style.left=c.x+'px';c.node.style.top=c.y+'px';paths()
    }else{x=drag.x+dx;y=drag.y+dy;transform()}
  }
- stage.onpointerup=async()=>{
+ stage.onpointerup=async e=>{
+   const press=tap;tap=null
+   // A plain click on a card or free canvas dismisses the focus without changing selection or drag behavior.
+   if(press&&press.id===e.pointerId&&!press.moved)clearHighlight()
    const move=drag;drag=null
    if(!move)return
    // Pointer capture also sends node drags here. Only a plain tap on free space dismisses the panel.
@@ -773,7 +799,7 @@ module.exports=function mount(root,api){
    try{position(await api.ask('place',{id:move.key,x:move.c.x,y:move.c.y}))}
    catch(e){position(data.layout);error(e)}
  }
- stage.onpointercancel=()=>{drag=null;position(data.layout)}
+ stage.onpointercancel=()=>{tap=null;drag=null;position(data.layout)}
  stage.onwheel=e=>{
    if(e.target.closest('.detail')&&!e.ctrlKey)return
    e.preventDefault()
@@ -785,5 +811,5 @@ module.exports=function mount(root,api){
    if(e.key==='Escape')close()
    if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
  }
- return {update,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
 }
