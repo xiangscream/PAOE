@@ -37,6 +37,13 @@ class WakeDeliveryTests(TestCase):
         return self.f.call("agent", "send", "3002", "--to", self.home, "--subject", "Fixture mail",
                            "--body", "Original business input", "--message-id", mid, "--remind")[1]
 
+    def test_mail_survives_a_contact_without_an_opencode_endpoint(self):
+        self.bind()
+        sent = self.send("missing-endpoint")
+        self.assertIn(self.home, sent["home_deliveries"])
+        receipt, = sent["reminders"]
+        self.assertEqual((receipt["state"], receipt["reason"]), ("not_submitted", "invalid_target"))
+
     def test_pointer_and_explicit_modes(self):
         self.bind()
         report(self.f.data, self.home, self.session, self.session, "active")
@@ -49,7 +56,10 @@ class WakeDeliveryTests(TestCase):
             native.assert_not_called()
         send = ("agent", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
         with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
-            self.f.call(*send, "--message-id", "silent")
+            silent = self.f.call(*send, "--message-id", "silent", "--silent")[1]
+            self.assertEqual(silent["reminders"], [])
+            default = self.f.call(*send, "--message-id", "targeted")[1]
+            self.assertEqual(default["reminders"][0]["state"], "deferred")
             self.assertEqual(self.send("later")["reminders"][0]["state"], "deferred")
             native.assert_not_called()
             for _ in range(2):
@@ -205,7 +215,7 @@ class WakeDeliveryTests(TestCase):
             registry.write_text(json.dumps(self.f.project), encoding="utf-8")
             self.f.make_home(self.f.vault / "Workstations/S033", "S033", "3002")
         self.f.call("agent", "send", "3002", "--to", home or self.home, "--sender-kind", "agent",
-                    "--sender-id", sender, "--subject", "Return", "--body", "Read original", "--message-id", mid)
+                    "--sender-id", sender, "--subject", "Return", "--body", "Read original", "--message-id", mid, "--silent")
 
     def trigger_bridge(self, mid, *, home=None, project="3002", ok=True):
         return self.f.call("wake", "trigger", project, home or self.home, "--source-kind", "system",
@@ -350,7 +360,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         saved_mid = "explicit-source"
         self.f.call("agent", "send", "3002", "--to", self.home, "--subject", "Original",
-                    "--body", "Retained source", "--message-id", saved_mid)
+                    "--body", "Retained source", "--message-id", saved_mid, "--silent")
         with patch.object(paos, "native_inject", return_value={"accepted": True}) as sender:
             missing = self.f.call("wake", "trigger", "3002", self.home,
                                   "--source-id", "mail:does-not-exist", ok=False)[1]
@@ -401,6 +411,7 @@ class WakeDeliveryTests(TestCase):
             MintRunner(self.f.install).step()
             calls = [c for c in sender.call_args_list if "deferred-note" in c.kwargs["message"]]
             self.assertEqual(len(calls), 1)
+            self.assertIn("（原信：deferred-note）", calls[0].kwargs["message"].splitlines())
             self.assertEqual(calls[0].kwargs["request_id"], pending["request_id"])
             self.assertEqual(read_deliveries(self.f.data, self.home, request_id=pending["request_id"])[0]["state"],
                              "submitted")

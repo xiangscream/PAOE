@@ -467,7 +467,7 @@ def _opencode(target, message, model, *, request_id):
         raise ValueError("OpenCode api_version must be 1 or 2; no automatic API switching")
     if model is not None and (not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k].strip() for k in ("providerID", "modelID"))):
         raise ValueError("OpenCode model requires native providerID and modelID")
-    origin = _origin(target["base_url"])
+    origin = _origin(target.get("base_url", ""))
     session_path = "/session/" + quote(target["session_id"], safe="")
     session_lookup = True
     try:
@@ -527,7 +527,7 @@ def _opencode_v2_connection(target):
     if not isinstance(password, str) or not password:
         raise ValueError("OpenCode auth_file requires a nonempty server password")
     authorization = "Basic " + base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
-    origin = _origin(target["base_url"])
+    origin = _origin(target.get("base_url", ""))
     session_path = "/api/session/" + quote(target["session_id"], safe="")
     return origin, session_path, authorization
 

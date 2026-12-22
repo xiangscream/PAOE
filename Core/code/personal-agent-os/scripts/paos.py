@@ -1481,7 +1481,8 @@ def execute_agent(
             # 工位直接投递+Notice，跨 Project/Rooter 走 registry 外投）；纯本
             # Project 维持原 v3/legacy 合同判断。
             immediate = getattr(args, "remind_now", False)
-            send_remind = args.remind or immediate
+            # Targeted messages normally need attention. Broadcast stays opt-in.
+            send_remind = args.remind or immediate or (bool(args.to) and not args.silent)
             mail_sender_id = str(args.sender_id or "")
             lead_task = getattr(args, "task", None)
             if lead_task:

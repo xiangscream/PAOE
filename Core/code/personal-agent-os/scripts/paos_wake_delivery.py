@@ -277,7 +277,9 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         if reason:
             yield reserved
             continue
-        message = f"请从本人工位读取原件：{key}"
+        # Codex extracts the original mail ID from this line, including after sleep.
+        message = (f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
+                   if key.startswith("mail:") else f"请从本人工位读取原件：{key}")
         result = _submit(target, message, None, row["request_id"], inject)
         yield _settle(data, {**row, "reason": "", **result})
 
