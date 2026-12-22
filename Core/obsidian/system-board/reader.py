@@ -272,6 +272,7 @@ class Reader:
         work=req.get('work')
         selection=req.get('snapshot')
         authors=[]
+        journals={}
         with read_changes_db(self.data) as db:
             staged=db is not None and db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stages'").fetchone()
@@ -305,7 +306,10 @@ class Reader:
                             drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
                             stages.append(dict(snapshot=key,result=result,file=Path(src['name']).name))
                     # A plain TODO link can point at the live draft before any delivery.
-                    for ref in self.intent_entry(t)['links']:
+                    links=self.intent_entry(t)['links']
+                    if not links:
+                        links=[ref for ref in t['source_refs'] if Path(ref).name=='意图稿.md']
+                    for ref in links:
                         try:
                             # Obsidian can write a link relative to the author's TODO.
                             base=str(self.files[who]) if ref.startswith('../') else ''
@@ -315,7 +319,22 @@ class Reader:
                         if src and src['kind'] in ('md','txt') and src['name'] not in ('Works/作品批注.md','Works/作品意图.md'):
                             drafts.pop(src['url'],None)
                             drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
-                    authors.append(dict(staff=person['staff'],task=t['id'],title=t['title'],
+                    # A shared work may collect notes in a coauthor's project.
+                    # Only load these journals on demand, once per project.
+                    entry=self.work_id(pid,t['present']) if t['present'] else ''
+                    projects={pid}
+                    if entry:
+                        projects.update(p['pid'] for p in self.people.values()
+                                        if any(item.get('work')==entry for item in p['tasks']))
+                    comments={}
+                    for project in projects:
+                        if project not in journals:
+                            journals[project]=self.feedback.records(project)
+                        for row in journals[project]:
+                            refs=row.get('tasks',[])
+                            if who+'/'+t['id'] in refs or (not refs and entry and row['work']==entry):
+                                comments[row['id']]={key:row[key] for key in ('id','at','text')}
+                    authors.append(dict(comments=sorted(comments.values(),key=lambda c:c['at']),staff=person['staff'],task=t['id'],title=t['title'],
                                         body=t['body'].strip(),plan=t['plan'],
                                         drafts=list(drafts.values()),stages=stages))
         if selection:

@@ -167,6 +167,10 @@ class SystemBoard(unittest.TestCase):
                 text='保留转弯\n不要提前切镜',to=[],notify=[],target=target)
         with patch.object(layout,'FILE',self.root/'layout.json'):
             kept=r.request('feedback',op)
+            author,=r.intent(dict(task='S901/copy'))
+            self.assertEqual([c['text'] for c in author['comments']],[op['text']])
+            other,=r.intent(dict(task='S911/copy'))
+            self.assertEqual(other['comments'],[])
             self.assertFalse(kept['deliveries'])
             self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
             sent=dict(op,id='board-'+'2'*32,to=['S902','S911'],notify=['S911'])

@@ -62,7 +62,7 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
  .panel .reading:is(.compare,:has(>details[open])){
   display:grid;
   grid-template-columns:minmax(0,3fr) minmax(0,2fr);
-  grid-template-rows:minmax(0,1fr) min(62%,390px);
+  grid-template-rows:minmax(0,1fr) min(52%,280px);
   overflow:hidden;
   &>details{grid-area:1/2;max-height:none;border:0;border-left:1px solid #ddd}
   &>article{grid-area:1/1/3/2;min-height:0;overflow:auto}
@@ -73,16 +73,11 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
   &>.comment>*{flex:none}
   &>.comment>h3{margin:0 0 4px;font-size:15px}
   &>.comment .row{margin:4px 0;gap:4px}
-  &>.comment .row select{padding:4px 6px}
   &>.comment .audience{margin:4px 0;gap:4px 8px;max-height:68px;overflow:auto}
   &>.comment .audience span{padding:3px 6px;gap:5px}
   &>.comment textarea{min-height:82px;margin-top:4px;resize:vertical}
   &>.comment>.line{font-size:12px;margin:3px 0;max-height:4.8em;overflow:auto}
-  &>.comment .comment-log:not(:empty){
-   flex:1 1 60px;min-height:60px;margin-top:4px;padding:0 2px 8px 0;
-   overflow:auto;overscroll-behavior:contain;
-  }
-  &>.comment .comment-log>details{padding:5px 0}
+
  }
 }
 .panel>div:first-child{padding:12px;display:flex;align-items:center;gap:6px;border-bottom:1px solid #ddd}
@@ -104,8 +99,6 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .comment{margin:20px 0;border-top:2px solid #171717}
 .comment input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
 .comment .row{flex-wrap:wrap;gap:6px;justify-content:flex-end;margin:10px 0}
-.comment .row select{padding:6px;border:1px solid #aaa;max-width:100%}
-.comment .row select:last-child{flex:1;min-width:145px}
 .comment textarea{margin-top:8px}
 .comment .primary{background:#171717;color:white}
 .audience{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
@@ -145,3 +138,7 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .intent blockquote.line{font-weight:550;border:0;border-left:2px solid #444;padding:2px 0 2px 14px;margin:8px 0;white-space:pre-wrap}
 .intent .turn p.line{margin:7px 0 0;color:#454545}
 .intent+.intent{border-top:1px solid #ddd;padding-top:20px}
+.intent .prompt{margin:14px 0 8px}
+.intent .prompt blockquote.line{font-weight:400}
+.intent .prompt+details{padding:0;border:0}
+.intent .prompt+details summary{font-size:12px;color:#666}

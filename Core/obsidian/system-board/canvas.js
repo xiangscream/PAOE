@@ -398,7 +398,39 @@ module.exports=function mount(root,api){
    if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
    story(host,draft)
  }
- async function intent(body,source,pid){
+ // Keep the author's order across channels. Expand an explicit board reference
+ // where it was cited. Never infer which response belongs to a prompt by time.
+ function placePrompts(group,author){
+   const remaining=new Map((author.comments||[]).map(c=>[c.id,c]))
+   if(!remaining.size)return
+   function quote(c){
+     const row=el('div','prompt')
+     row.append(el('small','','你 · '+c.at.slice(0,19).replace('T',' ')),el('blockquote','line',c.text))
+     return row
+   }
+   for(const line of group.querySelectorAll('.story .line')){
+     for(const id of line.textContent.match(/board-[a-f0-9]{32}/g)||[]){
+       if(!remaining.has(id))continue
+       const comment=remaining.get(id)
+       const prompt=quote(comment)
+       remaining.delete(id)
+       line.before(prompt)
+       if(/^[-*]?\s*来源[：:]/.test(line.textContent)){
+         // Retain a verbatim duplicate in the source fold. Keep any author additions visible.
+         const next=line.nextElementSibling
+         const same=next?.textContent.match(/^[-*]?\s*[^：:]*原话[：:]\s*“(.*)”[。]?$/)
+         const source=el('details')
+         line.replaceWith(source)
+         source.append(el('summary','','来源'),line)
+         if(same&&same[1]===comment.text)source.append(next)
+         source.after(el('small','response-author',author.staff))
+       }
+     }
+   }
+   // Keep fresh prompts visible before the author has updated the draft.
+   group.firstElementChild.after(...[...remaining.values()].reverse().map(quote))
+ }
+ async function intent(body,source){
    const authors=await api.ask('intent',source)
    body.replaceChildren()
    if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
@@ -410,12 +442,13 @@ module.exports=function mount(root,api){
      if(current){
        const main=el('div','story','正在读取原稿…')
        group.append(main)
-       readDraft(main,current).catch(e=>{main.textContent=e.message})
+       await readDraft(main,current).catch(e=>{main.textContent=e.message})
      }else{
        if(a.body)group.append(el('div','line',a.body))
        if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
        group.append(el('p','quiet','作者尚未关联独立稿。'))
      }
+     placePrompts(group,a)
      for(const doc of a.drafts){
        if(doc!==current)fold(group,doc.name.split('/').pop(),part=>readDraft(part,doc))
      }
@@ -429,20 +462,16 @@ module.exports=function mount(root,api){
        }
      })
    }
-   if(pid)fold(body,'你的批注与决定',async part=>{
-     const rows=await api.ask('history',{pid,work:source.work})
-     part.textContent=rows.length?'':'这件作品还没有批注。'
-     for(const r of rows)part.append(el('small','',r.at.slice(0,19).replace('T',' ')+' · '+r.kind),el('div','line',r.text))
-   })
  }
- function showIntent(source,name,pid){
+ function showIntent(source,name){
    const view=overlay('意图稿 · '+name,true)
    view.body.textContent='正在读取…'
-   return intent(view.body,source,pid)
+   return intent(view.body,source)
  }
  async function preview(pid,ref,base='',scope=null,compare=false){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
+   let onRecorded
    if(scope){
      // Keep the original preview and comment form mounted while comparing.
      const reading=el('div',compare?'reading compare':'reading')
@@ -451,6 +480,9 @@ module.exports=function mount(root,api){
      view.body.replaceWith(reading)
      reading.append(view.body)
      draft.open=compare
+     onRecorded=()=>{
+       if(draft.open)draft.ontoggle()
+     }
    }
    const address=new URL(d.url)
    const positioned=address.protocol==='file:'&&(address.search||address.hash)
@@ -500,7 +532,7 @@ module.exports=function mount(root,api){
      media.onload=media.onloadeddata=()=>hint.remove()
      media.src=url;view.body.append(media)
    }
-   if(scope&&api.annotate)api.annotate({view,d,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
+   if(scope&&api.annotate)api.annotate({view,d,onRecorded,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
  }
  function taskIntent(p,t){
    return button('意图稿',()=>showIntent({task:p.id+'/'+t.id},t.title))
@@ -733,7 +765,7 @@ module.exports=function mount(root,api){
      const work=id.slice(5),name=d.ref.split('/').pop(),pid=d.pid||work.match(/^([0-9]+)\//)?.[1]||''
      const head=el('div','work-head')
      head.append(el('small','clip',pid?label+'　／　'+pid:label),
-       button('意图稿',()=>showIntent({work},name,pid)),
+       button('意图稿',()=>showIntent({work},name)),
        button('对照',()=>preview(d.pid,d.ref,'',{pid,work},true)))
      node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)

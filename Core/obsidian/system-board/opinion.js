@@ -19,7 +19,7 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  }
  const draftKey='paoe.system.draft.'+JSON.stringify([scope.work,d.url,scope.task])
  let saved=null
- try{saved=JSON.parse(api.legacy.getItem(draftKey)||'null')}catch(e){saved=null}
+ try{saved=JSON.parse(api.legacy.getItem(draftKey)||'null')}catch(e){error(e)}
  const pid=saved?.pid||scope.pid||d.pid
  const media=view.body.querySelector('video,audio')
  const here=()=>({at:media?media.currentTime.toFixed(2)+' s':(d.anchor||''),version:d.version||d.url})
@@ -53,14 +53,14 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  }
  function update(){
    const count=checks.filter(c=>c.check.checked).length
-   send.textContent='发送 · 发给 '+count+' 人'
+   send.textContent=count?'发给 '+count+' 人':'发送'
    for(const c of checks)c.check.disabled=busy
    text.disabled=busy;all.disabled=busy
    send.disabled=busy||!count||!text.value.trim()
    keep.disabled=busy||!text.value.trim()
    all.textContent=count===checks.length?'清空':'全选'
  }
- function recorded(){try{onRecorded?.()}catch(e){}}
+ function recorded(){onRecorded?.()}
  function receipt(r,prefix=''){
    if(!r.deliveries.length){
      status.textContent=(prefix?prefix+'\n':'')+'已留注，无人收到通知'
@@ -123,7 +123,8 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  text.oninput=()=>{media?.pause();persist()}
  audience.onchange=persist
  const controls=el('div','row')
- controls.append(all,keep,send)
+ if(checks.length>1)controls.append(all)
+ controls.append(keep,send)
  container.append(el('h3','','作品批注'),audience,text,controls,status)
  view.body.after(container)
  persist();settle().catch(error)
