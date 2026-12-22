@@ -124,7 +124,7 @@ def _add_attention(sub: argparse._SubParsersAction) -> None:
     """同一输入可以先读、后认领、最后办结。这里给出项目工位和安装工位各自的命令入口。"""
     attention = sub.add_parser(
         "attention",
-        help="Local Home TODO/Notice/source operations; no inline native turn",
+        help="Home TODO, inbox and optional native reminders",
     )
     attention_sub = attention.add_subparsers(dest="attention_command", required=True)
     _add_project_attention(attention_sub)
@@ -313,13 +313,13 @@ def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     x.add_argument(
         "--activate",
         action="store_true",
-        help="Persist one activation intent (durable, no inline wake); a separate wake by a legitimate caller wakes the Runtime once",
+        help="登记提醒并请求原生投递，活跃时延后",
     )
     x.add_argument("--root")
 
     x = attention_sub.add_parser(
         "notify",
-        help="Persist one activation intent for an existing Mail source (durable; no inline wake — a separate legitimate caller trigger wakes the Runtime once)",
+        help="Request one native reminder for existing unread mail",
     )
     x.add_argument("project_id")
     x.add_argument("message_id")
@@ -499,11 +499,16 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
     agent = sub.add_parser(
         "agent",
         help=(
-            "Agent durable communication: Mail/CAT persists and records an activation intent; "
+            "Agent communication saves Mail or a reference to the original; "
             "an explicit one-shot native reminder uses --remind"
         ),
     )
     agents = agent.add_subparsers(dest="agent_command", required=True)
+    point = agents.add_parser("pointer", help="将已保存的原件指针送入本人收件箱，按原号提醒一次。")
+    point.add_argument("--to", required=True)
+    point.add_argument("--source-id", required=True)
+    point.add_argument("--created-at", required=True)
+    point.add_argument("--body", required=True, help=BODY_HELP)
 
     x = agents.add_parser(
         "resolve",
@@ -515,8 +520,8 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
     x = agents.add_parser(
         "send",
         help=(
-            "Persist Workstation Mail to stable Agent(s). Default: durable delivery + activation "
-            "intent only (no inline wake). With --remind: also send one native reminder via Contact/"
+            "Persist Workstation Mail to stable Agent(s). Default: durable delivery "
+            "only. With --remind: request one native reminder via Contact/"
             "runtime_injection; no polling or retry."
         ),
         epilog=("Example: paos agent send 3002 --to S035 --sender-kind agent "
@@ -540,16 +545,14 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
     _add_mail_sender(x)
     x.add_argument("--message-id", help="Stable idempotency key for the whole Agent message")
     x.add_argument("--task", help="Link this Agent assignment to the sender's existing task")
-    x.add_argument(
-        "--remind",
-        action="store_true",
-        help="显式一次原生提醒：Mail 持久投递后，按 Contact 与 runtime_injection 对每个正常投递 Home 一次性注入；回报传输结果；不做后台轮询或自动补投。",
-    )
+    mode = x.add_mutually_exclusive_group()
+    mode.add_argument("--remind", action="store_true", help="提醒一次，活跃时等本人休眠。")
+    mode.add_argument("--remind-now", action="store_true", help="立即请求原生提醒，保留原号去重和 STOP。")
     x.add_argument("--root")
 
     x = agents.add_parser(
         "chat",
-        help="Persist CAT Exchange and register a Notice activation intent; whether the target Runtime turns is decided by its own native loop",
+        help="Persist CAT Exchange and request one native reminder",
     )
     x.add_argument("project_id")
     x.add_argument("--room", required=True, help="CAT Room id with activation_owner=paos")

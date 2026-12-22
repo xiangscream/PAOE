@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Any, Iterable
 
-from paos_mail import MailProblem, dispatch_status, send_mail
+from paos_mail import MailProblem, dispatch_status
 from paos_contact import load_native_targets
 from paos_wakeup import DEFAULT_WAKE_PROMPT
 from paos_wake_delivery import deliver, delivery_data, target_for_home
@@ -14,7 +14,6 @@ from paos_wake_delivery import deliver, delivery_data, target_for_home
 
 AGENT_ACTIVATION_SCHEMA = "paos-agent-activation/v1"
 AGENT_ACTIVATION_BATCH_SCHEMA = "paos-agent-activation-batch/v1"
-AGENT_MESSAGE_SCHEMA = "paos-agent-message/v1"
 SUPPORTED_SOURCE_KINDS = {"mail", "cat", "system"}
 
 
@@ -70,6 +69,37 @@ def stable_activation_attempt_id(
         ).encode("utf-8")
     ).hexdigest()[:32]
     return f"agent-{source_kind}-{digest}"
+
+
+def send_pointer(installation: Path, recipient: str, source: str, created_at: str, body: str) -> dict:
+    """Send one immutable room locator to a registered Home, including Rooter.
+
+    Private room text stays in CAT. Replay uses the original message time and
+    the same mailbox key, even when another Project now hosts the sender.
+    """
+    from datetime import datetime
+    from paos_attention_service import resolve_home_by_registry, _deliver_external_mail_copy
+    from paos_external_contact import external_message_id
+    from paos_wake_delivery import remind_mail, read_reminder
+
+    datetime.fromisoformat(created_at)
+    home = resolve_home_by_registry(recipient, installation_file=str(installation))
+    who = home["home_id"]
+    mid = external_message_id("cat", home, _clean_id(source, "source_id"))
+    root = Path(home["home_path"])
+    title = "CAT 房间消息"
+    result = _deliver_external_mail_copy(
+        home_ref=home, project={"id": home.get("project_id")}, message_id=mid,
+        envelope=dict(created_at=created_at, sender_kind="system", sender_id="CAT",
+                      subject=title, body=body, audience="targeted"),
+        request_activation=False, activation_request_id="")
+    if result["mail_state"] == "delivered":
+        wake = remind_mail(root, installation_path=installation, agent_id=who,
+                           message_id=mid, sender_id="CAT", subject=title)
+    else:
+        previous = read_reminder(delivery_data(root, installation), who, "mail:" + mid)
+        wake = {**(previous or {"state": result["mail_state"], "accepted": None}), "replayed": True}
+    return {"message_id": mid, "mail_state": result["mail_state"], **wake}
 
 
 def activate_agent(
@@ -168,70 +198,6 @@ def _selected_frozen_recipients(
         for agent_id in frozen_recipients
         if agent_id in requested_set
     ]
-
-
-def send_agent_mail(
-    *,
-    root: Path,
-    project: dict[str, Any],
-    subject: str,
-    body: str,
-    recipients: Iterable[str] | None = None,
-    broadcast: bool = False,
-    sender_kind: str = "human",
-    sender_id: str = "",
-    message_id: str = "",
-    installation_path: str | Path | None = None,
-) -> dict[str, Any]:
-    """Persist durable Workstation Mail first, then activate its Agents.
-
-    This is the normal Agent-first collaboration path. The operation is
-    intentionally two-phase rather than pretending Mail filesystem state and
-    Runtime Wake side effects are atomic. Retrying the same message_id is safe:
-    B1 reuses the dispatch and B2c reuses stable per-Agent Wake attempt ids.
-    """
-    root = Path(root)
-    try:
-        persisted = send_mail(
-            root=root,
-            project=project,
-            subject=subject,
-            body=body,
-            recipients=recipients,
-            broadcast=broadcast,
-            sender_kind=sender_kind,
-            sender_id=sender_id,
-            message_id=message_id,
-            installation_path=installation_path,
-        )
-    except MailProblem as problem:
-        raise AgentActivationProblem(
-            problem.code,
-            str(problem),
-            problem.details,
-        ) from problem
-
-    project_id = _clean_id(project.get("id"), "project_id")
-    activation = activate_mail_dispatch(
-        root=root,
-        project_id=project_id,
-        message_id=str(persisted["message_id"]),
-        installation_path=installation_path,
-    )
-    return {
-        "schema": AGENT_MESSAGE_SCHEMA,
-        "project_id": project_id,
-        "message_id": persisted["message_id"],
-        "mail": persisted,
-        "activation": activation,
-        "meta": {
-            "durable_source_persisted_before_activation": True,
-            "two_phase_not_atomic": True,
-            "retry_safe_with_same_message_id": True,
-            "agent_first": True,
-            "runtime_harness_hidden": True,
-        },
-    }
 
 
 def activate_mail_dispatch(

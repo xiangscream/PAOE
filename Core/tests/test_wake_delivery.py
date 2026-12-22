@@ -37,6 +37,53 @@ class WakeDeliveryTests(TestCase):
         return self.f.call("agent", "send", "3002", "--to", self.home, "--subject", "Fixture mail",
                            "--body", "Original business input", "--message-id", mid, "--remind")[1]
 
+    def test_pointer_and_explicit_modes(self):
+        self.bind()
+        report(self.f.data, self.home, self.session, self.session, "active")
+        args = ("agent", "pointer", "--to", self.home, "--source-id", "room-one:m1",
+                "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/room-one/m1")
+        with patch("paos_wake_delivery.inject") as native:
+            first = self.f.call(*args)[1]
+            self.assertEqual(first["state"], "deferred")
+            self.assertEqual(self.f.call(*args)[1]["request_id"], first["request_id"])
+            native.assert_not_called()
+        send = ("agent", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
+        with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
+            self.f.call(*send, "--message-id", "silent")
+            self.assertEqual(self.send("later")["reminders"][0]["state"], "deferred")
+            native.assert_not_called()
+            for _ in range(2):
+                self.f.call(*send, "--message-id", "direct", "--remind-now")
+            native.assert_called_once()
+
+    def test_explicit_direct_and_rooter_pointer(self):
+        self.bind()
+        args = ("attention", "source-register", "3002", self.home, "--summary", "Doc",
+                "--source-ref", "https://example.org/document")
+        with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
+            self.f.call(*args)
+            native.assert_not_called()
+            for _ in range(2):
+                self.f.call(*args, "--activate")
+            native.assert_called_once()
+        with patch("paos_wake_delivery.inject") as native:
+            result = self.f.call("agent", "pointer", "--to", "rooter-001", "--source-id", "room-one:m2",
+                                 "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/m2")[1]
+            self.assertEqual((result["mail_state"], result["state"]), ("delivered", "not_submitted"))
+            native.assert_not_called()
+
+    def test_attention_wakes_on_request_only(self):
+        self.bind()
+        args = ("attention", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
+        with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
+            self.f.call(*args, "--message-id", "quiet")
+            native.assert_not_called()
+            self.f.call(*args, "--message-id", "awake", "--activate")
+            native.assert_called_once()
+            for _ in range(2):
+                self.f.call("attention", "notify", "3002", "quiet")
+            self.assertEqual(native.call_count, 2)
+
     def test_reservation_is_visible_before_native_call_and_reentry_never_submits(self):
         target = {"runtime": "codex", "session_id": self.session}
         self.assertEqual(read_deliveries(self.f.data, self.home), [])

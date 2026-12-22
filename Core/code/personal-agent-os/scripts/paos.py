@@ -51,7 +51,6 @@ from paos_mail_claim import (  # noqa: E402
 from paos_agent_activation import (  # noqa: E402
     AgentActivationProblem,
     activate_mail_dispatch,
-    send_agent_mail,
 )
 from paos_home import HomeProblem, agent_project_id, project_agent_home
 from paos_attention_service import (  # noqa: E402
@@ -752,6 +751,7 @@ def _remind_via_native(
     sender_id: str,
     subject: str,
     installation_path: Path | None = None,
+    immediate: bool = False,
 ) -> dict[str, Any]:
     """按本安装的 Home 登记和中央 Contact 向原会话显式提醒一次。"""
     installation_path = installation_path or resolve_installation_path(None)
@@ -764,7 +764,7 @@ def _remind_via_native(
             agent_id=agent_id,
             message_id=message_id,
             sender_id=sender_id,
-            subject=subject,
+            subject=subject, immediate=immediate,
         )
     if agent_id == "rooter-001":
         return {
@@ -814,7 +814,7 @@ def _remind_via_native(
         agent_id=agent_id,
         message_id=message_id,
         sender_id=sender_id,
-        subject=subject,
+        subject=subject, immediate=immediate,
     )
 
 
@@ -826,10 +826,11 @@ def _inject_from_contact_store(
     sender_id: str,
     subject: str,
     installation_path: Path | None = None,
+    immediate: bool = False,
 ) -> dict[str, Any]:
     from paos_wake_delivery import remind_mail
     return remind_mail(contact_home_root, installation_path=installation_path, agent_id=agent_id,
-                       message_id=message_id, sender_id=sender_id, subject=subject, sender=native_inject)
+                       message_id=message_id, sender_id=sender_id, subject=subject, immediate=immediate, sender=native_inject)
 
 
 def _validate_new_staff_homes(registry: ProjectRegistry, project_id: str, homes: list[str],
@@ -1370,6 +1371,69 @@ def _todo_write_receipt(write_result: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
+def _wake_registered(installation, saved):
+    """Older Exchange and explicit direct locators already have a durable Notice."""
+    item = saved["notice"]
+    if item["state"] != "pending" or item.get("read") or item.get("claimed"):
+        return saved
+    who = item["home_id"]
+    key = item["source_kind"] + ":" + item["source_ref"]
+    root = installation.parent
+    target = _native_target_for_home(load_native_targets(root, installation_path=installation), who, installation)
+    receipt = deliver(delivery_data(root, installation), who, key, target,
+                      "请从本人工位读取原件：" + key, source_refs=(key,), sender=native_inject)
+    return _with_reminders(saved, [receipt])
+
+
+def _mail_receipt(send_result, root, project, installation_path, send_remind, immediate=False):
+    """Both public send commands remind only newly delivered recipients."""
+    mail = send_result["mail"]
+    # Keep partial repairs local to the newly delivered copies.
+    delivered = {entry["recipient_agent_id"] for entry in mail["deliveries"]
+                 if (entry.get("state") or entry.get("delivery_state")) == "delivered"}
+    delivered.update(route["recipient"] for route in send_result.get("notices", {}).get("external_routes", [])
+                     if route["mail_state"] == "delivered")
+    recipients = sorted(delivered)
+    reminders = [
+        _remind_via_native(root=root, project=project, agent_id=who,
+                           message_id=mail["message_id"], sender_id=mail.get("sender_id") or "human",
+                           subject=mail["subject"], immediate=immediate, installation_path=installation_path)
+        for who in recipients if send_remind
+    ]
+    return _with_reminders({**send_result, "home_deliveries": recipients}, reminders)
+
+
+def _with_reminders(result, reminders):
+    """Only a fresh acceptance counts. A lost reply stays unknown."""
+    new_reminders = [r for r in reminders if not r.get("replayed")]
+    confirmed_wake = any(r.get("accepted") is True for r in new_reminders)
+    unknown_wake = any(r.get("accepted") is None for r in new_reminders)
+    return {
+        **result,
+        "reminders": reminders,
+        "runtime_wake_performed": True if confirmed_wake else None if unknown_wake else False,
+    }
+
+
+def _notify_mail(*, root, project, installation_path, message_id, agents, activation_request_id):
+    """Explicit reminder for existing mail. Do not recontact a reader or resend mail."""
+    result = attention_request_mail_activation(root=root, project=project, installation_path=installation_path,
+        message_id=message_id, agents=agents, activation_request_id=activation_request_id)
+    reminders = []
+    for row in result["results"]:
+        if row["state"] != "activation_requested":
+            continue
+        who = row["home_id"]
+        home = resolve_home_by_registry(who, installation_file=str(installation_path))
+        fact = attention_read_source_status(home_ref=home, source_kind="mail", source_ref=message_id,
+                                            installation_file=str(installation_path))
+        notice = fact.get("notice") or {}
+        if notice.get("state") == "pending" and not notice.get("read") and not notice.get("claimed"):
+            reminders.append(_remind_via_native(root=root, project=project, installation_path=installation_path,
+                agent_id=who, message_id=message_id, sender_id="PAOE", subject=notice["summary"]))
+    return _with_reminders(result, reminders)
+
+
 def execute_agent(
     args: argparse.Namespace,
     registry: ProjectRegistry,
@@ -1380,6 +1444,10 @@ def execute_agent(
     发信和提醒有各自的回执。要判断同事是否接手，沿原号查认领记录。
     遇到宿主忙或失去响应，不要换一个消息号再发一封相同的信。
     """
+    if args.agent_command == "pointer":
+        from paos_agent_activation import send_pointer
+        return {"ok": True, **send_pointer(installation_path, args.to, args.source_id,
+                args.created_at, text_arg(args.body, "Original locator", required=True))}
     if args.agent_command == "resolve":
         return _resolve_agent_identity(
             str(args.identity), installation_path=installation_path)
@@ -1412,7 +1480,8 @@ def execute_agent(
             # 对方真实 Home 时走 Home 轴服务路径（逐 recipient 分流：本 Project
             # 工位直接投递+Notice，跨 Project/Rooter 走 registry 外投）；纯本
             # Project 维持原 v3/legacy 合同判断。
-            send_remind = bool(getattr(args, "remind", False))
+            immediate = getattr(args, "remind_now", False)
+            send_remind = args.remind or immediate
             mail_sender_id = str(args.sender_id or "")
             lead_task = getattr(args, "task", None)
             if lead_task:
@@ -1428,7 +1497,6 @@ def execute_agent(
                 if task_snapshot(lead_home, lead_task)[3]["state"] in {"done", "cancelled"}:
                     raise ValueError("已结束主线不能新增分工")
             mail_subject = text_arg(args.subject, "mail subject", required=True)
-            normal_delivered = set()
             if cross_present or _recipient_contract(root=root, recipients=local_recipients or frozen) == "v4":
                 send_result = {
                     "ok": True,
@@ -1443,13 +1511,13 @@ def execute_agent(
                         sender_kind=str(args.sender_kind or "human"),
                         sender_id=mail_sender_id,
                         message_id=str(args.message_id or ""),
-                        request_activation=True,
+                        request_activation=send_remind,
                     ),
                 }
             else:
                 send_result = {
                     "ok": True,
-                    **send_agent_mail(
+                    "mail": send_mail(
                         installation_path=installation_path,
                         root=root,
                         project=project,
@@ -1473,52 +1541,14 @@ def execute_agent(
                             "error": str(error), "message_id": message_id_used,
                             "next_action": f"paos mail track {args.project_id} {mail_sender_id} {message_id_used} --task {lead_task} --assign"}
                 send_result["assignment"] = {k: v for k, v in linked.items() if k != "dispatch"}
-            # 同一封信可能只送达了部分收件人。补投时只提醒本次新收到信的人，
-            # 已收到信的项目成员和外部收件人都保留原回执，避免接到两次相同提醒。
-            normal_delivered: set[str] = set()
-            for entry in (send_result.get("mail") or {}).get("deliveries") or []:
-                if isinstance(entry, dict):
-                    agent_id = str(entry.get("recipient_agent_id") or "")
-                    state_field = str(entry.get("state") or entry.get("delivery_state") or "")
-                    if agent_id and state_field in {"delivered"}:
-                        normal_delivered.add(agent_id)
-            for route in (send_result.get("notices") or {}).get("external_routes") or []:
-                if isinstance(route, dict):
-                    mail_state = str(route.get("mail_state") or "")
-                    if mail_state == "delivered":
-                        normal_delivered.add(str(route.get("recipient") or ""))
-                    # already_delivered → 已投递的 replay 件仅报告，不注入
-            reminders: list[dict[str, Any]] = []
-            if send_remind:
-                reminders.extend(
-                    _remind_via_native(
-                        root=root,
-                        project=project,
-                        agent_id=agent_id,
-                        message_id=message_id_used,
-                        sender_id=mail_sender_id,
-                        subject=mail_subject,
-                        installation_path=installation_path,
-                    )
-                    for agent_id in sorted(normal_delivered)
-                )
-            new_reminders = [r for r in reminders if not r.get("replayed")]
-            confirmed_wake = any(r.get("accepted") is True for r in new_reminders)
-            unknown_wake = any(r.get("accepted") is None for r in new_reminders)
-            send_result = {
-                **send_result,
-                "reminders": reminders,
-                "runtime_wake_performed": True if confirmed_wake else None if unknown_wake else False,
-            }
+            send_result = _mail_receipt(send_result, root, project, installation_path, send_remind, immediate)
+            reminders = send_result["reminders"]
+            home_deliveries_list = send_result["home_deliveries"]
             # Short output semantics per S010（round-3）：
             #   - 普通 default agent send → 全部短回执（含已读取的 Notice 真实
             #     状态；无读端事实时是 not_observed），不把值硬编为 true。
             #   - --json: 完整机器字段（原 full 原件）。
             #   - --full-result: 原 full 原件。
-            home_deliveries_list = sorted(
-                normal_delivered
-            )
-            send_result.setdefault("home_deliveries", home_deliveries_list)
             projected = send_result.get("notices") or {}
             # Real Notice states only, from the two places the send actually
             # wrote them: same-Project dispatch items and cross-Project
@@ -1582,7 +1612,7 @@ def execute_agent(
             if cross_lookup is not None or _recipient_contract(root=root, recipients=[target]) == "v4":
                 return {
                     "ok": True,
-                    **attention_send_cat_source(
+                    **_wake_registered(installation_path, attention_send_cat_source(
                         root=root,
                         project=project,
                         cat_base=str(args.cat_base or ""),
@@ -1594,7 +1624,7 @@ def execute_agent(
                         reply_to=str(args.reply_to or ""),
                         request_activation=True,
                         target_project_lookup=cross_lookup,
-                        installation_file=str(installation_path or ""),
+                        installation_file=str(installation_path or "")),
                     ),
                 }
             return {
@@ -1628,7 +1658,7 @@ def execute_agent(
                 if any(a not in local for a in selected) or _recipient_contract(root=root, recipients=selected) == "v4":
                     return {
                         "ok": True,
-                        **attention_request_mail_activation(
+                        **_notify_mail(
                             installation_path=installation_path,
                             root=root,
                             project=project,
@@ -1675,7 +1705,7 @@ def execute_agent(
                 if _recipient_contract(root=root, recipients=[target]) == "v4":
                     return {
                         "ok": True,
-                        **attention_request_cat_activation(
+                        **_wake_registered(installation_path, attention_request_cat_activation(
                             root=root,
                             project=project,
                             cat_base=str(args.cat_base or ""),
@@ -1685,7 +1715,7 @@ def execute_agent(
                             activation_request_id=str(
                                 getattr(args, "activation_request_id", None) or ""
                             ),
-                        ),
+                        )),
                     }
                 return {
                     "ok": True,
@@ -1771,12 +1801,13 @@ def _apply_attention_action(args, action, home, installation_path, recipient_ali
         )
         return _todo_write_receipt(saved)
     if action == "source-register":
-        return attention_register_direct_input(
+        saved = attention_register_direct_input(
             home_ref=home, source_ref=str(args.source_ref),
             summary=text_arg(args.summary, "source summary", required=True),
             request_activation=bool(args.activate),
             activation_request_id=str(args.activation_request_id or ""),
         )
+        return _wake_registered(installation_path, saved) if args.activate else saved
     if action == "source-status":
         return attention_read_source_status(
             home_ref=home, source_kind=str(args.source_kind),
@@ -1872,7 +1903,7 @@ def execute_attention(
         root = Path(posix_windows_drive_locator(root_raw)).expanduser()
 
         if args.attention_command == "send":
-            return {
+            sent = {
                 "ok": True,
                 **attention_send_mail_source(
                     installation_path=installation_path,
@@ -1889,10 +1920,12 @@ def execute_attention(
                 ),
             }
 
+            return _mail_receipt(sent, root, project, installation_path, args.activate)
+
         if args.attention_command == "notify":
             return {
                 "ok": True,
-                **attention_request_mail_activation(
+                **_notify_mail(
                     installation_path=installation_path,
                     root=root,
                     project=project,

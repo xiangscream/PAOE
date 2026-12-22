@@ -105,7 +105,7 @@ def _settle(data: Path, result: dict) -> dict:
 
 def deliver(data: Path, home: str, reminder_key: str, target: dict | None, message: str, *,
             model: str | None = None, source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
-            sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False) -> dict[str, Any]:
+            sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False, immediate: bool = False) -> dict[str, Any]:
     """先记请求号，再调用宿主，最后按原号记受理结果。此回执不证明对方已读。
 
     已有记录时沿原号查询。只有调用方核实原输入仍待处理、绑定未变且曾因忙或离线
@@ -144,7 +144,7 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                         "reason": reason, "accepted": False, "replayed": True, "retry": False}
         # A confirmed refusal may reserve another attempt. If the Agent is
         # active, defer mail (including retries) until its reported sleep turn.
-        if reminder_key.startswith("mail:") and model is None and context["session_id"]:
+        if not immediate and reminder_key.startswith(("mail:", "cat:", "direct:")) and model is None and context["session_id"]:
             presence = read_record(db, home, context["session_id"])
             if presence and presence["state"] == "active":
                 reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
@@ -164,7 +164,7 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
 
 
 def remind_mail(root: Path, *, installation_path: Path | None, agent_id: str,
-                message_id: str, sender_id: str, subject: str, sender=None) -> dict:
+                message_id: str, sender_id: str, subject: str, sender=None, immediate=False) -> dict:
     """已确认入箱的显式提醒。CLI 和画板共用原信号、活跃延后及原生受理回执。"""
     from paos_contact import load_native_targets
     targets = load_native_targets(root, installation_path=installation_path) or {}
@@ -172,7 +172,7 @@ def remind_mail(root: Path, *, installation_path: Path | None, agent_id: str,
     source = "mail:" + message_id
     message = f"{sender_id} 发来新消息：{subject}\n请读原信，接着处理。\n（原信：{message_id}）"
     return deliver(delivery_data(root, installation_path), agent_id, source, target,
-                   message, source_refs=(source,), sender=sender)
+                   message, source_refs=(source,), sender=sender, immediate=immediate)
 
 
 def read_deliveries(data, home, *, request_id="", limit=20):
@@ -200,7 +200,7 @@ def _read_acknowledgements(installation, home_ref, source_refs):
     facts = []
     for locator in source_refs:
         kind, _, ref = locator.partition(":")
-        if kind not in {"mail", "cat"} or not ref:
+        if kind not in {"mail", "cat", "direct"} or not ref:
             continue
         try:
             source = read_source_status(home_ref=home_ref, source_kind=kind,
@@ -277,7 +277,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         if reason:
             yield reserved
             continue
-        message = f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
+        message = f"请从本人工位读取原件：{key}"
         result = _submit(target, message, None, row["request_id"], inject)
         yield _settle(data, {**row, "reason": "", **result})
 
