@@ -66,6 +66,24 @@ def run(root,browser):
     expect(checks).to_have_count(6)
     expect(p.locator('.audience input:checked')).to_have_count(0)
     box=p.locator('textarea')
+    # Old drafts could be stranded when a filename was treated as a writable path.
+    box.fill('原话')
+    p.get_by_text('关闭',exact=True).click()
+    p.evaluate('''() => {
+        const key=Object.keys(localStorage).find(k=>k.startsWith('paoe.system.draft.'))
+        const draft=JSON.parse(localStorage[key])
+        draft.note='内容稿.md'
+        draft.pending='board-'+'f'.repeat(32)
+        draft.tasks='S901/retired'
+        localStorage[key]=JSON.stringify(draft)
+    }''')
+    card.locator('button').click()
+    expect(box).to_be_editable()
+    expect(box).to_have_value('原话')
+    expect(p.get_by_placeholder('文件、章节或说明（选填）')).to_have_value('内容稿.md')
+    expect(p.locator('.comment')).to_contain_text('草稿已恢复')
+    expect(p.locator('.comment')).not_to_contain_text('正核对原号')
+    assert not list(root.glob('项目 */Workstations/*/mailbox/*.md'))
     box.fill('保留开头')
     p.get_by_text('仅记录',exact=True).click()
     expect(p.locator('.comment')).to_contain_text('已留注')

@@ -13,10 +13,15 @@ convenient parallel JSON snapshot.
 
 ## 2. Separate pure reading, validation and mutation
 
-A read or `--check` must never repair directories, rewrite invalid state or
-silently create missing files. For a writer, validate identities, permissions,
-expected SHA-256/revision and source bytes *before* publishing new bytes.
-Prefer staging + atomic replace; create-if-absent is not an overwrite.
+A read or `--check` leaves the source untouched. Validate only the conditions
+needed for the action being taken. For a write, check who may change the
+target and what must be preserved.
+
+For example, a reader typed a filename in a board comment. Treating it as a
+write destination blocked delivery and left the draft disabled. A comment
+needs a recipient and text. File and task names give the recipient context.
+The Agent maintains the intent draft. Check the exact source version when
+someone approves that version. A failed lookup must leave the draft editable.
 
 ## 3. Preserve intentional human edits
 

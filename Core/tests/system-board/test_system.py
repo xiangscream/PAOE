@@ -157,8 +157,14 @@ class SystemBoard(unittest.TestCase):
         r.snapshot(['S911'])
         self.assertNotEqual(r.people['S911']['tasks'][0]['work'],op['work'])
         self.assertEqual(len(r.request('history',op)),4)
-        with self.assertRaisesRegex(ValueError,'参与人'):
-            r.request('feedback',dict(sent,id='board-'+'7'*32))
+        # A recipient who moved on to another task can still receive a correction.
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            corrected=dict(sent,id='board-'+'7'*32,kind='请修改',to=['S911'],tasks=[],
+                           note='专项内容稿.md',text='原话，只改开头')
+            self.assertEqual(r.request('feedback',corrected)['deliveries'][0]['state'],'delivered')
+            self.assertIn('专项内容稿.md',r.request('history',op)[-1]['anchor'])
+            self.assertFalse((self.a/'专项内容稿.md').exists())
+            self.assertFalse((self.a/'Works/作品意图.md').exists())
 
     def test_contact(self):
         r=self.reader
@@ -193,8 +199,8 @@ class SystemBoard(unittest.TestCase):
                 target=dict(pid='2101',ref='Works/chapter.md%23part.md'),text='first',
                 anchor='start',version='v1',tasks=['S902/copy'],to=['S911'],notify=[])
         with patch.object(layout,'FILE',self.root/'layout.json'):
-            with self.assertRaisesRegex(ValueError,'参与人'):
-                r.request('feedback',op)
+            with self.assertRaisesRegex(ValueError,'收件人'):
+                r.request('feedback',dict(op,to=['unknown']))
             self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
             append(self.a/op['note'],dict(op,at='before',work=b,to=[]))
             self.assertEqual(r.request('history',op)[0]['text'],'first')

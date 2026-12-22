@@ -11,6 +11,7 @@ from paos_content import original_version
 from paos_mail import MailProblem, send_mail
 from paos_mail_tracking import handoff_status
 
+JOURNAL = 'Works/作品批注.md'
 HEADER = '<!-- board-opinion '
 KINDS = ('意见','请修改','通过此版','撤回意见','留言','邀请协作','加入协作')
 
@@ -48,7 +49,7 @@ def append(file: Path, row: dict) -> None:
     block='\n\n'+title+'\n\n'+scope+'\n\n'+HEADER+meta+' -->\n'
     block+=''.join('> '+line+'\n' for line in text.split('\n'))
     with file.open('ab') as stream:
-        if not stream.tell():block='# 作品意图与批注\n'+block
+        if not stream.tell():block='# 作品批注\n'+block
         stream.write(block.encode('utf8'))
 
 
@@ -61,14 +62,10 @@ class Feedback:
         stat=path.stat()
         return f'{stat.st_mtime_ns}-{stat.st_size}'
 
-    def notebook(self, pid: str, name: str) -> Path:
-        doc=self.reader.resolve(pid,name)
-        if doc['kind']!='md' or doc['pid']!=pid or not name.startswith('Works/'):
-            raise ValueError('请指定本项目 Works 内的意图稿')
-        file=Path(doc['path'])
-        if not file.exists() and name!='Works/作品意图.md':
-            raise ValueError('指定意图稿不存在，未写入')
-        return file
+    def records(self, pid: str) -> list[dict]:
+        """Show earlier annotations in place. Never append to an Agent's intent draft."""
+        return [row for ref in ('Works/作品意图.md', JOURNAL)
+                for row in entries(Path(self.reader.resolve(pid,ref)['path']))]
 
     def status(self, pid: str, row: dict) -> list[dict]:
         """Read the original dispatch and recipient notices. Missing evidence is unknown."""
@@ -185,16 +182,15 @@ class Feedback:
         On a delivery error the note remains authoritative. Check its ID first.
         """
         pid=req['pid']
-        file=self.notebook(pid,req['note'])
         if op=='history':
-            return [r for r in entries(file) if self.identity(r)==req['work']]
+            return [r for r in self.records(pid) if self.identity(r)==req['work']]
         mid=req['id']
         if not re.fullmatch('board-[a-f0-9]{32}',mid):
             raise ValueError('无效批注号')
         if op in ('receipt','resend','remind'):
-            row=next((r for r in entries(file) if r['id']==mid),None)
+            row=next((r for r in self.records(pid) if r['id']==mid),None)
             if not row or not row['to']:raise ValueError('没有这条发送记录')
-            if self.identity(row)!=req['work'] or row['note']!=req['note']:
+            if self.identity(row)!=req['work']:
                 raise ValueError('原批注与当前作品不一致')
             if op=='receipt':
                 receipts=self.status(pid,row)
@@ -202,36 +198,41 @@ class Feedback:
                         for d in receipts if d['alert']=='registered']
                 return dict(id=mid,deliveries=receipts,alerts=alerts)
             return self.repair(pid,row,op=='remind')
-        row={k:req[k] for k in ('id','note','work','anchor','text','kind','tasks','to','notify','version')}
+        row={k:req[k] for k in ('id','work','anchor','text','kind','to','notify','version')}
+        row['tasks']=req.get('tasks',[])
+        row['note']=JOURNAL
+        hint=req.get('note','').strip()
+        if hint and hint not in (JOURNAL,'Works/作品意图.md'):
+            row['anchor']=' · '.join(filter(None,[hint,row['anchor']]))
         if row['kind'] not in ('意见','请修改','通过此版','撤回意见') or not row['text'].strip():
             raise ValueError('请填写意见或决定')
-        members={p['id'] for p in self.reader.people.values() for t in p['tasks']
-                 if t.get('work')==row['work']}
-        allowed={p['id']+'/'+t['id'] for p in self.reader.people.values() for t in p['tasks'] if t.get('work')==row['work']}
-        if not row['tasks'] or not set(row['tasks'])<=allowed:raise ValueError('关联任务有变')
-        if not members or not set(row['to'])<=members or not set(row['notify'])<=set(row['to']):
-            raise ValueError('请重新核对本件参与人和关联任务')
+        if not set(row['to'])<=self.reader.people.keys() or not set(row['notify'])<=set(row['to']):
+            raise ValueError('请核对收件人和提醒对象')
         row['at']=datetime.now().astimezone().isoformat(timespec='seconds')
         row['target']=req['target']
-        if self.identity(row)!=row['work']:
-            raise ValueError('作品与原件不符，请重新打开')
         row['previous']=req.get('previous','')
         if row['kind']=='撤回意见' and not row['previous']:
             raise ValueError('请从历史意见中选择原记录')
-        doc=self.reader.resolve(**req['target'])
-        if doc.get('path')==str(file):raise ValueError('请选择独立的意图稿，不覆盖作品')
+        file=Path(self.reader.resolve(pid,JOURNAL)['path'])
+        # Only an approval attests to a specific task and file version.
         if row['kind']=='通过此版':
-            if doc['kind']=='url' or not row['anchor'].strip() or len(row['tasks'])!=1:
+            allowed={p['id']+'/'+t['id'] for p in self.reader.people.values()
+                     for t in p['tasks'] if t.get('work')==row['work']}
+            if self.identity(row)!=row['work'] or not set(row['tasks'])<=allowed:
+                raise ValueError('作品或关联任务有变，请重新打开')
+            doc=self.reader.resolve(**req['target'])
+            if doc.get('path')==str(file):raise ValueError('请选择独立的作品')
+            if doc['kind']=='url' or not req['anchor'].strip() or len(row['tasks'])!=1:
                 raise ValueError('请选定一位发起人的具体任务、固定原件和通过范围')
             path=Path(doc['path'])
             if self.version(path)!=row['version']:raise ValueError('所见版本已变化，请重新打开')
             row['approved']=original_version(path)
             if row['approved']!=req.get('seen') or self.version(path)!=row['version']:
                 raise ValueError('所见内容有变，未通过')
-            if not any(task.split('/')[0] in row['to'] for task in row['tasks']):
+            if not set(row['to'])<={task.split('/')[0] for task in allowed} or not any(task.split('/')[0] in row['to'] for task in row['tasks']):
                 raise ValueError('请勾选本次通过的任务发起人')
         with layout.editing(layout.FILE):
-            existing=entries(file)
+            existing=self.records(pid)
             if row['previous']:
                 prev=next((r for r in existing if r['id']==row['previous'] and self.identity(r)==row['work']),None)
                 if not prev or not set(row['to'])<=set(prev['to']):

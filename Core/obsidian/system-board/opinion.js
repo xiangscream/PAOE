@@ -1,18 +1,17 @@
 // This form has no default broadcast. A draft pins the target visible on first input.
-module.exports=function opinion({view,d,source,scope,people,projects,api,el,button,error,showDelivery}){
+module.exports=function opinion({view,d,source,scope,people,api,el,button,error,showDelivery}){
  const authors=people.flatMap(p=>p.tasks.filter(t=>t.work===scope.work).map(t=>({
    member:p.id,staff:p.staff,task:p.id+'/'+t.id,title:t.title,pid:p.pid
  })))
  if(!authors.length)return
  const container=el('section','comment')
- const note=el('input'),pin=el('input'),text=el('textarea'),log=el('div'),status=el('div','line')
- const kind=el('select'),line=el('select'),tasks=el('select')
+ const pin=el('input'),text=el('textarea'),log=el('div'),status=el('div','line')
+ const kind=el('select'),tasks=el('select')
  const audience=el('div','audience'),toolbar=el('div','row')
  function option(select,value,title=value){
    const op=el('option','',title);op.value=value;select.append(op)
  }
  for(const label of ['意见','请修改','通过此版','撤回意见'])option(kind,label)
- for(const pid of new Set([scope.pid,...authors.map(a=>a.pid),...projects].filter(Boolean)))option(line,pid,pid+' · 意图稿')
  option(tasks,'','作品 · 全部关联任务')
  for(const a of authors)option(tasks,a.task,a.staff+' · '+a.title)
  tasks.value=scope.task||''
@@ -29,19 +28,18 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
    pair.append(label,remind);audience.append(pair)
    checks.push({id:a.member,check,wake})
  }
- const destKey='paoe.system.notebook.'+scope.work
- const dest=JSON.parse(api.legacy.getItem(destKey)||'null')
- if(dest)line.value=dest.pid
- note.value=dest?.note||'Works/作品意图.md';note.setAttribute('aria-label','批注写入位置')
  const draftKey='paoe.system.draft.'+JSON.stringify([scope.work,d.url,scope.task])
  const saved=JSON.parse(api.legacy.getItem(draftKey)||'null')
+ const pid=saved?.pid||scope.pid||d.pid
  text.placeholder='写下意见或决定…'
- pin.placeholder='章节、页码、选文或通过范围'
  let pinned=null,busy=false,previous='',pending='',loadNumber=0
  if(saved){
-   text.value=saved.text;pin.value=saved.pin;pinned=saved.pinned
-   note.value=saved.note;line.value=saved.pid;kind.value=saved.kind
+   // The former path field was also used to describe a file. Keep that wording as context.
+   const hint=saved.note==='Works/作品意图.md'?'':saved.note
+   text.value=saved.text;pin.value=[hint,saved.pin].filter(Boolean).join(' · ')
+   pinned=saved.pinned;kind.value=saved.kind
    if(saved.tasks)tasks.value=saved.tasks
+   if(tasks.selectedIndex<0)tasks.value=''
    if(saved.to)for(const c of checks){
      c.check.checked=saved.to.includes(c.id);c.wake.checked=saved.notify.includes(c.id)
    }
@@ -56,7 +54,7 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
  function persist(){
    if(text.value){
      if(!pinned)pinned=here()
-     api.legacy.setItem(draftKey,JSON.stringify({text:text.value,pin:pin.value,pinned,note:note.value,pid:line.value,kind:kind.value,
+     api.legacy.setItem(draftKey,JSON.stringify({text:text.value,pin:pin.value,pinned,pid,kind:kind.value,
        previous,pending,tasks:tasks.value,to:checks.filter(c=>c.check.checked).map(c=>c.id),
        notify:checks.filter(c=>c.check.checked&&c.wake.checked).map(c=>c.id)}))
    }else{
@@ -73,13 +71,14 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
  const keep=button('仅记录',()=>submit(false))
  const send=button('发送',()=>submit(true),'primary')
  function update(){
+   pin.placeholder=kind.value==='通过此版'?'写明通过范围':'文件、章节或说明（选填）'
    const count=checks.filter(c=>c.check.checked).length
    for(const {wake,check} of checks){wake.disabled=!check.checked;if(!check.checked)wake.checked=false}
    send.textContent=kind.value+' · 发给 '+count+' 人'
-   for(const field of [line,note,pin,kind,tasks,text,all,...checks.map(c=>c.check)])field.disabled=busy||!!pending
-   for(const c of checks)c.wake.disabled=busy||!!pending||!c.check.checked
-   send.disabled=busy||!!pending||!count||!text.value.trim()
-   keep.disabled=busy||!!pending||!text.value.trim()||kind.value==='通过此版'
+   for(const field of [pin,kind,tasks,text,all,...checks.map(c=>c.check)])field.disabled=busy
+   for(const c of checks)c.wake.disabled=busy||!c.check.checked
+   send.disabled=busy||!count||!text.value.trim()
+   keep.disabled=busy||!text.value.trim()||kind.value==='通过此版'
    all.textContent=count===checks.length?'清空':'全选'
  }
  function receipt(r){
@@ -92,17 +91,25 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
      receipt(await api.ask(remind?'remind':'resend',req))
    })
  }
- function reference(){return {pid:line.value,work:scope.work,note:note.value}}
+ function reference(){return {pid,work:scope.work}}
  async function history(){
    const seq=++loadNumber
-   const items=await api.ask('history',reference())
+   let items
+   try{items=await api.ask('history',reference())}
+   catch(e){
+     if(seq!==loadNumber)return
+     status.textContent='未能读取记录，草稿可继续编辑。'+(pending?'请先核对原号 '+pending+'。':'')+e.message
+     return
+   }
    if(seq!==loadNumber)return
    if(pending){
-     const committed=items.find(entry=>entry.id===pending)
+     const pendingId=pending,committed=items.find(entry=>entry.id===pendingId)
      pending=''
      if(committed){
        status.textContent='原意见已经保存。'+(committed.to.length?'点查原号核实投递。':'未发信。')
-       text.value=pin.value=previous=''
+       if(text.value===committed.text)text.value=pin.value=previous=''
+     }else if(saved?.pending===pendingId){
+       status.textContent='原批注未写入，草稿已恢复，可修改后发送。'
      }
      persist()
    }
@@ -114,7 +121,7 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
        el('p','line',entry.text),el('small','','关联 '+entry.tasks.join(' / ')+' · 收件 '+(entry.to.join('、')||'无')+' · '+entry.id))
      row.append(el('p','line',(entry.version===here().version&&entry.target.ref===source.ref?'所见版本':'其他版本或位置')+' · '+entry.version+' · '+entry.target.ref+(entry.previous?' · 原意见 '+entry.previous:'')))
      if(entry.kind!=='撤回意见')row.append(button('撤回这条意见',()=>{
-       if(busy||pending||text.value)throw Error('请先处理当前草稿')
+       if(busy||text.value)throw Error('请先处理当前草稿')
        previous=entry.id;kind.value='撤回意见'
        for(const c of checks)c.check.checked=c.wake.checked=false
        text.focus();persist()
@@ -125,13 +132,16 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
  }
  async function submit(notify){
    if(busy||!text.value.trim())return
+   if(pending){
+     await history()
+     return
+   }
    const recipients=notify?checks.filter(c=>c.check.checked):[]
    const request={...reference(),id:'board-'+crypto.randomUUID().replaceAll('-',''),
      tasks:tasks.value?[tasks.value]:authors.map(a=>a.task),
      kind:kind.value,target:source,version:pinned.version,previous,
      text:text.value,anchor:[pinned.at,pin.value].filter(Boolean).join(' · '),
      to:recipients.map(c=>c.id),notify:recipients.filter(c=>c.wake.checked).map(c=>c.id)}
-   if(tasks.selectedIndex<0||!request.tasks.every(Boolean))throw Error('请重新选择关联任务')
    if(request.kind==='通过此版'&&(!tasks.value||!pin.value.trim()))throw Error('请选择发起任务，写明通过范围')
    if(request.kind==='通过此版'&&(pinned.version!==d.version||(!d.seen&&!d.fingerprint)))throw Error('请重新打开可核对的版本')
    busy=true;pending=request.id;persist()
@@ -140,7 +150,6 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
      const result=await api.ask('feedback',request)
      pending=previous=text.value=pin.value=''
      kind.value='意见'
-     api.legacy.setItem(destKey,JSON.stringify({pid:request.pid,note:request.note}))
      persist();receipt(result)
    }catch(e){
      status.textContent=request.id+' · '+e.message
@@ -149,17 +158,16 @@ module.exports=function opinion({view,d,source,scope,people,projects,api,el,butt
      await history()
    }
  }
- line.setAttribute('aria-label','写入和发信的业务项目')
  tasks.setAttribute('aria-label','这条意见关联的任务')
  kind.setAttribute('aria-label','意见类型')
- toolbar.append(line,kind,tasks)
+ toolbar.append(kind,tasks)
  const controls=el('div','row')
  controls.append(all,keep,send)
- container.append(el('h3','','作品批注'),toolbar,note,audience,pin,text,target,controls,status,log)
+ container.append(el('h3','','作品批注'),toolbar,audience,pin,text,target,controls,status,log)
  if(media)controls.prepend(button('定位当前帧',()=>{media.pause();pinned=here();persist()}))
  text.oninput=()=>{media?.pause();persist()}
  pin.oninput=kind.onchange=persist
- tasks.onchange=note.onchange=line.onchange=()=>{persist();history().catch(error)}
+ tasks.onchange=()=>{persist();history().catch(error)}
  audience.onchange=persist
  view.body.append(container)
  persist();history().catch(error)
