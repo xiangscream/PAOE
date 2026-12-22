@@ -334,9 +334,67 @@ module.exports=function mount(root,api){
      else body.prepend(el('p','','未找到原章节 · '+d.anchor))
    }
  }
+ // The side panel reads the authors' own sources only when opened.
+ function fold(parent,label,load){
+   const box=el('details'),content=el('div')
+   box.append(el('summary','',label),content);parent.append(box)
+   box.ontoggle=async()=>{
+     if(!box.open)return
+     const part=el('div','', '正在读取…')
+     content.replaceChildren(part)
+     try{await load(part)}catch(e){part.textContent=e.message||String(e)}
+   }
+   return box
+ }
+ async function intent(body,work,pid){
+   const authors=await api.ask('intent',{work})
+   body.replaceChildren()
+   if(!authors.length)body.append(el('p','','当前没有任务关联这件作品。'))
+   for(const a of authors){
+     const group=el('section','intent')
+     group.append(el('h3','',a.staff+' · '+a.title),el('small','',a.task+(a.body?' · 任务原文':'')))
+     if(a.body)group.append(el('div','line',a.body))
+     if(!a.drafts.length){
+       if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
+       group.append(el('p','quiet','这项任务还没有可展开的独立意图稿。'))
+     }
+     for(const doc of a.drafts){
+       const file=doc.name.split('/').pop()
+       const current=fold(group,'当前稿 · '+file,async part=>{
+         const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
+         if(draft.text==null){part.textContent='原稿已迁移，可展开下方交付记录。';return}
+         part.replaceChildren()
+         if(draft.kind==='md')markdown(part,draft,null)
+         else part.append(el('div','line',draft.text))
+       })
+       current.open=a.drafts.length===1
+     }
+     if(a.stages.length)fold(group,'历次交付 · '+a.stages.length+' 份记录',part=>{
+       part.replaceChildren()
+       a.stages.forEach(({snapshot,result,file},i)=>{
+         fold(part,(i+1)+'　'+result,async text=>{
+           const saved=await api.ask('intent',{work,snapshot})
+           text.replaceChildren(el('small','',file+' · 交付时原文'),el('div','line',saved.text))
+         })
+       })
+     })
+     body.append(group)
+   }
+   if(pid)fold(body,'你的批注与决定',async part=>{
+     const rows=await api.ask('history',{pid,work})
+     part.textContent=rows.length?'':'这件作品还没有批注。'
+     for(const r of rows)part.append(el('small','',r.at.slice(0,19).replace('T',' ')+' · '+r.kind),el('div','line',r.text))
+   })
+ }
+ function showIntent(work,name,pid){
+   const view=overlay('意图稿 · '+name,true)
+   view.body.textContent='正在读取…'
+   return intent(view.body,work,pid)
+ }
  async function preview(pid,ref,base='',scope=null){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
+   if(scope)fold(view.body,'意图稿',part=>intent(part,scope.work))
    const address=new URL(d.url)
    const positioned=address.protocol==='file:'&&(address.search||address.hash)
    const launch=()=>api.open(d,!!positioned)
@@ -545,7 +603,10 @@ module.exports=function mount(root,api){
    for(const [id,d] of docs){
      const node=el('section','node work')
      const label=[...d.people].join(' · ')
-     node.append(el('small','',label+'　／　'+d.pid),button(d.ref.split('/').pop()+' ↗',()=>preview(d.pid,d.ref,'',{pid:d.pid,work:id.slice(5)})),el('i','pin west'),el('i','pin east'))
+     const work=id.slice(5),name=d.ref.split('/').pop()
+     const head=el('div','work-head')
+     head.append(el('small','clip',label+'　／　'+d.pid),button('意图稿',()=>showIntent(work,name,d.pid)))
+     node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid:d.pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
    if(old)for(const [id,c] of old)if(!cards.has(id))c.node.remove()

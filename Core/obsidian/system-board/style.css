@@ -76,3 +76,12 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel details>section pre{max-height:35vh;overflow:auto}
 .panel button:disabled{opacity:.55;cursor:default}
 .panel .entry button{margin-left:8px;text-decoration:underline}
+
+.work-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.work-head button{flex:none;font-size:13px;min-height:20px;text-decoration:none}
+.intent{padding:4px 0 18px}
+.intent h3{margin:12px 0 2px}
+.intent small,.intent .quiet{color:#666;font-size:13px}
+.intent details{padding-left:12px;border-left:1px solid #ddd;border-bottom:0}
+.intent summary{font-weight:500}
+.intent .line{white-space:pre-wrap;user-select:text}

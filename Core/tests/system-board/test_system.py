@@ -49,6 +49,35 @@ class SystemBoard(unittest.TestCase):
         self.assertTrue(reader.people['S921']['error'])
         self.assertFalse(reader.people['S922']['error'])
 
+    def test_intent_versions_belong_to_one_author_task_and_work(self):
+        from paos_todo import update_task
+        from paos_stage import deliver
+        r=self.reader
+        home=dict(home_id="S901",home_kind="project_agent",project_id="2101",
+                  project_root=str(self.a),home_path=str(self.a/"Workstations/S901"))
+        update_task(home,'copy',present='Works/topic.md')
+        draft=self.a/"Works/intent.md"
+        for i in [1,2]:
+            draft.write_text("原话"+str(i),encoding="utf8")
+            deliver(r.data,home,task_id="copy",operation=f"review-{i}",artifacts=["Works/topic.md"],
+                    intents=["Works/intent.md"],result=f"第{i}轮",next_action="继续",waiting="",current=False)
+        draft.write_text("最新稿",encoding="utf8")
+        r.snapshot()
+        work="2101/Works/topic.md"
+        authors=r.request("intent",dict(work=work))
+        a=next(x for x in authors if x["staff"]=="S901")
+        self.assertEqual([e["result"] for e in a["stages"]],["第1轮","第2轮"])
+        self.assertEqual(len(a["drafts"]),1)
+        self.assertEqual(r.preview(dict(pid="2101",ref=a["drafts"][0]["url"]))["text"],"最新稿")
+        for i,item in enumerate(a["stages"],1):
+            key=item["snapshot"]
+            self.assertEqual(r.intent(dict(work=work,snapshot=key))["text"],"原话"+str(i))
+            with self.assertRaises(ValueError):
+                r.intent(dict(work="2102/Works/topic.md",snapshot=key))
+        update_task(home,'copy',present="Works/elsewhere.md")
+        with self.assertRaises(ValueError):
+            r.intent(dict(work=work,snapshot=key))
+
     def test_documents(self):
         r=self.reader
         r.snapshot()

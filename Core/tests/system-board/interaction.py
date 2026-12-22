@@ -21,6 +21,13 @@ def run(root,browser):
                   home_path=str(root/('项目 '+pid)/'Workstations'/who))
         update_task(home,'copy',present='project:2101/Works/topic.md')
         (Path(home['home_path'])/'mailbox').mkdir()
+    from paos_stage import deliver
+    home['project_root']=str(root/'项目 2102')
+    draft=root/'项目 2102/Works/意图.md'
+    draft.write_text('先看分镜',encoding='utf8')
+    deliver(reader.data,home,task_id='copy',operation='intent-first',artifacts=['Works/topic.md'],
+            intents=['Works/意图.md'],result='确认分镜',next_action='改稿',waiting='',current=False)
+    draft.write_text('再核镜头',encoding='utf8')
     host=root/'test.html'
     host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh"></div></body>')
     p=browser.new_page(offline=True,viewport=dict(width=1440,height=900))
@@ -61,13 +68,26 @@ def run(root,browser):
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
     expect(card).to_have_count(1)
     expect(card).to_contain_text('S901 · S902 · S911')
-    card.locator('button').click()
+    card.get_by_text('意图稿',exact=True).click()
+    expect(p.locator('.panel .intent')).to_have_count(3)
+    expect(p.locator('.panel textarea')).to_have_count(0)
+    expect(p.locator('.panel')).to_contain_text('再核镜头')
+    p.get_by_text('历次交付 · 1 份记录').click()
+    p.locator('.panel summary').filter(has_text='确认分镜').click()
+    expect(p.locator('.panel')).to_contain_text('先看分镜')
+    p.get_by_text('关闭',exact=True).click()
+    card.get_by_text('topic.md ↗',exact=True).click()
+    p.locator('.panel summary').first.click()
+    expect(p.locator('.panel .intent')).to_have_count(3)
+    p.locator('.panel summary').first.click()
     checks=p.locator('.audience input')
     expect(checks).to_have_count(6)
     expect(p.locator('.audience input:checked')).to_have_count(0)
     box=p.locator('textarea')
     # Old drafts could be stranded when a filename was treated as a writable path.
     box.fill('原话')
+    p.locator('.panel summary').first.click()
+    expect(box).to_have_value('原话')
     p.get_by_text('关闭',exact=True).click()
     p.evaluate('''() => {
         const key=Object.keys(localStorage).find(k=>k.startsWith('paoe.system.draft.'))
@@ -77,7 +97,7 @@ def run(root,browser):
         draft.tasks='S901/retired'
         localStorage[key]=JSON.stringify(draft)
     }''')
-    card.locator('button').click()
+    card.get_by_text('topic.md ↗',exact=True).click()
     expect(box).to_be_editable()
     expect(box).to_have_value('原话')
     expect(p.get_by_placeholder('文件、章节或说明（选填）')).to_have_value('内容稿.md')
@@ -105,7 +125,7 @@ def run(root,browser):
     expect(p.locator('.audience input:checked')).to_have_count(0)
     if len(sys.argv)>1:p.screenshot(path=sys.argv[1])
     p.get_by_text('关闭',exact=True).click()
-    card.locator('button').click()
+    card.get_by_text('topic.md ↗',exact=True).click()
     checks.first.check()
     box.fill('保留一段草稿')
     # A pan or a selection must not dismiss the panel. A tap on free space
@@ -135,12 +155,12 @@ def run(root,browser):
     expect(selection).to_have_count(1)
     assert scene.evaluate('s=>s.style.transform')==view
     member.click(position=dict(x=16,y=20),modifiers=['Control'])
-    card.locator('button').click()
+    card.get_by_text('topic.md ↗',exact=True).click()
     expect(box).to_have_value('保留一段草稿')
     p.get_by_text('System 画板',exact=True).click()
     expect(panel).to_be_hidden()
     assert scene.evaluate('s=>s.style.transform')==view
-    card.locator('button').click()
+    card.get_by_text('topic.md ↗',exact=True).click()
     expect(box).to_have_value('保留一段草稿')
     expect(checks.first).to_be_checked()
     box.fill('模拟丢回执')

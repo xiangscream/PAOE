@@ -225,6 +225,68 @@ class Reader:
             doc['seen']=hashlib.sha256(content).hexdigest()
         return doc
 
+    def intent_sources(self,db,who,pid,task):
+        """Follow the author's stage pointers in TODO order. Only Works text is readable."""
+        for ref in task['source_refs']:
+            if not ref.startswith('stage:'):
+                continue
+            row=db.execute("SELECT request,sources FROM stages WHERE home=? AND operation=? AND finished=1",
+                           (who,ref[6:])).fetchone()
+            if not row:
+                continue
+            stage=json.loads(row[0])
+            if stage['task']!=task['id']:
+                continue
+            for path,info in json.loads(row[1]).items():
+                if info['kind']!='intent' or Path(path).suffix.lower() not in ('.md','.txt'):
+                    continue
+                try:
+                    source=self.resolve(pid,path)
+                except ValueError:
+                    continue  # Outside registered Works. Never widen access for a side panel.
+                if source['name'] in ('Works/作品批注.md','Works/作品意图.md'):
+                    continue  # Both journals contain comments for other works.
+                key=[who,task['id'],ref,source['pid'],source['name']]
+                yield source,key,info['version'],stage['result']
+
+    def intent(self, req: dict) -> list[dict] | dict:
+        """One work can have several authors. Read only their TODOs on explicit opening.
+        Current drafts use the regular preview. History reads the exact text saved at delivery.
+        """
+        work=req['work']
+        selection=req.get('snapshot')
+        authors=[]
+        with read_changes_db(self.data) as db:
+            staged=db is not None and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stages'").fetchone()
+            for who,person in self.people.items():
+                ids={t['id'] for t in person['tasks'] if t.get('work')==work}
+                if not ids:
+                    continue
+                pid=person['pid']
+                _,doc=self.text(who)
+                for t in doc['tasks']:
+                    if (t['id'] not in ids or t['state'] in ('done','cancelled') or not t['present']
+                            or self.work_id(pid,t['present'])!=work):
+                        continue
+                    drafts={}
+                    stages=[]
+                    if staged:
+                        for src,key,version,result in self.intent_sources(db,who,pid,t):
+                            if selection==key:
+                                saved=db.execute("SELECT body FROM versions WHERE version=?",(version,)).fetchone()
+                                if not saved:
+                                    raise ValueError('该阶段未留存文字原稿')
+                                return dict(text=saved[0].decode('utf-8-sig'))
+                            drafts[src['url']]=dict(pid=src['pid'],name=src['name'],url=src['url'])
+                            stages.append(dict(snapshot=key,result=result,file=Path(src['name']).name))
+                    authors.append(dict(staff=person['staff'],task=t['id'],title=t['title'],
+                                        body=t['body'].strip(),plan=t['plan'],
+                                        drafts=list(drafts.values()),stages=stages))
+        if selection:
+            raise ValueError('当前作品的意图稿已变动，请重新展开')
+        return authors
+
     def legacy(self,pid):
         # Read old records only on demand, including entries whose task has retired.
         root=self.roots[pid]
@@ -267,6 +329,7 @@ class Reader:
         if op=='snapshot':return self.snapshot(value)
         if op=='member':return self.text(value)[0]
         if op=='preview':return self.preview(value)
+        if op=='intent':return self.intent(value)
         if op=='contact':return self.feedback.contact(value)
         if op=='contact_status':return self.feedback.status(value['pid'],value)
         if op in ('contact_repair','contact_remind'):
