@@ -68,11 +68,15 @@ def prior_reminder(db, home, reminder_key):
 
 
 def _submit(target: dict | None, message: str, model: str | None, request_id: str,
-            sender: Callable[..., dict]) -> dict:
+            sender: Callable[..., dict], reminder_key: str) -> dict:
     """只调用一次原生发送。没有明确受理或拒绝时保留未知，不能推断为离线。"""
     if not target or not str(target.get("session_id") or "").strip():
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
     try:
+        # A cloud receiver cannot follow a local mailbox path. Pass the original
+        # key separately so the bridge can carry the letter without parsing prose.
+        if target.get("runtime") == "dot":
+            target = {**target, "reminder_key": reminder_key}
         receipt = sender(target=target, message=message, model=model, request_id=request_id)
     except InjectionError as error:
         return failure_receipt(error)
@@ -108,7 +112,7 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
             sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False, immediate: bool = False) -> dict[str, Any]:
     """先记请求号，再调用宿主，最后按原号记受理结果。此回执不证明对方已读。
 
-    已有记录时沿原号查询。只有调用方核实原输入仍待处理、绑定未变且曾因忙或离线
+    已有记录时沿原号查询。只有调用方核实原输入仍待处理、首次绑定云桥或原绑定因忙、离线
     明确拒绝的提醒才可恢复。提交后若进程中断，先核原号，不能直接再发。
     """
     from paos_presence import read_record
@@ -125,15 +129,17 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
         db.execute("BEGIN IMMEDIATE")
         previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
-            # 仅原持久输入可凭原绑定和明确拒绝恢复。
+            # 原来未绑定的云桥从未提交，首次接通时可显式补送指定原信。
             # 不从旧诊断推断资格，也不能拆开 Mint 合并送出的来源。
+            first_binding = (previous.get("reason") == "unbound" and not previous.get("session_id")
+                             and (target or {}).get("runtime") == "dot")
             if (not retry_unsubmitted or not reminder_key.startswith(("mail:", "cat:"))
                     or previous["state"] != "not_submitted" or previous.get("accepted") is not False
-                    or previous.get("reason") not in {"busy", "offline"}):
+                    or (not first_binding and previous.get("reason") not in {"busy", "offline"})):
                 return {**previous, "replayed": True}
             if previous["reminder_key"] != reminder_key:
                 return {**previous, "reason": "source_claimed_by_mint", "replayed": True}
-            if previous.get("binding") != _binding(target):
+            if not first_binding and previous.get("binding") != _binding(target):
                 return {**previous, "state": "binding_lost", "reason": "binding_changed", "replayed": True}
         if reminder_key.startswith(("mail:", "cat:")) and _has_table(db, "mint_runs"):
             old = db.execute("SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
@@ -158,7 +164,7 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
             db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
         if reserved["state"] == "deferred":
             return {**reserved, "replayed": False}
-    submitted = _submit(target, message, model, request_id, sender or inject)
+    submitted = _submit(target, message, model, request_id, sender or inject, reminder_key)
     result = {**submitted, **context, "replayed": False}
     return {**_settle(data, result), "replayed": False}
 
@@ -280,7 +286,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         # Codex extracts the original mail ID from this line, including after sleep.
         message = (f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
                    if key.startswith("mail:") else f"请从本人工位读取原件：{key}")
-        result = _submit(target, message, None, row["request_id"], inject)
+        result = _submit(target, message, None, row["request_id"], inject, key)
         yield _settle(data, {**row, "reason": "", **result})
 
 

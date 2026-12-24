@@ -37,6 +37,30 @@ class WakeDeliveryTests(TestCase):
         return self.f.call("agent", "send", "3002", "--to", self.home, "--subject", "Fixture mail",
                            "--body", "Original business input", "--message-id", mid, "--remind")[1]
 
+    def test_dot_default_mail_uses_one_reminder_and_respects_silent(self):
+        self.f.call("wake", "bind", "3002", self.home, "--driver", "dot",
+                    "--native-session-id", "fixture")
+        send = ("agent", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
+        with patch.object(paos, "native_inject", return_value={"accepted": True}) as transport:
+            self.assertFalse(self.f.call(*send, "--message-id", "quiet", "--silent")[1]["reminders"])
+            self.f.call(*send, "--message-id", "letter")
+            self.f.call(*send, "--message-id", "letter")
+            transport.assert_called_once()
+            self.assertEqual(transport.call_args.kwargs["target"]["reminder_key"], "mail:letter")
+
+    def test_dot_gets_original_key_once_after_first_binding(self):
+        key = "mail:fixture-letter"
+        args = (self.f.root, self.home, key)
+        self.assertEqual(deliver(*args, None, "notice")["reason"], "unbound")
+        target = {"runtime": "dot", "session_id": "fixture"}
+        sender = Mock(return_value={"accepted": True, "bridge_phase": "queued"})
+        self.assertTrue(deliver(*args, target, "notice", sender=sender)["replayed"])
+        result = deliver(*args, target, "notice", retry_unsubmitted=True, sender=sender)
+        self.assertEqual(result["bridge_phase"], "queued")
+        self.assertEqual(sender.call_args.kwargs["target"]["reminder_key"], key)
+        self.assertTrue(deliver(*args, target, "notice", retry_unsubmitted=True, sender=sender)["replayed"])
+        sender.assert_called_once()
+
     def test_mail_survives_a_contact_without_an_opencode_endpoint(self):
         self.bind()
         sent = self.send("missing-endpoint")
