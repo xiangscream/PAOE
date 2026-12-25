@@ -26,3 +26,22 @@ test('wrong session and runtime are rejected', () => {
   assert.throws(() => validateContact({ ...base, native_session_id: 'ses_other', stop_present: false }, target, 'ses_ok'))
   assert.throws(() => validateContact({ ...base, runtime: 'dsh', stop_present: false }, target, 'ses_ok'))
 })
+
+test('native execution pairs survive fast endings, interruption and model failure without CAT', async () => {
+  const { executionPresence } = await import('../code/personal-agent-os/adapters/opencode/index.mjs')
+  const calls = []
+  const core = { presence: async (...args) => { calls.push(args) } }
+  const state = { target }
+  for (const outcome of ['succeeded', 'interrupted', 'failed']) {
+    executionPresence(core, state, 'ses_ok', 'session.execution.started')
+    executionPresence(core, state, 'ses_ok', 'session.compaction.ended')
+    executionPresence(core, state, 'ses_ok', 'session.execution.' + outcome)
+  }
+  await executionPresence(core, state, 'ses_ok', 'session.execution.succeeded')
+  assert.equal(calls.length, 6)
+  assert.equal(new Set(calls.map(args => args[3])).size, 3)
+  for (let i = 0; i < calls.length; i += 2) {
+    assert.equal(calls[i][2], 'active')
+    assert.deepEqual(calls[i + 1], [target, 'ses_ok', 'sleeping', calls[i][3], 'opencode'])
+  }
+})

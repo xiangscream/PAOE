@@ -440,6 +440,26 @@ class WakeDeliveryTests(TestCase):
             self.assertEqual(read_deliveries(self.f.data, self.home, request_id=pending["request_id"])[0]["state"],
                              "submitted")
 
+    def test_native_turn_releases_the_original_mail_once(self):
+        self.bind()
+        def edge(state, key):
+            self.f.call("mint", "presence", self.home, "--runtime", "opencode",
+                        "--session", self.session, "--state", state, "--turn-id", key)
+        edge("active", "work")
+        with patch("paos.native_inject", side_effect=AssertionError("must not interrupt")):
+            self.send("native-note")
+        pending, = read_deliveries(self.f.data, self.home)
+        self.assertEqual(pending["state"], "deferred")
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as sender:
+            runner = MintRunner(self.f.install)
+            runner.step()
+            sender.assert_not_called()
+            edge("sleeping", "work")
+            runner.step()
+            runner.step()
+            self.assertEqual([c.kwargs["request_id"] for c in sender.call_args_list
+                              if "native-note" in c.kwargs["message"]], [pending["request_id"]])
+
     def test_claimed_deferred_mail_is_not_replayed_on_sleep(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")

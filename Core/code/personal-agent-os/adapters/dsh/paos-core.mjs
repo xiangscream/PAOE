@@ -60,8 +60,8 @@ export class PaosCore {
   }
 
   // Mint allocates the generation. Never substitute the host turn number.
-  async presence(target, session, state, turnId) {
-    const args = ['mint', 'presence', target.home, '--runtime', 'dsh', '--session', session,
+  async presence(target, session, state, turnId, runtime = 'dsh') {
+    const args = ['mint', 'presence', target.home, '--runtime', runtime, '--session', session,
       '--state', state, '--turn-id', turnId]
     const row = await this.cli(args)
     if (row.session !== session || row.state !== state || !Number.isInteger(row.generation)) {

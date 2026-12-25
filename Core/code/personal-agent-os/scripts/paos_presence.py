@@ -101,6 +101,19 @@ def read(data, home, bound_session):
         return read_record(db, home, bound_session)
 
 
+def active_native_turn(data: Path, home: str, session: str) -> str | None:
+    """Read the key for this bound session without changing its generation."""
+    with read_changes_db(data) as db:
+        row = read_record(db, home, session)
+        if not row or row['state'] != 'active':
+            return None
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='native_turn'").fetchone():
+            return None
+        key = db.execute('SELECT turn_id FROM native_turn WHERE home=? AND generation=?',
+                         (home, row['generation'])).fetchone()
+        return key[0] if key else None
+
+
 def set_earliest(data, home, task, at):
     """Set an explicit time gate; no inference from ordinary waiting text."""
     value = datetime.fromisoformat(at)
