@@ -686,6 +686,8 @@ def add_parser(sub):
     presence.add_argument('--session', required=True)
     presence.add_argument('--state', choices=['active', 'sleeping'], required=True)
     presence.add_argument('--generation', type=int)
+    presence.add_argument('--turn-id', help='Stable native turn ID shared by start and end hooks')
+    presence.add_argument('--runtime', help='Native hook runtime, checked against the current Contact')
     earliest = commands.add_parser('earliest', help='Set an explicit earliest executable time')
     earliest.add_argument('home')
     earliest.add_argument('--task', required=True)
@@ -780,7 +782,8 @@ def execute(args: Namespace, installation: Path) -> dict[str, Any]:
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         data = effective_data_root(load_installation_descriptor(installation))
         return {'ok': True, **report_bound(installation, data, home, args.session,
-                                           args.state, generation=args.generation)}
+                                           args.state, generation=args.generation, runtime=args.runtime,
+                                           turn_id=args.turn_id)}
     if args.mint_command in {'pause', 'resume'}:
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         data = effective_data_root(load_installation_descriptor(installation))

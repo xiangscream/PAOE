@@ -19,12 +19,31 @@ def bound_target(installation, home):
     return target
 
 
-def report_bound(installation, data, home, session, state, *, generation=None):
+def report_bound(installation, data, home, session, state, *, generation=None, runtime=None, turn_id=None):
+    """Native callbacks must still own the same Contact at both ends of a turn."""
     target = bound_target(installation, home)
+    if runtime is not None and target.get('runtime') != runtime:
+        raise ValueError('回合宿主与本人绑定不一致')
+    if turn_id is not None:
+        if generation is not None:
+            raise ValueError('原生回合号和手工序号只能选一个')
+        return report_native(data, home['home_id'], target['session_id'], session, state, turn_id)
     return report(data, home['home_id'], target['session_id'], session, state, generation=generation)
 
 
+def report_native(data, home_id, bound_session, session, state, turn_id):
+    """Pair start/end across processes using the same host-provided turn ID."""
+    if not isinstance(turn_id, str) or not turn_id.strip():
+        raise ValueError('缺少原生回合号')
+    return _report(data, home_id, bound_session, session, state, None, turn_id)
+
+
 def report(data, home, bound_session, session, state, *, generation=None):
+    """Manual callers keep the existing generation protocol outside native turns."""
+    return _report(data, home, bound_session, session, state, generation, None)
+
+
+def _report(data, home, bound_session, session, state, generation, turn_id):
     if not home or not session or session != bound_session:
         raise ValueError('原会话与本人绑定不一致')
     if state not in {'active', 'sleeping'}:
@@ -36,12 +55,31 @@ def report(data, home, bound_session, session, state, *, generation=None):
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT session,generation,state FROM session_presence WHERE home=?',
                          (home,)).fetchone()
+        # One association per Home, no second presence or event history.
+        # Keep the four-column table writable by the previous release on rollback.
+        db.execute('''CREATE TABLE IF NOT EXISTS native_turn (
+            home TEXT PRIMARY KEY, generation INTEGER NOT NULL, turn_id TEXT NOT NULL)''')
+        current = None
+        if row and row['session'] == session:
+            current = db.execute('SELECT turn_id FROM native_turn WHERE home=? AND generation=?',
+                                 (home, row['generation'])).fetchone()
+        if state == 'active' and generation is not None:
+            raise ValueError('active 由入口生成新的回合序号')
+        if current and turn_id is None and row['state'] == 'active':
+            # An agent following an older guide cannot end a running native turn.
+            if state == 'sleeping' and (type(generation) is not int or generation != row['generation']):
+                raise ValueError('休眠报告不属于当前回合')
+            return {'home': home, **dict(row), 'managed': 'native'}
+        if turn_id is not None and current and current['turn_id'] == turn_id:
+            if state == 'active':
+                return {'home': home, **dict(row)}
+            generation = row['generation']
         if state == 'active':
-            if generation is not None:
-                raise ValueError('active 由入口生成新的回合序号')
             seq = row['generation'] + 1 if row else 1
             db.execute('INSERT OR REPLACE INTO session_presence VALUES(?,?,?,?)',
                        (home, session, seq, state))
+            if turn_id is not None:
+                db.execute('INSERT OR REPLACE INTO native_turn VALUES(?,?,?)', (home, seq, turn_id))
         else:
             if type(generation) is not int or not row or row['session'] != session or row['generation'] != generation:
                 raise ValueError('休眠报告不属于当前回合')

@@ -12,6 +12,24 @@ from paos_todo import parse_todo, render_todo
 
 
 class PresenceTests(unittest.TestCase):
+    def test_native_turn_survives_manual_reporting_and_stale_end(self):
+        from paos_presence import report_native
+        with tempfile.TemporaryDirectory() as directory:
+            args = (Path(directory), 'S010', 'session', 'session')
+            first = report_native(*args, 'active', 'one')
+            self.assertEqual(report_native(*args, 'active', 'one'), first)
+            self.assertEqual(report(*args, 'active')['generation'], first['generation'])
+            self.assertEqual(report(*args, 'sleeping', generation=first['generation'])['state'], 'active')
+            second = report_native(*args, 'active', 'two')
+            self.assertGreater(second['generation'], first['generation'])
+            with self.assertRaises(ValueError):
+                report_native(*args, 'sleeping', 'one')
+            done = report_native(*args, 'sleeping', 'two')
+            self.assertEqual(done['state'], 'sleeping')
+            self.assertEqual(report_native(*args, 'active', 'two'), done)
+            self.assertEqual(report_native(*args, 'sleeping', 'two'), done)
+            self.assertGreater(report(*args, 'active')['generation'], second['generation'])
+
     def test_explicit_node_requires_existing_artifact_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)

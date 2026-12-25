@@ -35,7 +35,13 @@ function harness() {
       return { summarySeq: 27 }
     } },
   }
+  fixture.presence = []
   const core = {
+    presence: async (target, id, state, turnId) => {
+      assert.equal(id, agent.session.id)
+      fixture.presence.push([state, turnId])
+
+    },
     contact: async (target, id) => {
       assert.equal(id, agent.session.id)
       assert.equal(target.home, 'S841')
@@ -89,6 +95,36 @@ function harness() {
   return { ctx, fixture, hooks, agent, signal, surface, direct, checkpoint, createUserMessage,
     observed, stops, followups, steering, warnings, enter, request }
 }
+
+test('one generation through steps, steering, late and duplicate ends', async () => {
+  const h = harness()
+  const end = turn => h.hooks.get('session/event')(h.agent.session,
+    { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  await h.enter([h.direct])
+  await h.request()
+  await h.hooks.get('agent/turn-stopping')({ agent: h.agent, turn: 1, signal: h.signal })
+  await h.enter([], 1, 2)
+  await h.request()
+  assert.deepEqual(h.fixture.presence.map(row => row[0]), ['active'])
+  await h.enter([h.direct], 2)
+  await h.request()
+  await end(1)
+  await Promise.all([end(2), end(2)])
+  const [first, second] = h.fixture.presence
+  assert.notEqual(first[1], second[1])
+  assert.deepEqual(h.fixture.presence, [first, second, ['sleeping', second[1]]])
+})
+
+test('failed or interrupted work and STOP do not release the queue', async () => {
+  for (const kind of ['aborted', 'interrupted', 'blocked', 'error', 'completed']) {
+    const h = harness()
+    await h.enter([h.direct])
+    await h.request()
+    if (kind === 'completed') h.fixture.stopFile = true
+    await h.hooks.get('session/event')(h.agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind } } })
+    assert.deepEqual(h.fixture.presence.map(row => row[0]), ['active'])
+  }
+})
 
 test('keeps the complete original and reuses a single frame on successive steps', async () => {
   const h = harness()
