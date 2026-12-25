@@ -4,6 +4,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import os
 import struct
+import time
 
 
 class Overflow(OSError):
@@ -26,6 +27,7 @@ def api():
         "GetOverlappedResult": ([w.HANDLE, c.POINTER(OVERLAPPED), c.POINTER(w.DWORD), w.BOOL], w.BOOL),
         "CancelIoEx": ([w.HANDLE, c.POINTER(OVERLAPPED)], w.BOOL),
         "WaitForSingleObject": ([w.HANDLE, w.DWORD], w.DWORD),
+        "WaitForMultipleObjects": ([w.DWORD, c.POINTER(w.HANDLE), w.BOOL, w.DWORD], w.DWORD),
         "ResetEvent": ([w.HANDLE], w.BOOL),
         "CloseHandle": ([w.HANDLE], w.BOOL),
     }
@@ -65,6 +67,16 @@ class DirectorySubscription:
             if error != 997:  # ERROR_IO_PENDING
                 raise c.WinError(error)
         self.pending = True
+
+    def wait(self, timeout):
+        """Wait for this subscription's native event; False means deadline."""
+        milliseconds = max(0, int(timeout * 1000))
+        result = self.dll.WaitForSingleObject(self.event, milliseconds)
+        if result == 258:  # WAIT_TIMEOUT
+            return False
+        if result != 0:
+            raise c.WinError(c.get_last_error())
+        return True
 
     def poll(self):
         wait = self.dll.WaitForSingleObject(self.event, 0)
@@ -112,3 +124,21 @@ class DirectorySubscription:
             self.dll.CloseHandle(self.event)
             self.handle = None
             self.pending = False
+
+
+def wait_any(streams, timeout):
+    """Wait on all native subscription events, or sleep when no handle exists."""
+    handles = [getattr(stream, "event", None) for stream in streams]
+    handles = [handle for handle in handles if handle]
+    if not handles:
+        if timeout > 0:
+            time.sleep(timeout)
+        return False
+    milliseconds = max(0, int(timeout * 1000))
+    array = (w.HANDLE * len(handles))(*handles)
+    result = api().WaitForMultipleObjects(len(handles), array, False, milliseconds)
+    if result == 258:  # WAIT_TIMEOUT
+        return False
+    if result == 0xFFFFFFFF:
+        raise c.WinError(c.get_last_error())
+    return True

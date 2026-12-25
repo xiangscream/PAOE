@@ -12,7 +12,7 @@ from paos_agents_common import project_roots
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_library import load_library_roots
 from paos_workstation import posix_windows_drive_locator
-from paos_content_watch_win32 import DirectorySubscription, Overflow
+from paos_content_watch_win32 import DirectorySubscription, Overflow, wait_any
 
 
 EXCLUDED = frozenset({"data", "workstations", "mailbox", "history", "archive", "archives",
@@ -159,6 +159,7 @@ class ContentWatcher:
         self.last_rules = None
         self.rules_ok = True
         self.content_roots = set(scope.watch_roots)
+        self.stats = {}
 
     def defer_read(self, file, exc):
         winerror = getattr(exc, "winerror", None)
@@ -188,9 +189,13 @@ class ContentWatcher:
                         continue
                     try:
                         before = file.stat()
+                        key = (before.st_mtime_ns, before.st_size, before.st_ino)
+                        if self.stats.get(file) == key:
+                            continue
                         version, body = snapshot_original(file)
                         after = file.stat()
                     except FileNotFoundError:
+                        self.stats.pop(file, None)
                         continue  # Atomic replacement/removal; final path event follows.
                     except OSError as exc:
                         if self.defer_read(file, exc):
@@ -216,6 +221,7 @@ class ContentWatcher:
                         self.emit({"event": "journal_deferred", "path": str(file),
                                    "error": str(error), "retry_seconds": 1})
                         return
+                    self.stats[file] = (after.st_mtime_ns, after.st_size, after.st_ino)
                     if self.read_delays.pop(file, None):
                         self.emit({"event": "read_recovered", "path": str(file)})
             except FileNotFoundError:
@@ -399,13 +405,36 @@ class ContentWatcher:
         if errors:
             raise OSError("; ".join(errors))
 
+    def next_wait(self):
+        """Time until the next native event deadline, bounded by health/mint ticks."""
+        now = time.monotonic()
+        deadlines = [self.next_health]
+        deadlines.extend(self.pending.values())
+        deadlines.extend(self.retry_at.values())
+        if self.rules_due is not None:
+            deadlines.append(self.rules_due)
+        if self.journal_due:
+            deadlines.append(self.journal_due)
+        if self.mint is not None:
+            deadlines.append(getattr(self.mint, "next_tick", 0))
+        return max(0.0, min(deadlines) - now)
+
+    def wait(self, timeout):
+        """Block on native subscription events until an event or deadline."""
+        if timeout <= 0:
+            return False
+        return wait_any(self.streams.values(), timeout)
+
     def run(self, stop):
         self.stop = stop
         with single_watcher(self.scope.data):
             self.start()
             try:
-                while not stop.wait(0.05):
+                while not stop.is_set():
                     self.step()
+                    if stop.is_set():
+                        break
+                    self.wait(self.next_wait())
             finally:
                 final_roots = sorted(self.content_roots & self.streams.keys())
                 self.close()
