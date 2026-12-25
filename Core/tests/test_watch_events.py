@@ -13,23 +13,20 @@ from paos_content_watch import ContentWatcher
 
 
 class WatchEventTests(ContentWatchTests):
-    def test_reconcile_skips_unchanged_reads(self):
-        self.write("Works/one.md", "one")
-        self.write("Works/two.md", "two")
+    def test_same_size_and_mtime_event_reads_new_content(self):
+        import os
+        file = self.write("Works/same.md", "first")
         watcher = ContentWatcher(self.scope)
-        calls = []
-        original = __import__("paos_content_watch").snapshot_original
-
-        def read(path):
-            calls.append(path)
-            return original(path)
-
-        with patch("paos_content_watch.snapshot_original", side_effect=read):
-            watcher.reconcile(self.scope.watch_roots)
-            first = len(calls)
-            self.assertGreater(first, 0)
-            watcher.reconcile(self.scope.watch_roots)
-            self.assertEqual(len(calls), first)
+        watcher.reconcile([file])
+        stat = file.stat()
+        file.write_text("other", encoding="utf8")
+        os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(file.stat().st_size, stat.st_size)
+        self.assertEqual(file.stat().st_mtime_ns, stat.st_mtime_ns)
+        watcher.pending[file] = 0
+        watcher.step()
+        versions = [r["version"] for r in self.rows() if r["locator"] == str(file)]
+        self.assertEqual(len(versions), 2)
 
     def test_idle_wait_uses_deadlines_not_fifty_ms_spin(self):
         watcher = ContentWatcher(self.scope)
@@ -40,6 +37,41 @@ class WatchEventTests(ContentWatchTests):
         self.assertLessEqual(watcher.next_wait(), 0.3)
         watcher.mint = None
         self.assertGreater(watcher.next_wait(), 0.5)
+
+    def test_blocked_journal_waits_for_actual_execution_time(self):
+        watcher = ContentWatcher(self.scope)
+        now = time.monotonic()
+        watcher.next_health = now + 10
+        watcher.pending[self.write("Works/wait.md", "wait")] = now - 1
+        watcher.journal_due = now + 5
+        watcher.mint = SimpleNamespace(next_tick=now - 1)
+
+        class FakeMint:
+            def __init__(self):
+                self.next_tick = now - 1
+                self.dirty = False
+                self.changed_homes = set()
+
+            def directories(self):
+                return set()
+
+            def refresh(self):
+                pass
+
+            def invalidate(self):
+                pass
+
+            def step(self, monotonic=None):
+                self.next_tick = (monotonic or time.monotonic()) + 10
+                return []
+
+        watcher.mint = FakeMint()
+        self.assertGreaterEqual(watcher.next_wait(), 4.0)
+        watcher.journal_due = now - 1
+        watcher.pending.clear()
+        watcher.poll_mint(now)
+        self.assertEqual(watcher.journal_due, 0)
+        self.assertGreater(watcher.next_wait(), 4.0)
 
     @unittest.skipUnless(__import__("os").name == "nt", "Windows native wait")
     def test_mint_deadline_wakes_without_file_changes(self):

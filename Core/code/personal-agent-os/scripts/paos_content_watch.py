@@ -159,7 +159,6 @@ class ContentWatcher:
         self.last_rules = None
         self.rules_ok = True
         self.content_roots = set(scope.watch_roots)
-        self.stats = {}
 
     def defer_read(self, file, exc):
         winerror = getattr(exc, "winerror", None)
@@ -189,13 +188,9 @@ class ContentWatcher:
                         continue
                     try:
                         before = file.stat()
-                        key = (before.st_mtime_ns, before.st_size, before.st_ino)
-                        if self.stats.get(file) == key:
-                            continue
                         version, body = snapshot_original(file)
                         after = file.stat()
                     except FileNotFoundError:
-                        self.stats.pop(file, None)
                         continue  # Atomic replacement/removal; final path event follows.
                     except OSError as exc:
                         if self.defer_read(file, exc):
@@ -221,7 +216,6 @@ class ContentWatcher:
                         self.emit({"event": "journal_deferred", "path": str(file),
                                    "error": str(error), "retry_seconds": 1})
                         return
-                    self.stats[file] = (after.st_mtime_ns, after.st_size, after.st_ino)
                     if self.read_delays.pop(file, None):
                         self.emit({"event": "read_recovered", "path": str(file)})
             except FileNotFoundError:
@@ -274,6 +268,8 @@ class ContentWatcher:
             # Stop or a single nonresident step. Preserve existing reservations.
             self.mint.invalidate()
             self.journal_due = time.monotonic() + 1
+        else:
+            self.journal_due = 0
 
     def refresh_rules(self, now):
         if self.rules is not None:
@@ -408,15 +404,17 @@ class ContentWatcher:
     def next_wait(self):
         """Time until the next native event deadline, bounded by health/mint ticks."""
         now = time.monotonic()
+        journal_gate = self.journal_due if self.journal_due > now else 0
         deadlines = [self.next_health]
-        deadlines.extend(self.pending.values())
+        # Pending reads and Mint cannot execute while the journal gate is active.
+        deadlines.extend(max(deadline, journal_gate) for deadline in self.pending.values())
         deadlines.extend(self.retry_at.values())
         if self.rules_due is not None:
             deadlines.append(self.rules_due)
-        if self.journal_due:
-            deadlines.append(self.journal_due)
+        if journal_gate:
+            deadlines.append(journal_gate)
         if self.mint is not None:
-            deadlines.append(getattr(self.mint, "next_tick", 0))
+            deadlines.append(max(getattr(self.mint, "next_tick", 0), journal_gate))
         return max(0.0, min(deadlines) - now)
 
     def wait(self, timeout):

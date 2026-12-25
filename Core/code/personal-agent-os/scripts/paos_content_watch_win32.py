@@ -126,8 +126,11 @@ class DirectorySubscription:
             self.pending = False
 
 
+MAX_WAIT_HANDLES = 64  # Windows WaitForMultipleObjects limit
+
+
 def wait_any(streams, timeout):
-    """Wait on all native subscription events, or sleep when no handle exists."""
+    """Wait on native subscription events, or sleep when no handle exists."""
     handles = [getattr(stream, "event", None) for stream in streams]
     handles = [handle for handle in handles if handle]
     if not handles:
@@ -135,9 +138,21 @@ def wait_any(streams, timeout):
             time.sleep(timeout)
         return False
     milliseconds = max(0, int(timeout * 1000))
-    array = (w.HANDLE * len(handles))(*handles)
-    result = api().WaitForMultipleObjects(len(handles), array, False, milliseconds)
+    dll = api()
+    first = handles[:MAX_WAIT_HANDLES]
+    array = (w.HANDLE * len(first))(*first)
+    result = dll.WaitForMultipleObjects(len(first), array, False, milliseconds)
     if result == 258:  # WAIT_TIMEOUT
+        # A rare installation can exceed one Windows wait batch. Check
+        # remaining batches without sleeping again; the next step polls all.
+        for offset in range(MAX_WAIT_HANDLES, len(handles), MAX_WAIT_HANDLES):
+            rest = handles[offset:offset + MAX_WAIT_HANDLES]
+            batch = (w.HANDLE * len(rest))(*rest)
+            other = dll.WaitForMultipleObjects(len(rest), batch, False, 0)
+            if other != 258:
+                if other == 0xFFFFFFFF:
+                    raise c.WinError(c.get_last_error())
+                return True
         return False
     if result == 0xFFFFFFFF:
         raise c.WinError(c.get_last_error())
