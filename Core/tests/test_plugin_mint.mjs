@@ -47,7 +47,17 @@ class Setting {
   setName(name) { this.name = name; return this; }
   addText(callback) {
     callback({
+      inputEl: { type: 'text' },
       setPlaceholder() { return this; },
+      setValue(value) { this.value = value; return this; },
+      onChange(fn) { this.onChange = fn; return this; },
+    });
+    return this;
+  }
+  addDropdown(callback) {
+    callback({
+      options: {},
+      addOptions(options) { this.options = { ...options }; return this; },
       setValue(value) { this.value = value; return this; },
       onChange(fn) { this.onChange = fn; return this; },
     });
@@ -99,7 +109,7 @@ assert.deepEqual(manageCalls[0].options, {
 });
 workspace.accept(null);
 const noticesBefore = notices.length;
-commands.get('show-effective-reminders').callback();
+await commands.get('show-effective-reminders').callback();
 assert.match(notices[noticesBefore].message, /未连接 PAOE 主体/);
 assert.equal(cliCalls.length, 0);
 assert.equal([...plugin.modals].length, 0);
@@ -107,6 +117,9 @@ workspace.accept(api);
 assert.equal(manageCalls.length, 1);
 
 cliImpl = async args => {
+  if (args[0] === 'install' && args[1] === 'detect') {
+    return { ok: true, projects: { 3002: { homes: ['S032', 'S033'] }, 1001: { homes: ['S010'] } } };
+  }
   assert.deepEqual(args, ['attention', 'show', '3002', 'S032']);
   return {
     ok: true,
@@ -125,11 +138,14 @@ cliImpl = async args => {
     },
   };
 };
-commands.get('show-effective-reminders').callback();
+await commands.get('show-effective-reminders').callback();
+assert.deepEqual(cliCalls.at(-1), ['install', 'detect']);
 let form = [...plugin.modals][0];
 assert.ok(form);
-form.controls.find(item => item.field.key === 'project').control.value = '3002';
-form.controls.find(item => item.field.key === 'home').control.value = 'S032';
+assert.deepEqual(form.controls.map(item => item.field.key), ['home']);
+assert.equal(form.controls[0].field.options.S032, 'S032 · 3002');
+assert.ok(form.controls[0].control.value in form.controls[0].field.options);
+form.controls[0].control.value = 'S032';
 await form.submitForm();
 assert.deepEqual(cliCalls.at(-1), ['attention', 'show', '3002', 'S032']);
 let report = [...plugin.modals].find(modal => modal.reportTitle);
@@ -140,39 +156,62 @@ assert.match(report.reportText, /S033/);
 assert.doesNotMatch(report.reportText, /OLD/);
 assert.doesNotMatch(report.reportText, /已结束/);
 report.close();
-
+const queryImpl = cliImpl;
 cliImpl = async args => {
-  assert.deepEqual(args, ['mint', 'arm', 'S032', '--task', 'RUN', '--id', 'review-1',
-    '--at', '2030-01-01T09:00:00+08:00', '--source-ref', 'Works/a.md', '--note', '确认进度']);
-  return { ok: true, task_id: 'RUN', checkpoint_id: 'review-1' };
+  assert.deepEqual(args, ['attention', 'show', '3002', 'S032']);
+  return { ok: true, todo: { tasks: [] } };
 };
-commands.get('schedule-review').callback();
+await plugin.queryReminders('3002', 'S032');
+cliImpl = queryImpl;
+await assert.rejects(() => plugin.queryReminders('S999'), /已登记工位中没有 S999/);
+
+let scheduleCall = null;
+cliImpl = async args => {
+  scheduleCall = [...args];
+  return { ok: true, task_id: 'RUN', checkpoint_id: args[args.indexOf('--id') + 1] };
+};
+await commands.get('schedule-review').callback();
 form = [...plugin.modals][0];
+assert.deepEqual(form.controls.map(item => item.field.key), ['home', 'task', 'localAt', 'note']);
 const values = {
-  home: 'S032', task: 'RUN', id: 'review-1', at: '2030-01-01T09:00:00+08:00',
-  sourceRef: 'Works/a.md', note: '确认进度',
+  home: 'S032', task: 'RUN', localAt: '2030-01-01T09:30', note: '确认进度',
 };
 for (const item of form.controls) item.control.value = values[item.field.key];
 await form.submitForm();
-assert.deepEqual(cliCalls.at(-1), ['mint', 'arm', 'S032', '--task', 'RUN', '--id', 'review-1',
-  '--at', '2030-01-01T09:00:00+08:00', '--source-ref', 'Works/a.md', '--note', '确认进度']);
+assert.ok(scheduleCall);
+assert.deepEqual(scheduleCall.slice(0, 5), ['mint', 'arm', 'S032', '--task', 'RUN']);
+const id = scheduleCall[scheduleCall.indexOf('--id') + 1];
+assert.match(id, /^review-\d{8}-\d{6}-[a-z0-9]{4}$/);
+const at = scheduleCall[scheduleCall.indexOf('--at') + 1];
+assert.match(at, /^2030-01-01T09:30:00[+-]\d{2}:\d{2}$/);
+assert.equal(new Date(at).getTime(), new Date(2030, 0, 1, 9, 30, 0, 0).getTime());
+assert.equal(scheduleCall[scheduleCall.indexOf('--source-ref') + 1], 'task:RUN');
+assert.equal(scheduleCall[scheduleCall.indexOf('--note') + 1], '确认进度');
 assert.ok(notices.some(item => /已预约回看：S032\/RUN/.test(item.message)));
 assert.equal([...plugin.modals].length, 0);
 
-await assert.rejects(() => plugin.scheduleReview({ home: 'S032' }), /请填写/);
+// Existing callers with explicit CLI parameters keep the exact CLI contract.
+cliImpl = async args => {
+  assert.deepEqual(args, ['mint', 'arm', 'S032', '--task', 'RUN', '--id', 'custom-id',
+    '--at', '2030-01-01T09:00:00+08:00', '--source-ref', 'Works/a.md', '--note', '自定义']);
+  return { ok: true, task_id: 'RUN', checkpoint_id: 'custom-id' };
+};
+await plugin.scheduleReview({
+  home: 'S032', task: 'RUN', id: 'custom-id', at: '2030-01-01T09:00:00+08:00',
+  sourceRef: 'Works/a.md', note: '自定义',
+});
+await assert.rejects(() => plugin.scheduleReview({ home: 'S032', task: 'RUN', localAt: '2030-02-30T10:00' }),
+  /有效的当地日期和时间/);
+await assert.rejects(() => plugin.scheduleReview({ home: 'S032', task: 'RUN' }),
+  /请选择当地日期和时间/);
 assert.equal(serviceCalls.length, 0);
 
 let calls = 0;
 cliImpl = async () => { calls += 1; throw new Error('主体调用失败'); };
-commands.get('show-effective-reminders').callback();
-form = [...plugin.modals][0];
-form.controls.find(item => item.field.key === 'project').control.value = '3002';
-form.controls.find(item => item.field.key === 'home').control.value = 'S032';
-const beforeFailure = notices.length;
-await form.submitForm();
+await commands.get('show-effective-reminders').callback();
 assert.equal(calls, 1);
-assert.match(notices[beforeFailure].message, /操作未完成：主体调用失败/);
-assert.equal([...plugin.modals].length, 1);
+assert.match(notices.at(-1).message, /操作未完成：主体调用失败/);
+assert.equal([...plugin.modals].length, 0);
 plugin.onunload();
 assert.equal([...plugin.modals].length, 0);
 assert.equal(plugin.api, null);

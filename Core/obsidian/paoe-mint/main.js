@@ -6,6 +6,58 @@ const KEY = 'mint';
 const TITLE = 'PAOE Mint · 提醒';
 const DESCRIPTION = '按原 TODO 检查点定时回看，并查看工位有效提醒。';
 
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+function localDateTimeToIso(value) {
+  const text = String(value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+  if (!match) throw new Error('请选择当地日期和时间');
+  const [year, month, day, hour, minute] = match.slice(1, 6).map(Number);
+  const second = Number(match[6] || 0);
+  const date = new Date(year, month - 1, day, hour, minute, second, 0);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() !== year || date.getMonth() !== month - 1
+      || date.getDate() !== day || date.getHours() !== hour || date.getMinutes() !== minute
+      || date.getSeconds() !== second) {
+    throw new Error('请填写有效的当地日期和时间');
+  }
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  const absolute = Math.abs(offset);
+  const zone = `${sign}${pad(Math.floor(absolute / 60))}:${pad(absolute % 60)}`;
+  return `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}${zone}`;
+}
+
+function newReviewId(date = new Date()) {
+  const stamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-`
+    + `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  const suffix = Math.random().toString(36).slice(2, 6).padEnd(4, '0');
+  return `review-${stamp}-${suffix}`;
+}
+
+function projectHomes(detected) {
+  const homes = {};
+  const projects = detected && detected.projects && typeof detected.projects === 'object'
+    ? detected.projects : {};
+  for (const [project, item] of Object.entries(projects)) {
+    for (const home of Array.isArray(item && item.homes) ? item.homes : []) {
+      const value = String(home || '').trim();
+      if (value && !homes[value]) homes[value] = String(project);
+    }
+  }
+  return homes;
+}
+
+function projectForHome(detected, home) {
+  const projects = detected && detected.projects && typeof detected.projects === 'object'
+    ? detected.projects : {};
+  for (const [project, item] of Object.entries(projects)) {
+    if (Array.isArray(item && item.homes) && item.homes.includes(home)) return String(project);
+  }
+  return '';
+}
+
 function reminderReport(result, project, home) {
   const tasks = result && result.todo && Array.isArray(result.todo.tasks)
     ? result.todo.tasks : [];
@@ -44,12 +96,21 @@ class MintFormModal extends Modal {
     this.contentEl.empty();
     for (const field of this.config.fields) {
       const control = { value: field.value || '' };
-      new Setting(this.contentEl)
-        .setName(field.label)
-        .addText(text => {
+      const setting = new Setting(this.contentEl).setName(field.label);
+      if (field.options) {
+        const keys = Object.keys(field.options);
+        if (!control.value) control.value = keys[0] || '';
+        setting.addDropdown(dropdown => {
+          dropdown.addOptions(field.options).setValue(control.value);
+          dropdown.onChange(value => { control.value = value; });
+        });
+      } else {
+        setting.addText(text => {
+          if (field.inputType && text.inputEl) text.inputEl.type = field.inputType;
           text.setPlaceholder(field.placeholder || '').setValue(control.value);
           text.onChange(value => { control.value = value; });
         });
+      }
       this.controls.push({ field, control });
     }
     const buttons = this.contentEl.createDiv('paoe-mint-buttons');
@@ -160,15 +221,29 @@ class MintPlugin extends Plugin {
     this.openModal(new MintReportModal(this.app, title, text));
   }
 
-  async queryReminders(project, home) {
+  async queryReminders(home, detected) {
     const api = this.requireApi();
     if (!api) return null;
-    const p = String(project || '').trim();
-    const h = String(home || '').trim();
-    if (!p || !h) throw new Error('请填写项目号和工位号');
-    const result = await api.cli(['attention', 'show', p, h]);
+    let h = String(home || '').trim();
+    let inventory = detected;
+    let project = '';
+    // Keep the previous explicit project+home call usable, while the UI derives
+    // the project from install detect for the normal one-home path.
+    if (typeof detected === 'string' && /^\d+$/.test(h) && detected.trim()) {
+      project = h;
+      h = detected.trim();
+      inventory = null;
+    }
+    if (!h) throw new Error('请选择工位');
+    if (!project) {
+      const detected = inventory && typeof inventory === 'object'
+        ? inventory : await api.cli(['install', 'detect']);
+      project = projectForHome(detected, h);
+      if (!project) throw new Error(`已登记工位中没有 ${h}`);
+    }
+    const result = await api.cli(['attention', 'show', project, h]);
     if (result && result.ok === false) throw new Error(result.error || '查询失败');
-    return reminderReport(result, p, h);
+    return reminderReport(result, project, h);
   }
 
   async scheduleReview(values) {
@@ -177,14 +252,17 @@ class MintPlugin extends Plugin {
     const source = values || {};
     const home = String(source.home || '').trim();
     const task = String(source.task || '').trim();
-    const id = String(source.id || '').trim();
-    const at = String(source.at || '').trim();
-    const sourceRef = String(source.sourceRef || '').trim();
+    const localRaw = String(source.localAt || source.when || '').trim();
+    const atRaw = String(source.at || '').trim();
     const note = String(source.note || '').trim();
-    for (const [value, label] of [[home, '工位号'], [task, '任务号'], [id, '检查点 ID'],
-      [at, '回看时间（带时区 ISO 时间）'], [sourceRef, '来源引用']]) {
+    for (const [value, label] of [[home, '工位'], [task, '已有任务']]) {
       if (!value) throw new Error(`请填写${label}`);
     }
+    if (!localRaw && !atRaw) throw new Error('请选择当地日期和时间');
+    const at = localRaw ? localDateTimeToIso(localRaw)
+      : (/(?:Z|[+-]\d{2}:\d{2})$/.test(atRaw) ? atRaw : localDateTimeToIso(atRaw));
+    const id = String(source.id || '').trim() || newReviewId();
+    const sourceRef = String(source.sourceRef || '').trim() || `task:${task}`;
     const args = ['mint', 'arm', home, '--task', task, '--id', id, '--at', at,
       '--source-ref', sourceRef];
     if (note) args.push('--note', note);
@@ -194,20 +272,28 @@ class MintPlugin extends Plugin {
     return result;
   }
 
-  openReminderQuery() {
-    if (!this.requireApi()) return;
-    this.openModal(new MintFormModal(this.app, this, {
-      title: '查看工位有效提醒',
-      fields: [
-        { key: 'project', label: '项目号', placeholder: '例如 3002' },
-        { key: 'home', label: '工位号', placeholder: '例如 S032' },
-      ],
-      submitLabel: '查看',
-      onSubmit: async values => {
-        const report = await this.queryReminders(values.project, values.home);
-        this.openReport(report.title, report.text);
-      },
-    }));
+  async openReminderQuery() {
+    const api = this.requireApi();
+    if (!api) return;
+    try {
+      const detected = await api.cli(['install', 'detect']);
+      const homes = projectHomes(detected);
+      if (!Object.keys(homes).length) throw new Error('当前安装没有已登记的工位');
+      this.openModal(new MintFormModal(this.app, this, {
+        title: '查看工位有效提醒',
+        fields: [{
+          key: 'home', label: '工位',
+          options: Object.fromEntries(Object.entries(homes).map(([home, project]) => [home, `${home} · ${project}`])),
+        }],
+        submitLabel: '查看',
+        onSubmit: async values => {
+          const report = await this.queryReminders(values.home, detected);
+          this.openReport(report.title, report.text);
+        },
+      }));
+    } catch (error) {
+      new Notice(`操作未完成：${(error && error.message) || error}`, 7000);
+    }
   }
 
   openReviewForm() {
@@ -215,12 +301,10 @@ class MintPlugin extends Plugin {
     this.openModal(new MintFormModal(this.app, this, {
       title: '给已有任务预约一次回看',
       fields: [
-        { key: 'home', label: '工位号', placeholder: '例如 S032' },
-        { key: 'task', label: '已有任务号', placeholder: '例如 T1' },
-        { key: 'id', label: '检查点 ID', placeholder: '例如 review-1' },
-        { key: 'at', label: '回看时间', placeholder: '2030-01-01T09:00:00+08:00' },
-        { key: 'sourceRef', label: '来源引用', placeholder: 'Works/原稿.md 或 mail:消息号' },
-        { key: 'note', label: '提醒说明（可选）', placeholder: '一句话说明回看时要做什么' },
+        { key: 'home', label: '工位', placeholder: '例如 S032' },
+        { key: 'task', label: '已有任务', placeholder: '例如 T1' },
+        { key: 'localAt', label: '当地日期和时间', inputType: 'datetime-local' },
+        { key: 'note', label: '说明（可选）', placeholder: '一句话说明回看时要做什么' },
       ],
       submitLabel: '预约',
       onSubmit: async values => { await this.scheduleReview(values); },

@@ -25,7 +25,7 @@ from paos_contact import save_native_targets
 from paos_content_watch import ContentWatcher, single_watcher
 from paos_installation import write_installation_descriptor
 from paos_mint import arrange
-from paos_todo import render_todo
+from paos_todo import read_todo, render_todo
 import paos_wake_delivery
 
 
@@ -166,6 +166,28 @@ class MintPluginServiceTests(unittest.TestCase):
         }, installation_path=self.install)
         self.home_ref = dict(home_kind="project_agent", home_id=self.HOME_ID, project_id="3002",
                              home_path=str(self.home), project_root=str(self.project))
+
+    def test_original_cli_accepts_plugin_generated_id_and_default_task_source(self):
+        result = subprocess.run([
+            sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "paos.py"),
+            "--installation-file", str(self.install), "--json",
+            "mint", "arm", self.HOME_ID, "--task", "RUN",
+            "--id", "review-20261226-120000-abcd",
+            "--at", "2030-01-01T09:00:00+08:00",
+            "--source-ref", "task:RUN",
+            "--note", "确认进度",
+        ], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["ok"], receipt["task_id"], receipt["checkpoint_id"]),
+                         (True, "RUN", "review-20261226-120000-abcd"))
+        point = read_todo(self.home / "TODO.md")["tasks"][0]["checkpoints"][0]
+        self.assertEqual(point["id"], "review-20261226-120000-abcd")
+        self.assertEqual(point["at"], "2030-01-01T09:00:00+08:00")
+        self.assertEqual(point["source_ref"], "task:RUN")
+        self.assertEqual(point["note"], "确认进度")
+        self.assertIs(point["armed"], True)
+        self.assertIs(point["cancelled"], False)
 
     def wait_until(self, predicate, timeout=8.0):
         deadline = time.monotonic() + timeout
