@@ -471,6 +471,8 @@ module.exports=function mount(root,api){
    return intent(view.body,source)
  }
  async function preview(pid,ref,base='',scope=null,compare=false){
+   // These buttons are explicit user clicks. Vault navigation is not a Works file.
+   if(/^obsidian:/i.test(ref))return api.open({url:ref})
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
    let onRecorded

@@ -28,7 +28,9 @@ def run(root,browser):
     draft.write_text('先看分镜',encoding='utf8')
     deliver(reader.data,home,task_id='copy',operation='intent-first',artifacts=['Works/topic.md'],
             intents=['Works/意图.md'],result='确认分镜',next_action='改稿',waiting='',current=False)
-    draft.write_text('# 短片\n**当前共识** 再核镜头\n## 先定分镜\n> 留下背影\n保留第一镜。\n## 改转场\n> 慢一点\n已调整。',encoding='utf8')
+    lite='obsidian://paoe-lite?vault=Demo-Lite&focus=S901%2FT1'
+    home_url='obsidian://open?vault=Demo%20Project&file=Works%2F%E8%AF%95.md%23part'
+    draft.write_text('# 短片\n**当前共识** 再核镜头\n## 先定分镜\n> 留下背影\n保留第一镜。\n## 改转场\n> 慢一点\n已调整。\n[回到笔记]('+home_url+')',encoding='utf8')
     host=root/'test.html'
     host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh;user-select:none"></div></body>')
     p=browser.new_page(offline=True,viewport=dict(width=1440,height=900))
@@ -63,7 +65,9 @@ def run(root,browser):
        const load=name=>{const mod={};Function('module',files[name])(mod);return mod.exports}
        const shadow=document.querySelector('#root').attachShadow({mode:'open'})
        const style=document.createElement('style');style.textContent=files['style.css']+files['card.css'];shadow.append(style)
-       window.board=load('canvas.js')(shadow,{cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
+       window.opened=[]
+       const open=load('open.js')({openExternal:async url=>opened.push(url)})
+       window.board=load('canvas.js')(shadow,{open,cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
        board.update(snap)
     }""",dict(files=files,snap=snap))
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
@@ -95,9 +99,13 @@ def run(root,browser):
         p.evaluate('window.getSelection().removeAllRanges()')
     # Obsidian prevents selection on the host. Both preview types must opt back in.
     (root/'项目 2101/Works/sample.txt').write_text('原文可以直接摘录',encoding='utf8')
-    (root/'项目 2101/Works/topic.md').write_text('正文可以直接摘录\n[阅读文本](sample.txt)',encoding='utf8')
+    (root/'项目 2101/Works/topic.md').write_text('正文可以直接摘录\n[阅读文本](sample.txt)\n**[定位作品]('+lite+')**',encoding='utf8')
     card.get_by_text('topic.md ↗',exact=True).click()
     check_copy(p.locator('.reading article .line').first,preview=True)
+    assert p.evaluate('opened')==[]
+    p.get_by_text('定位作品',exact=True).click()
+    expect(p.locator('.alert')).to_be_empty()
+    assert p.evaluate('opened')==[lite]
     p.get_by_text('阅读文本',exact=True).click()
     check_copy(p.locator('.panel article pre').first,preview=True)
     p.get_by_text('关闭',exact=True).click()
@@ -115,6 +123,8 @@ def run(root,browser):
     history=p.locator('.reading>details')
     expect(history.locator('.intent')).to_have_count(3)
     expect(history).to_contain_text('再核镜头')
+    history.get_by_text('回到笔记',exact=True).first.click()
+    assert p.evaluate('opened')==[lite,home_url]
     composer=p.locator('.reading .comment')
     field=composer.get_by_role('textbox',name='作品批注')
     expect(composer.locator('.audience input:checked')).to_have_count(0)
