@@ -73,8 +73,13 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         args = (self.f.data, self.home, self.session, self.session)
         report_native(*args, "active", "one")
-        self.assertEqual(self.send("held")["reminders"][0]["state"], "deferred")
+        held = self.send("held")["reminders"][0]
+        self.assertEqual(held["state"], "deferred")
         report_native(*args, "ended_error", "one")
+        view = self.f.call("mint", "presence-status", self.home, "--reminders")[1]
+        self.assertEqual(view["presence"]["state"], "ended_error")
+        self.assertEqual(view["deferred"], [dict(reminder_key="mail:held", request_id=held["request_id"])])
+        self.assertNotIn("Original business input", str(view))
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as wake:
             MintRunner(self.f.install).step()
             wake.assert_not_called()

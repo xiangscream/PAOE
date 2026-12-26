@@ -298,6 +298,15 @@ def _read_acknowledgements(installation, home_ref, source_refs):
     return facts
 
 
+def deferred_ids(db, home):
+    """Use the pending index without returning delivery contents or history."""
+    if db is None or not _has_table(db, "delivery_ledger"):
+        return []
+    return [dict(row) for row in db.execute(
+        """SELECT reminder_key, request_id FROM delivery_ledger
+           WHERE home=? AND json_extract(receipt,'$.state')='deferred' ORDER BY rowid""", (home,))]
+
+
 def deferred_mail(data, installation, homes, paused, only_home=None):
     """Resume the original unsubmitted reminder only after reported sleep.
 

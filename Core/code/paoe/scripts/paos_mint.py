@@ -108,6 +108,61 @@ def sleep_turn_key(session, generation):
     return 'sleep-turn:' + pack([session, generation])
 
 
+def timer_key(task, point):
+    return pack(['at', task['id'], point['id']])
+
+
+def filter_pending_points(db, home, tasks):
+    """Read only the exact timer keys in this TODO. Never edit the original points.
+
+    Active Homes leave no attempt until submission. A native busy refusal, in
+    contrast, already has a receipt and is not an automatic retry.
+    """
+    keys = {timer_key(task, p) for task in tasks for p in task['checkpoints'] if not p['cancelled']}
+    if keys and db is not None and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_runs'").fetchone():
+        for row in db.execute("""SELECT checkpoint_id FROM mint_runs
+                                 WHERE target_home=? AND checkpoint_id IN
+                                 (SELECT value FROM json_each(?))""", (home, pack(sorted(keys)))):
+            keys.remove(row[0])
+    for task in tasks:
+        task['checkpoints'] = [p for p in task['checkpoints'] if timer_key(task, p) in keys]
+
+
+def reminder_status(installation, data, home):
+    """Read one Home's open appointments and queue identifiers without consuming them."""
+    from paos_presence import read_record, registered_target
+    from paos_sleep_mail import waiting_for
+    from paos_wake_delivery import deferred_ids
+    from paos_workstation import posix_windows_drive_locator
+
+    who = home['home_id']
+    doc = home_todo(home)
+    fields = ('id', 'title', 'state', 'waiting', 'source_refs', 'checkpoints', 'notify_after')
+    tasks = [{field: task[field] for field in fields} for task in doc['tasks']
+             if task['state'] not in {'done', 'cancelled'}]
+    ids = [ref[5:] for ref in doc['current']['context_refs'] if ref.startswith('task:')]
+    focus = next((task['id'] for task in tasks if ids == [task['id']]), '')
+    target = registered_target(installation, home) or {}
+    session = target.get('session_id')
+    stop = target.get('stop_file')
+    stopped = bool(session and stop and Path(posix_windows_drive_locator(stop)).exists())
+    pause = data / 'mint-paused' / who
+    try:
+        reason = pause.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        reason = None
+    # A single snapshot keeps the generation and both queues consistent.
+    with read_changes_db(data) as db:
+        if db is not None:
+            db.execute('BEGIN')
+        filter_pending_points(db, who, tasks)
+        return dict(ok=True, home=who, focus=focus, tasks=tasks, bound=bool(session),
+                    presence=read_record(db, who, session) if session else None,
+                    mint_paused=reason, stopped=stopped,
+                    deferred=deferred_ids(db, who), sleep_mail_pending=waiting_for(db, who))
+
+
 def sleep_status(data, home, session):
     from paos_presence import read_record
 
@@ -420,7 +475,7 @@ class MintRunner:
             for task in doc['tasks']:
                 for p in task['checkpoints']:
                     if p['armed'] and datetime.fromisoformat(p['at']) <= now:
-                        yield owner, pack(['at', task['id'], p['id']]), p['source_ref'], task['id'], p['cancelled'], ''
+                        yield owner, timer_key(task, p), p['source_ref'], task['id'], p['cancelled'], ''
                 for item in task['notify_after']:
                     when, source = item['when'], item['source_ref']
                     matched = []
@@ -877,6 +932,8 @@ def add_parser(sub):
     clear_gate.add_argument('--task', required=True)
     presence_status = commands.add_parser('presence-status', help='Read the bound session state and last automatic attempt')
     presence_status.add_argument('home')
+    presence_status.add_argument('--reminders', action='store_true',
+                                 help='只读本工位在办任务、预约与待收编号，无需绑定会话')
     closeout_status = commands.add_parser('closeout-status', help='Read persisted TODO closeout events and delivery outcomes')
     closeout_status.add_argument('home')
     node = commands.add_parser('node-register', help='Register an explicit business checkpoint')
@@ -935,8 +992,10 @@ def execute(args: Namespace, installation: Path) -> dict[str, Any]:
     if args.mint_command == 'presence-status':
         from paos_presence import bound_target
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
-        target = bound_target(installation, home)
         data = effective_data_root(load_installation_descriptor(installation))
+        if args.reminders:
+            return reminder_status(installation, data, home)
+        target = bound_target(installation, home)
         return {'ok': True, 'home': home['home_id'],
                 **sleep_status(data, home['home_id'], target['session_id'])}
     if args.mint_command in {'reload-register', 'reload-read'}:

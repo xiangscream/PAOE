@@ -51,6 +51,29 @@ class SleepMailTests(unittest.TestCase):
         self.wake.assert_not_called()
         return rows
 
+    def test_reminders_read_only_the_selected_incoming_queue(self):
+        def view(who):
+            return self.f.call('mint', 'presence-status', who, '--reminders')[1]
+
+        self.register(text='private text')
+        self.register(self.b, self.a, 'reverse')
+        self.f.call('mint', 'pause', self.b, '--reason', 'maintenance')
+        self.stop.touch()
+        result = view(self.b)
+        self.assertEqual(result['sleep_mail_pending'], [dict(sender=self.a, mid='deferred', generation=1)])
+        self.assertTrue(result['bound'])
+        self.assertTrue(result['stopped'])
+        self.assertEqual(result['mint_paused'], 'maintenance')
+        self.assertNotIn('private text', json.dumps(result))
+        self.assertEqual(view(self.b), result)
+        self.assertIsNone(view(self.a)['mint_paused'])
+        self.assertEqual(view(self.a)['sleep_mail_pending'][0]['mid'], 'reverse')
+        self.status('cancel')
+        self.assertEqual(view(self.b)['sleep_mail_pending'], [])
+        with sleep.changes_db(self.f.data) as db:
+            db.execute("UPDATE sleep_mail SET state='sending' WHERE mid='reverse'")
+        self.assertEqual(view(self.a)['sleep_mail_pending'], [])
+
     def test_native_model_error_is_not_permission_to_send(self):
         session = self.targets[self.b]['session_id']
 

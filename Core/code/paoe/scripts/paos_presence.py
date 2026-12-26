@@ -7,13 +7,17 @@ from paos_content import changes_db, pack, read_changes_db
 from paos_phase_stop import executable_tasks
 
 
-def bound_target(installation, home):
-    """Resolve the same registered Contact used by native reminders."""
+def registered_target(installation, home):
+    """Look up the Contact without requiring a native session for read-only views."""
     from paos_contact import load_native_targets
     from paos_wake_delivery import target_for_home
     targets = load_native_targets(Path(home['project_root'] or home['home_path']),
                                   installation_path=installation) or {}
-    target = target_for_home(targets, home['home_id'], installation)
+    return target_for_home(targets, home['home_id'], installation)
+
+
+def bound_target(installation, home):
+    target = registered_target(installation, home)
     if not isinstance(target, dict) or not target.get('session_id'):
         raise ValueError('本人原生会话尚未绑定')
     return target

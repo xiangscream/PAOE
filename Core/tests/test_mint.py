@@ -342,6 +342,62 @@ class MintTests(unittest.TestCase):
         self.assertEqual(runner.step(self.now + timedelta(hours=1))[0]['status'], 'submitted')
         self.wake.assert_called_once()
 
+    def test_reminder_view_filters_attempts_not_pending_busy_waits(self):
+        from paos_presence import report_native
+        from paos_data_paths import contact_store_path
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'dsh', 'session_id': 'one'}}))
+
+        def ids():
+            view = self.f.call('mint', 'presence-status', self.ident, '--reminders')[1]
+            return [p['id'] for p in view['tasks'][0]['checkpoints']]
+
+        for name, accepted in [('sent', True), ('unknown', None), ('refused', False)]:
+            self.point(name)
+            self.wake.return_value = {'accepted': accepted}
+            self.runner().step(self.now)
+        self.point('paused')
+        self.runner(paused=[self.ident]).step(self.now)
+        self.point('cancelled')
+        arrange(self.home, 'RUN', ident='cancelled', cancel=True)
+        report_native(self.f.data, self.ident, 'one', 'one', 'active', 'busy')
+        self.point('due')
+        self.point('future', at=self.now + timedelta(hours=2))
+        self.point('plan', on='stage')
+        self.runner().step(self.now)
+        path = self.path / 'TODO.md'
+        before = path.read_bytes()
+        self.assertEqual(ids(), ['due', 'future', 'plan'])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.wake.call_count, 3)
+
+    def test_unbound_reminders_exclude_closed_tasks_and_body(self):
+        from paos_content import db_path
+        self.put([dict(id='RUN', title='Review', state='waiting', waiting='Reply', body='private draft'),
+                  dict(id='OLD', title='Done', state='done', result='finished')])
+        self.point()
+        path = self.path / 'TODO.md'
+        doc = read_todo(path)
+        doc['current']['context_refs'] = ['task:RUN']
+        write_todo(path, render(doc))
+        before = path.read_bytes()
+        database = db_path(self.f.data)
+        existed = database.exists()
+        result = self.f.call('mint', 'presence-status', self.ident, '--reminders')[1]
+        self.assertFalse(result['bound'])
+        self.assertIsNone(result['presence'])
+        self.assertEqual(result['focus'], 'RUN')
+        task, = result['tasks']
+        self.assertEqual(set(task), {'id','title','state','waiting','source_refs','checkpoints','notify_after'})
+        self.assertEqual(task['checkpoints'][0]['id'], 'P1')
+        self.assertNotIn('private draft', str(result))
+        self.assertEqual(result['deferred'], [])
+        self.assertEqual(result['sleep_mail_pending'], [])
+        self.assertEqual(database.exists(), existed)
+        self.assertEqual(path.read_bytes(), before)
+        self.f.call('mint', 'presence-status', self.ident, ok=False)
+
     def test_error_before_delivery_keeps_due_point_for_later_clean_turn(self):
         from paos_data_paths import contact_store_path
         from paos_presence import report_native
