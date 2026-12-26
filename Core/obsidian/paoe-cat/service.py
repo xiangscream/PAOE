@@ -37,7 +37,8 @@ def _serve(
 ) -> None:
     """Serve one CAT instance on ``port``; isolated tests pass a free port."""
     installation = Path(installation)
-    data_root = Path(data) / "cat" / "roundtable"
+    # Keep the existing desktop archive through the change of service owner.
+    data_root = Path(data) / "runtime" / "cat" / "roundtable"
     cli = str(installation.parent / "bin" / "paos.cmd")
     endpoint = [f"http://{host}:{port}"]
 
@@ -59,7 +60,7 @@ def _serve(
                 stop.wait()
                 signal.sendall(b".")
 
-            waiter=threading.Thread(target=signal_close, name="paoe-cat-stop", daemon=True)
+            waiter = threading.Thread(target=signal_close, name="paoe-cat-stop", daemon=True)
             waiter.start()
             try:
                 while True:

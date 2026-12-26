@@ -213,12 +213,26 @@ class CatServiceTests(unittest.TestCase):
         self.assertFalse(thread.is_alive(), "service did not stop")
         self.assertFalse(errors, errors)
 
+    def test_existing_desktop_rooms_are_opened_in_place(self):
+        """A plugin upgrade must reopen the desktop archive, not start a second history."""
+        previous = self.data / "runtime" / "cat" / "roundtable"
+        desktop = SERVICE.build_service(previous, "")
+        desktop.create_room({"id": "room-original", "title": "接替旧服务"})
+        stop, thread, _, errors = self.start()
+        try:
+            status, result = http_json(self.port, "GET", "/api/rooms")
+            self.assertEqual(status, 200)
+            self.assertEqual([room["id"] for room in result["rooms"]], ["room-original"])
+            self.assertFalse((self.data / "cat").exists())
+        finally:
+            self.stop(stop, thread, errors)
+
     def test_start_stop_restart_history_and_no_duplicate_port(self):
         stop, thread, ready_calls, errors = self.start()
         try:
             expected = f"http://127.0.0.1:{self.port}"
             self.assertEqual(ready_calls, [{"endpoint": expected}])
-            self.assertTrue((self.data / "cat" / "roundtable" / "rooms").is_dir())
+            self.assertTrue((self.data / "runtime" / "cat" / "roundtable" / "rooms").is_dir())
             status, health = http_json(self.port, "GET", "/health")
             self.assertEqual(status, 200)
             self.assertEqual(health, {"ok": True, "service": "roundtable"})
@@ -289,8 +303,8 @@ class CatServiceTests(unittest.TestCase):
         finally:
             self.stop(stop, thread, errors)
 
-        # The listener released its port and the history file is under data/cat/roundtable.
-        self.assertTrue((self.data / "cat" / "roundtable" / "rooms" / f"{room_id}.json").is_file())
+        # The listener released its port and the history file is under data/runtime/cat/roundtable.
+        self.assertTrue((self.data / "runtime" / "cat" / "roundtable" / "rooms" / f"{room_id}.json").is_file())
         with self.assertRaises(OSError):
             http_json(self.port, "GET", "/health")
 
