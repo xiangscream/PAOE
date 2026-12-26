@@ -90,21 +90,21 @@ class PlanTests(unittest.TestCase):
         self.team.update(roles_receipt=self.id, revision=2)
         self.role["approved"] = True
         resolve = self.homes.__getitem__
-        self.assertEqual(plan_view(home, "S042", task)["plan"]["version"], self.scope["version"])
-        for approved in (self.legacy_scope(), self.scope):
-            with self.subTest(version=approved["version"]):
-                self.team["plan"] = approved
-                request = dict(owner="S042", task="T1", version=approved["version"])
-                current, _ = decision_subject("open-plan", request, resolve, self.client, approved=approved)
-                self.assertEqual(current, approved)
-                self.assertEqual(live_role(self.client, "room1", "S063", resolve)[1], self.role)
-                original = self.plan.read_bytes()
-                self.plan.write_text("## Scope\nDifferent goal", encoding="utf8")
-                with self.assertRaisesRegex(ValueError, "S063"):
-                    live_role(self.client, "room1", "S063", resolve)
-                with self.assertRaises(ValueError):
-                    decision_subject("open-plan", request, resolve, self.client, approved=approved)
-                self.plan.write_bytes(original)
+        approved = self.legacy_scope()
+        self.assertEqual(self.scope, approved)
+        self.assertEqual(plan_view(home, "S042", task)["plan"]["title"], "A clearer label")
+        request = dict(owner="S042", task="T1", version=approved["version"])
+        current, _ = decision_subject("open-plan", request, resolve, self.client, approved=approved)
+        self.assertEqual(current, approved)
+        self.plan.write_text("## Scope\nDifferent goal", encoding="utf8")
+        with patch("paos_team.task_snapshot", side_effect=AssertionError("owner read")), \
+             patch("paos_team._plan_text", side_effect=AssertionError("plan read")):
+            self.assertEqual(live_role(self.client, "room1", "S063")[1], self.role)
+        with self.assertRaises(ValueError):
+            decision_subject("open-plan", request, resolve, self.client, approved=approved)
+        self.team["plan"] = dict(self.scope, members=["S042"])
+        with self.assertRaises(ValueError):
+            live_role(self.client, "room1", "S063")
 
     def test_roster_changes_affect_removed_member_not_continuing_role(self):
         home = self.homes["S042"]
@@ -112,13 +112,13 @@ class PlanTests(unittest.TestCase):
         self.role["approved"] = True
         resolve = self.homes.__getitem__
         propose(home, "S042", "T1", "plan.md#Scope", ["S042", "S063", "S064"], "owner")
-        live_role(self.client, "room1", "S063", resolve)
+        enroll(self.homes["S063"], "S063", "room1", "T1", self.client, resolve)
         propose(home, "S042", "T1", "plan.md#Scope", ["S042"], "owner")
         with self.assertRaisesRegex(ValueError, "S063"):
-            live_role(self.client, "room1", "S063", resolve)
+            enroll(self.homes["S063"], "S063", "room1", "T1", self.client, resolve)
         propose(home, "S042", "T1", "plan.md#Scope", ["S042", "S063"], "human_confirm")
         with self.assertRaisesRegex(ValueError, "验收方式"):
-            live_role(self.client, "room1", "S063", resolve)
+            enroll(self.homes["S063"], "S063", "room1", "T1", self.client, resolve)
 
     def test_generic_task_data_or_arbitrary_approved_flag_cannot_issue_a_receipt(self):
         args = {"owner": "S042", "task": "T1", "version": self.scope["version"], "approved": True}
@@ -278,4 +278,4 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(doc["current"]["objective"], "My existing responsibility")
         self.plan.write_text("## Scope\nAltered goal", encoding="utf8")
         with self.assertRaises(ValueError):
-            live_role(self.client, "room1", "S063", self.homes.__getitem__)
+            enroll(home, "S063", "room1", "T1", self.client, self.homes.__getitem__)
