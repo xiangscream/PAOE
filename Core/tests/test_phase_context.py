@@ -258,6 +258,25 @@ class ContextReadTests(unittest.TestCase):
         self.assertNotIn("S903", active)
         self.assertIn("S9020", team)
 
+    def test_recovery_never_infers_staff_from_task_or_legacy_id(self):
+        from paos_context import _structured_refs
+        raw = ["assign:rooter-001/T-S901-pilot", "assign:3002-s002/job-S903"]
+        direct = "assign:S902/T-S907"
+        self.assertEqual(_structured_refs(raw + [direct]), ([("S902", direct)], raw))
+
+    def test_recovery_only_uses_summary_and_two_trailing_journal_sections(self):
+        from paos_context import _linked_task_texts
+        (self.root / "journal.md").write_text(
+            "S901 summary\n## old\nS902 past\n## recent\nS903 copy\n## last\nS904 edit",
+            encoding="utf8")
+        texts, missing = _linked_task_texts("[journal](journal.md)", self.home, self.root)
+        self.assertFalse(missing)
+        self.assertNotIn("S902", texts[0])
+        for staff in ("S901", "S903", "S904"):
+            self.assertIn(staff, texts[0])
+        selected, _ = _linked_task_texts("[old](journal.md#old)", self.home, self.root)
+        self.assertEqual(selected, ["## old\nS902 past"])
+
     def test_recovery_only_structured_assignments_are_agreements(self):
         from paos_todo import parse_todo
 

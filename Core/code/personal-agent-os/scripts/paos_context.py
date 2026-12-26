@@ -22,7 +22,7 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NON_GUIDANCE_PAGES = {"readme.md", "system-overview.md", "migration-map.md", "extensions.md"}
 
 
-def guidance_text(text, section="", *, ssot_only=False, original=False):
+def guidance_text(text, section="", *, ssot_only=False, original=False, journal=False):
     """Select an original section and, in marked documents, its rule blocks."""
     headings, blocks = [], []
     fence = None
@@ -52,6 +52,12 @@ def guidance_text(text, section="", *, ssot_only=False, original=False):
     else:
         start, end = 0, len(lines)
     if original:
+        if journal and not section:
+            # An unanchored journal has a lead and appended level-two entries.
+            # Never promote an entire change history into recovery contacts.
+            entries = [i for i, level, _ in headings if level == 2]
+            if len(entries) > 2:
+                return "".join(lines[:entries[0]] + lines[entries[-2]:]).rstrip()
         return "".join(lines[start:end]).rstrip()
     if not blocks and not (fence and fence[2]):
         if ssot_only:
@@ -243,13 +249,10 @@ def _linked_task_texts(text, home_path, project=None):
             if path.suffix.lower() not in {".md", ".txt"} or path.stat().st_size > 2_000_000:
                 continue
             body = path.read_text(encoding="utf-8-sig")
-            if anchor:
-                try:
-                    body = guidance_text(body, unquote(anchor), original=True)
-                except ValueError:
-                    missing.append(raw)
-                    continue
-            texts.append(body)
+            try:
+                texts.append(guidance_text(body, unquote(anchor), original=True, journal=True))
+            except ValueError:
+                missing.append(raw)
         except (OSError, UnicodeError):
             missing.append(raw)
     return texts, missing
@@ -260,11 +263,10 @@ def _structured_refs(refs):
     contracts, raw = [], []
     for ref in refs:
         if ref.startswith(("assign:", "team-member:")):
-            value = ref.split(":", 1)[1]
-            staff = _staff_in_heading(value) or (
-                match.group(0) if (match := _STAFF_REF.search(value)) else ""
-            )
-            if staff:
+            # Only the assignee segment names a person. A legacy Home suffix
+            # and the task title are not staff numbers.
+            staff = ref.split(":", 1)[1].partition("/")[0]
+            if _STAFF_REF.fullmatch(staff):
                 contracts.append((staff, ref))
             else:
                 raw.append(ref)
@@ -301,16 +303,6 @@ def _team_context(home, staff_number, project, guide_root, task_texts, invalid_l
         contract_staff.setdefault(staff, []).append(ref)
     contract_names = set(contract_staff)
 
-    def context_for(staff):
-        contexts = []
-        for text in task_texts:
-            for raw in text.splitlines():
-                if staff in _staff_line_refs(raw):
-                    context = " ".join(raw.strip().split())
-                    if context and context[:300] not in contexts:
-                        contexts.append(context[:300])
-        return "；".join(contexts[:2]) or "任务正文提及"
-
     def profile_line(staff, *, label, reference):
         profile = profiles.get(staff)
         if not profile:
@@ -335,16 +327,20 @@ def _team_context(home, staff_number, project, guide_root, task_texts, invalid_l
     else:
         lines.append("（本任务无结构化分工记录）")
 
-    mentions = []
+    mentions = {}
     for text in task_texts:
         for raw in text.splitlines():
             for staff in _staff_line_refs(raw):
-                if staff != staff_number and staff not in contract_names and staff not in mentions:
-                    mentions.append(staff)
+                if staff == staff_number or staff in contract_names:
+                    continue
+                contexts = mentions.setdefault(staff, [])
+                context = " ".join(raw.split())[:300]
+                if len(contexts) < 2 and context not in contexts:
+                    contexts.append(context)
     lines.append("普通提及（仅实职、状态与出处，不作派工）：")
     if mentions:
         for staff in mentions:
-            lines.append(profile_line(staff, label="提及出处", reference=context_for(staff)))
+            lines.append(profile_line(staff, label="提及出处", reference="；".join(mentions[staff])))
     else:
         lines.append("（无）")
 
@@ -642,7 +638,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         if locator in task_source_refs and len(documents) > before:
             document = documents[-1]
             if document["kind"] == "input":
-                task_input_texts.append(document["body"])
+                task_input_texts.append(guidance_text(document["body"], original=True, journal=not anchor))
 
     if not turn and not rooter:
         linked_texts, linked_missing = (
