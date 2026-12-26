@@ -132,7 +132,15 @@ def check_reconnect(plugins, env):
     ), cwd=root, timeout=45, check=True)
     launcher = cli('install', 'connect', vault)['cli']
     cli('project', 'register', '3003', '--root', project, '--coordinator', 'S842')
-    cli('workstation', 'init', '3003', 'S842')
+    cli('workstation', 'init', '3003', 'S842', '--prepare-project')
+    cli('project', 'home-add', '3003', 'S843')
+    cli('workstation', 'init', '3003', 'S843', '--prepare-project', '--role', '校对原文')
+    for staff in ('S842', 'S843'):
+        cli('orient', '3003', staff, '--read')
+        if cli('context', 'read', staff, '--reason', 'resume')['missing']:
+            raise ValueError('New workstation cannot read its project')
+    if list(project.rglob('*.py')):
+        raise ValueError('The project should not contain copies of the program')
     home = project / 'Workstations/S842'
     entry = (home / 'ENTRY.md').read_text('utf8')
     command = re.search(r'```powershell\n([^\n]+)', entry)

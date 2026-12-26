@@ -44,6 +44,11 @@ async function testEntry(plugins) {
   const info = await target.cli(['install', 'detect'])
   assert.equal(info.configured, true)
   assert.deepEqual(info.projects, {})
+  const { readFileSync } = fs
+  const memory = readFileSync(path.join(vault, '记忆.md'), 'utf8')
+  assert.ok(decodeURIComponent(memory).includes(path.join(folder, 'EXM', '总览.base').replaceAll('\\', '/')))
+  assert.ok(!memory.includes('vault=EXM'))
+  assert.ok(fs.existsSync(path.join(vault, 'Learning/GLOSSARY.md')))
   workspace.on('paoe:core', api => { target = api })
   plugin.onunload()
   assert.equal(target, null)

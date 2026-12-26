@@ -17,7 +17,8 @@ PLUGINS = ('paoe-core', 'paoe-mint', 'paoe-cat', 'system-board', 'paoe-dot')
 PYTHON_URL = 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip'
 PYTHON_SHA256 = '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
 CORE_FILES = {'CAT/README.md', 'rooter/README.md', '.paoe-system-vault', 'VERSION',
-              'Core/obsidian/memory/总览.base', 'LICENSE'}
+              'Core/obsidian/memory/总览.base', 'LICENSE',
+              'Learning/ROADMAP.md', 'Learning/GLOSSARY.md'}
 CORE_TREES = ('Core/code/paoe/scripts/', 'Core/code/paoe/adapters/', 'Core/code/paoe/docs/',
               'Guide/', 'Project-Template/')
 

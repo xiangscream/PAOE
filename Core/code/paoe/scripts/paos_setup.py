@@ -1,4 +1,4 @@
-"""新机器只做三件事：识别原来的宿主，放好工作目录，安装一张画板。
+"""由 Obsidian 主体接入本地工位，供同一份安装的插件和命令行使用。
 
 工位仍经 project / workstation 登记。绑定、投递和停止沿 wake。
 这里没有另一份宿主名录、自动群发、定时探测或新的凭据文件。
@@ -126,8 +126,11 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
     )
 
 
-def seed_notes(vault: Path) -> list[str]:
-    """Copy new-user materials once. A vault can already contain unrelated notes."""
+def seed_notes(vault: Path, workspace: Path) -> list[str]:
+    """Resolve cross-vault links once, on first use. Leave personal notes in place."""
+    from urllib.parse import quote
+
+    locations = {"System": vault, "EXM": workspace / "EXM", "Libraries": workspace / "Libraries"}
     names = [
         Path(name)
         for name in (
@@ -140,6 +143,8 @@ def seed_notes(vault: Path) -> list[str]:
             "UPGRADE.md",
             ".paoe-system-vault",
             "rooter/README.md",
+            "Learning/ROADMAP.md",
+            "Learning/GLOSSARY.md",
         )
     ]
     for directory in ("Guide", "Project-Template", "CAT"):
@@ -153,7 +158,15 @@ def seed_notes(vault: Path) -> list[str]:
         target = vault / name
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(RELEASE / name, target)
+            text = (RELEASE / name).read_text(encoding="utf-8")
+            # The note after &file= is URI-encoded already. Resolve only the prefix:
+            # on one computer two different folders may both be called EXM.
+            for key, root in locations.items():
+                text = text.replace(
+                    f"obsidian://open?vault={key}&file=",
+                    "obsidian://open?path=" + quote(root.as_posix() + "/", safe=""),
+                )
+            target.write_text(text, encoding="utf-8", newline="\n")
             created.append(name.as_posix())
     return created
 
@@ -230,7 +243,7 @@ def create_workspace(installation: Path, folder: Path, *, vault: Path | None = N
     system = vault or system
     for path in (system, library, memory, data, root / "Projects"):
         path.mkdir(parents=True, exist_ok=True)
-    seed_notes(system)
+    seed_notes(system, root)
     shutil.copyfile(RELEASE / "Core/obsidian/memory/总览.base", memory / "总览.base")
     (memory / "HOME.md").write_text(
         "# 共同经历\n\n[[总览.base|主题、日期与出处]]\n", encoding="utf-8"
