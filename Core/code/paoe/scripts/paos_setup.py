@@ -280,48 +280,18 @@ def _seed_reconnected_memory(installation: Path, vault: Path, descriptor: dict) 
 
 
 def _migrate_pristine_legacy_catalogs(descriptor: dict) -> None:
-    """Turn only exact 0.4.0 placeholder catalogs into generated catalogs."""
-    import uuid
+    """Reuse normal catalog generation for 0.4.0's unedited starter pages only."""
+    from paos_library import STARTER_CATALOGS, refresh_skill_catalog, refresh_workflow_catalog
 
-    from paos_library import LibraryProblem, refresh_skill_catalog, refresh_workflow_catalog
-
-    placeholders = {
-        "workflow": "# 工作流\n\n[[README|使用说明]]\n",
-        "skill": "# 技能\n\n[[README|使用说明]]\n",
-    }
-    _libraries, workflow, skill = _registered_library_roots(descriptor)
-    for root, kind, refresh in (
-        (workflow, "workflow", refresh_workflow_catalog),
-        (skill, "skill", refresh_skill_catalog),
-    ):
+    _, workflow, skill = _registered_library_roots(descriptor)
+    for root, kind, refresh in ((workflow, "workflow", refresh_workflow_catalog),
+                                (skill, "skill", refresh_skill_catalog)):
         if root is None:
             continue
         target = root / "CATALOG.md"
-        if target.is_symlink() or not target.is_file():
-            continue
-        try:
-            text = target.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        if text != placeholders[kind]:
-            continue
-        staging = target.with_name(f".{target.name}.legacy-{uuid.uuid4().hex}")
-        try:
-            target.replace(staging)
-        except OSError:
-            continue
-        try:
-            refresh(root)
-        except (LibraryProblem, OSError):
-            if target.exists() or target.is_symlink():
-                staging.unlink(missing_ok=True)
-            else:
-                try:
-                    staging.replace(target)
-                except OSError:
-                    pass
-            continue
-        staging.unlink(missing_ok=True)
+        if target.is_file() and not target.is_symlink():
+            if target.read_bytes() in STARTER_CATALOGS[kind]:
+                refresh(root)
 
 
 def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> dict:
