@@ -255,10 +255,10 @@ def _restore_snapshot(vault: Path, backup: Path, manifest: dict[str, Any]) -> tu
     return restored, removed
 
 
-def _enabled_in_settings(vault: Path) -> bool:
+def _enabled_in_settings(config_dir: Path) -> bool:
     """Read the existing Obsidian enabled-plugin list; never write it."""
     try:
-        data = json.loads((vault / ".obsidian" / "community-plugins.json").read_text(encoding="utf-8-sig"))
+        data = json.loads((config_dir / "community-plugins.json").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return False
     return isinstance(data, list) and PLUGIN_ID in data
@@ -305,12 +305,10 @@ def read_installed(vault: Path, plugin_dir: Path) -> dict[str, Any]:
             + _placement_message(plugin_dir.resolve())
         )
     resolved = plugin_dir.resolve()
-    files = sorted(
-        path.relative_to(plugin_dir).as_posix()
-        for path in plugin_dir.rglob("*")
-        if path.is_file() and not path.is_symlink()
-    )
-    enabled = _enabled_in_settings(vault)
+    # The plugin may live under a custom settings directory. Read that list,
+    # not a second copy in the default directory or the user's archived reviews.
+    files = sorted(path.name for path in plugin_dir.iterdir() if path.is_file())
+    enabled = _enabled_in_settings(plugin_dir.parent.parent)
     return {
         "ok": True,
         "action": "reused",
@@ -382,7 +380,7 @@ def install(vault: Path, source: Path, backup: Path) -> dict[str, Any]:
             except BaseException as restore_error:
                 raise RuntimeError("安装写入失败且自动还原失败：" + str(error)) from restore_error
             raise
-    enabled = _enabled_in_settings(vault)
+    enabled = _enabled_in_settings(plugin_dir.parent.parent)
     return {
         "ok": True,
         "action": action,

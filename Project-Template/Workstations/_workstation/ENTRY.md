@@ -23,7 +23,7 @@ version: 28
 | --- | --- |
 | 当前目标、下一步与成果记录 | [本人 TODO](TODO.md) |
 | 项目当前业务口径与同事分工 | [INDEX](../../INDEX.md) · [TEAM 本人条目](../../TEAM.md#{{staff_anchor}}) · {{project_history_link}} |
-| 来信原文与通知处理状态 | [Mailbox](mailbox/) · `paos inbox` / `mail read` |
+| 来信原文与通知处理状态 | `mailbox/` · `paos inbox` / `mail read` |
 | 唤醒、CAT 开房、Libraries 与 EXM 命令速查 | {{guide_index_link}} · {{ops_link}} |
 | 查相似经历与旧决定 | [共同背景与 EXM 检索入口](../../AGENTS.md#共同经历) |
 | 查找方法与工具能力 | 从[项目 AGENTS 的 Libraries 入口](../../AGENTS.md#libraries-与工具)找方法和本机工具 |

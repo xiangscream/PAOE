@@ -304,7 +304,7 @@ class InstallBoardTests(unittest.TestCase):
         self.data = self.root / "Data"
         self.data.mkdir()
         self.installation = self.root / "installation.json"
-        self.plugins = self.root / "plugins"
+        self.plugins = self.vault / ".obsidian/plugins"
         self.package = self.plugins / "paoe-core"
         self.package.mkdir(parents=True)
         self.write_descriptor()
@@ -351,7 +351,6 @@ class InstallBoardTests(unittest.TestCase):
         board = self.plugins / "system-board"
         self.write_board(board, "0.7.0", {"canvas.js": b"canvas\n"})
         obs = self.vault / ".obsidian"
-        obs.mkdir()
         (obs / "community-plugins.json").write_text(
             '["existing-plugin","system-board"]', encoding="utf8")
         before = self.snapshot(self.root)
@@ -387,7 +386,7 @@ class InstallBoardTests(unittest.TestCase):
         self.assertEqual(self.snapshot(self.root), before)
 
     def test_package_board_reads_custom_plugin_directory(self):
-        custom = self.root / "自定 插件目录"
+        custom = self.vault / "自定 设置/plugins"
         package = custom / "paoe-core"
         package.mkdir(parents=True)
         board = custom / "system-board"
@@ -405,8 +404,11 @@ class InstallBoardTests(unittest.TestCase):
         self.assertNotIn("decoy.js", result["files"])
         self.assertFalse(result["enabled"])
         self.assertIn("Obsidian", result["enable_hint"])
-        # Enabled comes from the real vault list, not from plugin presence.
+        # A stale opt-in from a different settings directory is irrelevant.
         (self.vault / ".obsidian/community-plugins.json").write_text(
+            '["system-board"]', encoding="utf8")
+        self.assertFalse(self.invoke(package)["enabled"])
+        (custom.parent / "community-plugins.json").write_text(
             '["system-board"]', encoding="utf8")
         result = self.invoke(package)
         self.assertTrue(result["enabled"])
