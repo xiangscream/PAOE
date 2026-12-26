@@ -64,6 +64,11 @@ class Workspace(unittest.TestCase):
         self.assertFalse((self.system / "Core").exists())
         self.assertFalse((self.system / ".obsidian").exists())
         self.assertTrue((self.workspace / "EXM/总览.base").is_file())
+        (self.workspace / "EXM/Topics/test.md").write_text("# 新库\n\n第一段经历", encoding="utf-8")
+        self.assertEqual(
+            self.cli("context", "memory", "经历")["results"][0]["excerpt"], "第一段经历"
+        )
+        self.assertEqual(list(self.system.rglob("*.py")), [])
         project = self.workspace / "Projects/1001"
         project.mkdir()
         self.cli("project", "register", "1001", "--root", project, "--coordinator", "S001")

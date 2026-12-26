@@ -182,6 +182,7 @@ def execute_install(args: argparse.Namespace, installation_path: Path) -> dict[s
                     installation_path,
                     source_root=args.source_root,
                     system_root=args.system_root,
+                    experience_root=args.experience_root,
                     library_roots_config=args.library_roots_config,
                     rooter_home=args.rooter_home,
                     data_root=args.data_root,

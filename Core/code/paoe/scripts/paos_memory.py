@@ -28,7 +28,7 @@ def add_memory_parser(group: argparse._SubParsersAction) -> None:
     """不指定问题时只查主题入口。不要求向量、API 密钥或常驻服务。"""
     command = group.add_parser("memory", help="按主题、日期或问题读共同经历的原件")
     command.add_argument("query", nargs="?", default="")
-    command.add_argument("--project", default="3005", help="经历库登记号")
+    command.add_argument("--project", default="", help="经历库登记号")
     command.add_argument("--view", choices=["all", *VIEWS], default="all")
     command.add_argument("--date", help="按日记文件名查某天，例如 2026-01-10")
     command.add_argument("--limit", type=int, default=5)
@@ -237,8 +237,16 @@ def execute_memory(args: argparse.Namespace, installation: Path) -> dict:
     from paos_registry import ProjectRegistry
     from paos_workstation import posix_windows_drive_locator
 
-    record = ProjectRegistry(installation).read_record(args.project)
-    root = Path(posix_windows_drive_locator(record["root_path"])).resolve()
+    descriptor = load_installation_descriptor(installation)
+    # A new user has an EXM folder before assigning anyone to curate it.
+    # Existing project installations retain their original registered address.
+    if not args.project and descriptor.get("experience_root"):
+        location = descriptor["experience_root"]
+        collection = "personal"
+    else:
+        collection = args.project or "3005"
+        location = ProjectRegistry(installation).read_record(collection)["root_path"]
+    root = Path(posix_windows_drive_locator(location)).resolve()
     if args.date:
         day = date.fromisoformat(args.date)
         path = root / "Daily" / f"{day}.md"
@@ -250,8 +258,8 @@ def execute_memory(args: argparse.Namespace, installation: Path) -> dict:
         )
     if not (args.query or args.exact or args.refresh):
         return dict(ok=True, home=(root / "HOME.md").as_posix(), topics=outline(root))
-    data = effective_data_root(load_installation_descriptor(installation))
-    cache = data / "exm" / f"passages-{args.project}.sqlite3"
+    data = effective_data_root(descriptor)
+    cache = data / "exm" / f"passages-{collection}.sqlite3"
     cache.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(cache)) as db:
         stats = update(db, root, refresh=args.refresh)

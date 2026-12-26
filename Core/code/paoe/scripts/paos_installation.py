@@ -124,6 +124,7 @@ def load_installation_descriptor(path: Path) -> dict[str, Any]:
         "path": str(path),
         "source_root": _stable_path_locator(value.get("source_root"), "source_root"),
         "system_root": _optional_stable_path_locator(value.get("system_root"), "system_root"),
+        "experience_root": _optional_stable_path_locator(value.get("experience_root"),"experience_root"),
         "data_root": _stable_path_locator(value.get("data_root"), "data_root"),
         "library_roots_config": _stable_path_locator(
             value.get("library_roots_config"), "library_roots_config"
@@ -179,6 +180,7 @@ def write_installation_descriptor(
     agent_numbers_config: str | None = None,
     data_root: str | None = None,
     system_root: str | None = None,
+    experience_root: str | None = None,
 ) -> dict[str, Any]:
     path = Path(path)
     existing: dict[str, Any] = {}
@@ -228,10 +230,10 @@ def write_installation_descriptor(
             agent_numbers_config, "agent_numbers_config"
         ),
     }
-    if system_root is None:
-        system_root = existing.get("system_root", "")
-    if system_root:
-        payload["system_root"] = _stable_path_locator(system_root, "system_root")
+    for field,value in (("system_root",system_root),("experience_root",experience_root)):
+        locator = existing.get(field) if value is None else value
+        if locator:
+            payload[field] = _stable_path_locator(locator,field)
     temporary = path.with_name(f"{path.name}.tmp-{uuid.uuid4().hex}")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

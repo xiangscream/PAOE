@@ -75,12 +75,13 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
     targets = {}
     if descriptor["configured"]:
         targets = load_native_targets(PROGRAM, installation_path=installation) or {}
-    server = installation.parent/"runtimes/opencode/RUNTIME.json"
+    server = installation.parent / "runtimes/opencode/RUNTIME.json"
     server_hint = {}
     if server.is_file():
         import json
+
         meta = json.loads(server.read_text("utf-8-sig"))
-        server_hint = {key:meta[key] for key in ("url","auth_file") if key in meta}
+        server_hint = {key: meta[key] for key in ("url", "auth_file") if key in meta}
     hosts = {}
     for runtime in selected or HOSTS:
         command, docs = HOSTS[runtime]
@@ -116,7 +117,9 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
         configured=descriptor["configured"],
         projects=projects,
         opencode_server=server_hint,
-        dsh_receiver=str(Path(os.environ.get("DSH_HOME",Path.home()/".dsh"))/"wake-receiver/receiver.json"),
+        dsh_receiver=str(
+            Path(os.environ.get("DSH_HOME", Path.home() / ".dsh")) / "wake-receiver/receiver.json"
+        ),
         hosts=hosts,
         other=other,
         next="选择本人使用的宿主。沿 wake status 查看绑定，用 wake trigger 只提醒指定原会话，收到对方答复后再判断能否工作。",
@@ -249,6 +252,7 @@ def create_workspace(installation: Path, folder: Path, *, vault: Path | None = N
         installation,
         source_root=str(PROGRAM),
         system_root=str(system),
+        experience_root=str(memory),
         data_root=str(data),
         library_roots_config=str(roots),
         agent_numbers_config=str(numbers),

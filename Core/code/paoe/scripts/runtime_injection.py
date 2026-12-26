@@ -20,6 +20,8 @@ from urllib.error import URLError
 
 from runtime_transports import antigravity, base, codex, dot, dsh, opencode, windows
 from runtime_transports.base import InjectionError, InjectionUncertain
+# Existing Antigravity workstation entry scripts import this name directly.
+from runtime_transports.base import origin as _origin
 from wakeup_native.diagnostics import transport_fields
 
 __all__ = ["InjectionError", "InjectionUncertain", "confirm_submission", "inject", "main"]
