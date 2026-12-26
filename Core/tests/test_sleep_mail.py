@@ -51,6 +51,19 @@ class SleepMailTests(unittest.TestCase):
         self.wake.assert_not_called()
         return rows
 
+    def test_native_model_error_is_not_permission_to_send(self):
+        session = self.targets[self.b]['session_id']
+
+        def presence(state):
+            return self.f.call('mint', 'presence', self.b, '--runtime', 'codex',
+                               '--session', session, '--turn-id', 'original', '--state', state)[1]
+
+        presence('active')
+        self.assertEqual(self.register()['state'], 'waiting')
+        self.assertEqual(presence('ended_error')['state'], 'ended_error')
+        self.assertFalse(self.step())
+        self.assertEqual(self.status()['state'], 'waiting')
+
     def test_both_directions_without_todo_or_wake(self):
         for sender, recipient, mid in [(self.a,self.b,'deferred'), (self.b,self.a,'reverse')]:
             self.assertEqual(self.register(sender,recipient,mid)['state'],'waiting')

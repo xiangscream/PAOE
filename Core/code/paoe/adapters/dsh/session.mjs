@@ -338,13 +338,15 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     const turnId = s.turnId
     s.turnId = undefined
     const reason = event.data.reason?.kind
-    if (reason === 'completed' && turnId !== undefined && !s.muted && !s.blocked) {
+    const end = reason === 'completed' ? 'sleeping'
+      : ['error', 'aborted', 'interrupted'].includes(reason) ? 'ended_error' : undefined
+    if (end && turnId !== undefined && !s.muted && !s.blocked) {
       try {
         if (!await core.stopped(s.contact.stopFile) && states.get(session.id) === s && s.turn === event.data.turn) {
-          await core.presence(s.target, session.id, 'sleeping', turnId)
+          await core.presence(s.target, session.id, end, turnId)
         }
       } catch (error) {
-        ctx.logger.warn('PAOE sleep failed for %s turn %s turnId %s: %s',
+        ctx.logger.warn('PAOE end presence failed for %s turn %s turnId %s: %s',
           s.target.home, event.data.turn, turnId, error.message)
       }
     }

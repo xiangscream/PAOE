@@ -203,6 +203,29 @@ def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
     return True
 
 
+def defer_batch(data, home, points, sleep_node, observed):
+    """Return only this unsent batch to the scheduler after a presence change.
+
+    A timer also reserves its transition ID. Keeping that ID (even as
+    suppressed) would silently consume the timer until the task changes.
+    """
+    with ledger(data) as db:
+        db.execute('BEGIN IMMEDIATE')
+        for key, _, shared, _ in points:
+            row = db.execute("SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
+                             (home, key)).fetchone()
+            reservation = json.loads(row[0])
+            if reservation.get('reason') != 'reserved_before_submit':
+                raise ValueError('检查点已不属于本次未发送批次')
+            keys = [key, reservation['attempt_key'], 'source:' + shared if shared else '']
+            db.executemany("DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status='uncertain'",
+                           ((home, k) for k in keys if k))
+            observed.discard((home, key, reservation['check_request_id']))
+            if sleep_node and key == sleep_node[0]['key']:
+                db.execute("DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status='claimed'",
+                           (home, sleep_node[1]))
+
+
 def finish(data, home, key, receipt, *, release=()):
     accepted = receipt.get('accepted')
     state = ('suppressed' if receipt.get('suppressed') else
@@ -542,7 +565,7 @@ class MintRunner:
                 home = resolve_home_by_registry(target, installation_file=str(self.installation))
                 homes[target] = home
             is_paused = self._is_paused(target, paused)
-            # 本人报活跃时尚未发送，检查点留待休眠。宿主实际拒绝 busy 才会留下拒绝回执。
+            # 活跃或异常结束时保留检查点，等后续正常休眠。宿主实际拒绝 busy 才会留下拒绝回执。
             if not (is_paused or cancelled):
                 if target in active_homes:
                     continue
@@ -554,7 +577,7 @@ class MintRunner:
                     presence = read_presence(self.data, target, binding['session_id']) if binding else None
                     presences[target] = (binding, presence)
                 _, presence = presences[target]
-                if presence and presence['state'] == 'active':
+                if presence and presence['state'] in {'active', 'ended_error'}:
                     active_homes.add(target)
                     continue
             targets[target] = home
@@ -701,18 +724,28 @@ class MintRunner:
                         targets: dict[str, dict[str, Any]],
                         sleep_nodes: dict[str, tuple[dict[str, Any], str]],
                         rows: list[dict[str, Any]]) -> None:
-        from paos_presence import bound_target, runnable_nodes
+        from paos_presence import bound_target, read as read_presence, runnable_nodes
 
         for target, points in groups.items():
             home = targets[target]
+            # Recheck after collection. Even a timer grouped with a sleep
+            # reminder must wait if a new turn has started or failed.
+            try:
+                binding = bound_target(self.installation, home)
+            except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                binding = None  # Delivery reports a missing binding as before.
+            if binding:
+                presence = read_presence(self.data, target, binding['session_id'])
+                if presence and presence['state'] in {'active', 'ended_error'}:
+                    defer_batch(self.data, target, points, sleep_nodes.get(target), self.observed)
+                    continue
             if target in sleep_nodes:
                 node, turn = sleep_nodes[target]
                 # Recheck responsibility and pause immediately before submit;
                 # a sleeping reservation must not outlive a changed Home.
                 try:
-                    binding = bound_target(self.installation, home)
                     fresh = home_todo(home)
-                    eligible = node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
+                    eligible = binding and node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
                 except (OSError, ValueError, TodoProblem, HomeProblem, AttentionServiceProblem, RegistryProblem):
                     eligible = False
                 if self._is_paused(target) or not eligible:
@@ -821,7 +854,7 @@ def add_parser(sub):
     presence = commands.add_parser('presence', help='Report the bound original session state')
     presence.add_argument('home')
     presence.add_argument('--session', required=True)
-    presence.add_argument('--state', choices=['active', 'sleeping'], required=True)
+    presence.add_argument('--state', choices=['active', 'sleeping', 'ended_error'], required=True)
     presence.add_argument('--generation', type=int)
     presence.add_argument('--turn-id', help='Stable native turn ID shared by start and end hooks')
     presence.add_argument('--runtime', help='Native hook runtime, checked against the current Contact')

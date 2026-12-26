@@ -68,6 +68,20 @@ class WakeDeliveryTests(TestCase):
         receipt, = sent["reminders"]
         self.assertEqual((receipt["state"], receipt["reason"]), ("not_submitted", "invalid_target"))
 
+    def test_native_error_holds_old_mail_but_allows_new_explicit_input(self):
+        from paos_presence import report_native
+        self.bind()
+        args = (self.f.data, self.home, self.session, self.session)
+        report_native(*args, "active", "one")
+        self.assertEqual(self.send("held")["reminders"][0]["state"], "deferred")
+        report_native(*args, "ended_error", "one")
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as wake:
+            MintRunner(self.f.install).step()
+            wake.assert_not_called()
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as direct:
+            self.send("new-request")
+            direct.assert_called_once()
+
     def test_pointer_and_explicit_modes(self):
         self.bind()
         report(self.f.data, self.home, self.session, self.session, "active")

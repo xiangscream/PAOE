@@ -42,6 +42,6 @@ test('native execution pairs survive fast endings, interruption and model failur
   assert.equal(new Set(calls.map(args => args[3])).size, 3)
   for (let i = 0; i < calls.length; i += 2) {
     assert.equal(calls[i][2], 'active')
-    assert.deepEqual(calls[i + 1], [target, 'ses_ok', 'sleeping', calls[i][3], 'opencode'])
+    assert.deepEqual(calls[i + 1], [target, 'ses_ok', i === 0 ? 'sleeping' : 'ended_error', calls[i][3], 'opencode'])
   }
 })

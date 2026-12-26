@@ -342,6 +342,35 @@ class MintTests(unittest.TestCase):
         self.assertEqual(runner.step(self.now + timedelta(hours=1))[0]['status'], 'submitted')
         self.wake.assert_called_once()
 
+    def test_error_before_delivery_keeps_due_point_for_later_clean_turn(self):
+        from paos_data_paths import contact_store_path
+        from paos_presence import report_native
+        store = contact_store_path(self.f.install)
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({self.ident: {'runtime': 'dsh', 'session_id': 'one'}}))
+        args = (self.f.data, self.ident, 'one', 'one')
+        self.point()
+        report_native(*args, 'active', 'prior')
+        report_native(*args, 'sleeping', 'prior')
+        runner = self.runner()
+        deliver_groups = runner._deliver_groups
+
+        def fail_before_send(*batch):
+            report_native(*args, 'active', 'first')
+            report_native(*args, 'ended_error', 'first')
+            deliver_groups(*batch)
+
+        with patch.object(runner, '_deliver_groups', side_effect=fail_before_send):
+            self.assertEqual(runner.step(self.now), [])
+        self.assertEqual(runner.step(self.now), [])
+        self.assertEqual(self.runner().step(self.now), [])
+        self.wake.assert_not_called()
+        report_native(*args, 'active', 'next')
+        report_native(*args, 'sleeping', 'next')
+        rows = runner.step(self.now)
+        self.assertTrue(any('P1' in r['checkpoint_id'] and r['status'] == 'submitted' for r in rows))
+        self.wake.assert_called_once()
+
     def test_sleep_reservation_cancelled_before_submit_remains_eligible(self):
         from paos_data_paths import contact_store_path
         import paos_presence

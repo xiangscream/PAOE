@@ -46,8 +46,10 @@ def report(data, home, bound_session, session, state, *, generation=None):
 def _report(data, home, bound_session, session, state, generation, turn_id):
     if not home or not session or session != bound_session:
         raise ValueError('原会话与本人绑定不一致')
-    if state not in {'active', 'sleeping'}:
-        raise ValueError('会话状态仅支持 active 或 sleeping')
+    if state == 'ended_error' and turn_id is None:
+        raise ValueError('异常结束须由原生回合报告')
+    if state not in {'active', 'sleeping', 'ended_error'}:
+        raise ValueError('未知会话状态')
     with changes_db(data) as db:
         db.execute('''CREATE TABLE IF NOT EXISTS session_presence (
             home TEXT PRIMARY KEY, session TEXT NOT NULL,
@@ -83,6 +85,12 @@ def _report(data, home, bound_session, session, state, generation, turn_id):
         else:
             if type(generation) is not int or not row or row['session'] != session or row['generation'] != generation:
                 raise ValueError('休眠报告不属于当前回合')
+            # An error and a clean end grant different permissions. The first
+            # terminal event wins even if a manual sleep arrives afterwards.
+            if row['state'] == state:
+                return {'home': home, **dict(row)}
+            if row['state'] != 'active':
+                raise ValueError('该回合已有不同的结束状态')
             seq = generation
             db.execute('UPDATE session_presence SET state=? WHERE home=?', (state, home))
     return {'home': home, 'session': session, 'generation': seq, 'state': state}
