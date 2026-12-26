@@ -94,7 +94,7 @@ class AntigravityRegisterTests(unittest.TestCase):
         project = project_dir / (project_id + ".json")
         # App-added grants and resources on our project file must not be overwritten.
         granted = {**json.loads(project.read_text(encoding="utf-8")),
-                   "projectResources": {"file": "C:/file"},
+                   "projectResources": {"file": str(project_dir / "example.md")},
                    "permissionGrants": {"permissionGrants": {"allow": ["read"]}, "v2Migrated": True}}
         project.write_text(json.dumps(granted), encoding="utf-8")
         before_config = config_path.read_bytes()
