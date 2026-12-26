@@ -10,9 +10,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"))
 from paos_mail import (
-    DISPATCH_SCHEMA, _dispatch_db_path, _load_dispatch, _render_mail, _sha256_text,
-    dispatch_status, export_dispatch_files, import_dispatch_files, send_mail,
+    DISPATCH_SCHEMA, _dispatch_db_path, read_dispatch, _render_mail, _sha256_text,
+    dispatch_status, send_mail,
 )
+
+
+from paos_dispatch_migrate import export_dispatch_files, import_dispatch_files
 
 
 class DispatchStoreTests(unittest.TestCase):
@@ -60,10 +63,33 @@ class DispatchStoreTests(unittest.TestCase):
         self.assertEqual(result["dispatch_path"], str(db))
         self.assertFalse((self.root / ".paos/mail/dispatch").exists())
         self.assertTrue((self.root / "Workstations/a001/mailbox/first-01.md").is_file())
-        self.assertEqual(_load_dispatch(db.parent / "dispatch/first-01.json")["message_id"], "first-01")
+        self.assertEqual(read_dispatch(self.root, "first-01")["message_id"], "first-01")
         replay = self.send("first-01")
         self.assertEqual(replay["counts"], {"already_delivered": 1})
         self.assertEqual(dispatch_status(self.root, "first-01")["deliveries"][0]["state"], "delivered")
+
+    def test_first_sender_can_finish_a_concurrent_empty_database(self):
+        import sqlite3
+        from contextlib import closing
+        db = _dispatch_db_path(self.root)
+        db.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(db)) as other:
+            other.execute("PRAGMA journal_mode=WAL")
+            self.assertEqual(self.send("first-open")["counts"], {"delivered": 1})
+            self.assertEqual(other.execute("SELECT count(*) FROM dispatches").fetchone()[0], 1)
+
+    def test_import_rejects_wrong_source_before_moving_anything(self):
+        from paos_mail import MailProblem
+        source = self.root / "old"
+        source.mkdir()
+        db = self.root / "project-1001" / "dispatch.sqlite3"
+        path = source / "old-01.json"
+        for record in (self.record("other-name"), dict(self.record("old-01"), project_id="2001")):
+            path.write_text(json.dumps(record), encoding="utf8")
+            with self.assertRaises(MailProblem):
+                import_dispatch_files(source, db)
+            self.assertTrue(path.exists())
+            self.assertFalse(db.exists())
 
     def test_same_id_concurrent_first_send_keeps_one_row(self):
         def one(_):
@@ -122,11 +148,15 @@ class DispatchStoreTests(unittest.TestCase):
         record = self.record("legacy-01")
         legacy.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         before = legacy.read_bytes()
+        from paos_mail import MailProblem
+        with self.assertRaises(MailProblem):
+            self.send("legacy-01")
+        import_dispatch_files(legacy_dir, _dispatch_db_path(self.root))
         self.assertEqual(dispatch_status(self.root, "legacy-01")["subject"], "subject")
         replay = self.send("legacy-01")
         self.assertEqual(replay["message_id"], "legacy-01")
         self.assertEqual(legacy.read_bytes(), before)
-        self.assertFalse((self.root / ".paos/mail/dispatch.sqlite3").exists())
+        self.assertTrue(_dispatch_db_path(self.root).exists())
 
     def test_import_export_preserves_records_and_includes_new_ids(self):
         source = self.root / "old-json"
@@ -148,17 +178,17 @@ class DispatchStoreTests(unittest.TestCase):
         for mid in ("old-01", "old-02", "new-03"):
             self.assertTrue((target / f"{mid}.json").is_file())
 
-    def test_import_move_to_moves_only_after_commit(self):
-        source = self.root / "move-json"
+    def test_conflicting_import_rolls_back_all_new_ids(self):
+        from paos_mail import MailProblem
+        self.send("frozen-id")
+        source = self.root / "old"
         source.mkdir()
-        (source / "move-01.json").write_text(
-            json.dumps(self.record("move-01"), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        backup = self.root / "backup-json"
-        result = import_dispatch_files(source, self.root / "dispatch.sqlite3", move_to=backup)
-        self.assertEqual(result["moved"], 1)
-        self.assertFalse((source / "move-01.json").exists())
-        self.assertTrue((backup / "move-01.json").is_file())
+        for mid in ("added-id", "frozen-id"):
+            (source / (mid + ".json")).write_text(json.dumps(self.record(mid)), encoding="utf8")
+        with self.assertRaises(MailProblem):
+            import_dispatch_files(source, _dispatch_db_path(self.root))
+        with self.assertRaises(MailProblem):
+            read_dispatch(self.root, "added-id")
 
 
 if __name__ == "__main__":

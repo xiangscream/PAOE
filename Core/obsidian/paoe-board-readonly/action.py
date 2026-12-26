@@ -11,7 +11,7 @@ from board_scope import INSTALL, SCRIPTS, resolve, staff_map, link
 from paos_contact import load_native_targets, team_member_statuses
 from paos_home import project_agent_home, rooter_home, HomeProblem
 from paos_installation import effective_data_root, InstallationProblem
-from paos_mail import _assert_dispatch_matches, _dispatch_path, _load_dispatch, MailProblem, MAX_BODY_CHARS
+from paos_mail import _assert_dispatch_matches, read_dispatch, MailProblem, MAX_BODY_CHARS
 from paos_mint import home_todo
 from paos_registry import RegistryProblem
 from paos_task_links import project_lines
@@ -185,7 +185,7 @@ class Action:
                     else failure(mid,'没有找到原号；请先核对原操作，不自动重发','missing'))
         recipients,fields=self.prepare(req)
         if previous:
-            prior=_load_dispatch(_dispatch_path(self.root,mid,installation_path=self.install,project_id=self.pid))
+            prior=read_dispatch(self.root,mid,installation_path=self.install,project_id=self.pid)
             _assert_dispatch_matches(prior,**fields)
             require(prior['recipients']==recipients,'原号收件人不一致')
             if not repair:

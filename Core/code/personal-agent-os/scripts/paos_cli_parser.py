@@ -780,15 +780,6 @@ def _add_mail(sub: argparse._SubParsersAction) -> None:
     x.add_argument("task")
     x.add_argument("--root")
 
-    x = mails.add_parser("dispatch-import", help="Import legacy dispatch JSON files into dispatch.sqlite3")
-    x.add_argument("source_dir")
-    x.add_argument("database")
-    x.add_argument("--move-to", default="", help="Optional backup directory for source JSON files after commit")
-
-    x = mails.add_parser("dispatch-export", help="Export dispatch.sqlite3 records as legacy JSON files")
-    x.add_argument("database")
-    x.add_argument("target_dir")
-
 
 def _add_library(sub: argparse._SubParsersAction) -> None:
     """区分只读搜索、初始化目录、更新统计和登记库位置。查找方法不会执行方法。"""

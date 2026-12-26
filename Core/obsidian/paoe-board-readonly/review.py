@@ -6,8 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 from board_scope import ROOT, item, link
-from action import (Action, ERRORS, MAX_BODY_CHARS, _assert_dispatch_matches, _dispatch_path,
-                    _load_dispatch, project_lines, require, rooter_home, home_todo)
+from action import (Action, ERRORS, MAX_BODY_CHARS, _assert_dispatch_matches, read_dispatch,
+                    project_lines, require, rooter_home, home_todo)
 
 
 def publications(service, directory):
@@ -105,7 +105,7 @@ def receipt(service, mid, who, subject, body):
             result['sender_id']=='human' and result['recipients']==[home] and
             result['subject']==subject,
             '该版本已有不同审阅记录，请先核对原号')
-    prior = _load_dispatch(_dispatch_path(service.root,mid,installation_path=service.install,project_id=service.pid))
+    prior = read_dispatch(service.root,mid,installation_path=service.install,project_id=service.pid)
     _assert_dispatch_matches(prior,project_id=service.pid,sender_kind='human',sender_id='human',subject=subject,body=body)
     delivered = any(d['recipient_agent_id']==home and d['state']=='delivered' for d in result['deliveries'])
     return dict(ok=delivered,id=mid,state='delivered' if delivered else 'unknown',

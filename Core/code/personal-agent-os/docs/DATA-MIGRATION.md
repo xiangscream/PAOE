@@ -1,8 +1,24 @@
 # 安装级机器 Store：显式迁移与回退
 
-业务 Mail/Notice、TODO/ENTRY、项目原件留在原 Home。Contact 集中到安装 Data/contact/native-targets.json；dispatch 按发送方作用域放 Data/mail/project-ID/dispatch 或 Data/mail/rooter/dispatch；项目布局放 Data/ui/project-ID/board.json。
+业务 Mail/Notice、TODO/ENTRY、项目原件留在原 Home。Contact 集中到安装 Data/contact/native-targets.json；发件名单按项目或 Rooter 放在对应的 Data/mail/<scope>/dispatch.sqlite3；项目布局放 Data/ui/project-ID/board.json。
 
-此切片提供独立 CLI 子模块。总 CLI 集成前可在候选 scripts 下运行：
+## 发件记录切换与回退
+
+停写后再切换。先备份旧目录，按项目逐个导入。下面以一个项目为例，安装级工位用 `rooter` 替换 `project-ID`。从 System 根目录运行。
+
+```text
+python Core/code/personal-agent-os/scripts/paos_dispatch_migrate.py import Data/mail/project-ID/dispatch Data/mail/project-ID/dispatch.sqlite3
+python Core/code/personal-agent-os/scripts/paos_dispatch_migrate.py export Data/mail/project-ID/dispatch.sqlite3 BACKUP/project-ID/dispatch
+```
+
+用实际 Data 根路径。导入不移动原件。核对记录数和导出内容，确认同号可查后再启用新版并归档旧目录。已有同号不同内容时停下核对。新版只读数据库。
+
+回退前再次停写，导出到空目录，核对包含切换后的新号。将该目录恢复为旧版的 dispatch 目录，再切回旧代码。保留数据库备份。再次升级时从完整旧目录重新导入。
+
+## 从项目私有目录迁到安装目录
+
+以下旧版工具处理 JSON 目录。旧安装先完成这步，再按上节切换发件数据库。回退时顺序相反。
+
 
 ```text
 python paos_data_cli.py --installation-file INSTALL data migrate plan
