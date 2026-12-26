@@ -186,7 +186,7 @@ def accept_task(home: dict, staff: str, args: Namespace, client: RestClient,
     if not accepted or current_updated:
         render(doc)  # Validate before committing the acceptance in CAT.
     if team is not None and team["accepted"] is None:
-        if team["plan"]["version"] != plan_view(home, staff, task)["plan"]["version"]:
+        if team["plan"]["version"] != plan_view(home, staff, task, approved=team["plan"])["plan"]["version"]:
             raise ValueError("验收时计划范围已变化")
         if not team["roles_receipt"] or not all(role["approved"] for role in team["roles"].values()):
             raise ValueError("验收前须完成约定角色放行")
@@ -260,7 +260,7 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
         if args.verify and proof["action"] == "accept-goal":
             verify_goal(proof["subject"], proof["subject"], resolve, "human_confirm")
         if args.verify and proof["action"] == "open-plan":
-            current, _ = decision_subject("open-plan", proof["input"], resolve, client)
+            current, _ = decision_subject("open-plan", proof["input"], resolve, client, approved=proof["subject"])
             if current != proof["subject"]:
                 raise ValueError("Human 已查看的计划版本发生变化")
         result = {"ok": True, "receipt": proof}

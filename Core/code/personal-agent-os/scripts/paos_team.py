@@ -41,7 +41,11 @@ def _plan_text(home, locator):
     return text
 
 
-def plan_view(home, staff, task):
+def plan_view(home, staff, task, *, approved=None):
+    """Keep the 0.3.49 receipt format. Compare live scope under its approved label."""
+    title = task["title"]
+    if approved:
+        title = approved.get("title", approved.get("plan_title", title))
     plans, roster = _values(task, PLAN), _values(task, SEAT)
     policies = _values(task, REVIEW)
     if len(plans) != 1 or staff not in roster or len(policies) != 1:
@@ -51,7 +55,7 @@ def plan_view(home, staff, task):
         "owner": staff,
         "project": home["project_id"],
         "task": task["id"],
-        "title": task["title"],
+        "title": title,
         "path": plans[0],
         "members": roster,
         "close_policy": policies[0],
@@ -148,6 +152,7 @@ def record_owner_acceptance(data, room, team, acceptance, home, *, source_roots=
         "room": room,
         "owner": team["plan"]["owner"],
         "version": team["plan"]["version"],
+        "plan_title": team["plan"]["title"],
         "revision": team["revision"],
         "roles_receipt": team["roles_receipt"],
         "acceptance": acceptance,
@@ -167,24 +172,26 @@ def team_path(room):
     return "/api/rooms/" + quote(room, safe="") + "/team"
 
 
-def live_role(client, room, staff, resolve_home):
+def live_role(client, room, staff):
+    """Daily reads use the released seat, never a draft in the owner's working files."""
     team = client.request("GET", team_path(room))["team"]
-    plan = team["plan"]
-    owner_home = resolve_home(plan["owner"])
-    _, _, _, owner_task = task_snapshot(owner_home, plan["task"])
-    actual = plan_view(owner_home, plan["owner"], owner_task)["plan"]
-    if actual["version"] != plan["version"] and (
-        actual["content_version"] != plan.get("content_version") or staff not in actual["members"]
-    ):
-        raise ValueError("团队计划范围发生变化，需要 Human 确认受影响安排")
     role = team["roles"].get(staff)
-    if team["accepted"] or not team["roles_receipt"] or not role or not role["approved"]:
+    if (team["accepted"] or not team["roles_receipt"] or staff not in team["plan"]["members"]
+            or not role or not role["approved"]):
         raise ValueError("本房角色尚未获准执行或目标已验收")
     return team, role
 
 
 def enroll(home, staff, room, task_id, client, resolve_home):
-    team, role = live_role(client, room, staff, resolve_home)
+    team, role = live_role(client, room, staff)
+    plan = team["plan"]
+    owner_home = resolve_home(plan["owner"])
+    _, _, _, owner_task = task_snapshot(owner_home, plan["task"])
+    actual = plan_view(owner_home, plan["owner"], owner_task, approved=plan)["plan"]
+    if staff not in actual["members"]:
+        raise ValueError(f"{staff} 已不在现行计划成员中，请负责人复核原分工")
+    if actual["content_version"] != plan["content_version"]:
+        raise ValueError(f"计划原文、路径或验收方式有变，请负责人确认 {staff} 的职责是否受影响")
     anchor = ROLE + room
     path = Path(home["home_path"]) / "TODO.md"
     raw = path.read_bytes()
@@ -298,7 +305,7 @@ def read_owner_acceptance(data, ident, resolve_home=None, *, source_roots=()):
 def verify_goal(subject, evidence, resolve_home, policy, *, source_roots=()):
     home = resolve_home(subject["owner"])
     _, _, doc, task = task_snapshot(home, evidence["task"])
-    plan = plan_view(home, subject["owner"], task)["plan"]
+    plan = plan_view(home, subject["owner"], task, approved=subject)["plan"]
     if (
         plan["version"] != subject["version"]
         or plan["close_policy"] != policy
@@ -313,7 +320,7 @@ def verify_goal(subject, evidence, resolve_home, policy, *, source_roots=()):
     )
 
 
-def decision_subject(action, payload, resolve_home, client):
+def decision_subject(action, payload, resolve_home, client, *, approved=None):
     """Construct the exact subject displayed by the Human client from authoritative originals."""
     if action == "close-room":
         room_id = payload["room"]
@@ -331,7 +338,7 @@ def decision_subject(action, payload, resolve_home, client):
         _, _, _, task = task_snapshot(home, payload["task"])
         if task["state"] in {"done", "cancelled"}:
             raise ValueError("该计划任务已结束")
-        view = plan_view(home, staff, task)
+        view = plan_view(home, staff, task, approved=approved)
         if payload.get("version") != view["plan"]["version"]:
             raise ValueError("计划已变化，请读取最新原件")
         subject = dict(view["plan"])
@@ -348,7 +355,7 @@ def decision_subject(action, payload, resolve_home, client):
     current = resolve_home(team["plan"]["owner"])
     _, _, owner_doc, owner_task = task_snapshot(current, team["plan"]["task"])
     if (
-        plan_view(current, team["plan"]["owner"], owner_task)["plan"]["version"]
+        plan_view(current, team["plan"]["owner"], owner_task, approved=team["plan"])["plan"]["version"]
         != team["plan"]["version"]
     ):
         raise ValueError("当前房间关联的计划已改变")
@@ -383,6 +390,7 @@ def decision_subject(action, payload, resolve_home, client):
     subject.update(
         owner=team["plan"]["owner"],
         version=team["plan"]["version"],
+        plan_title=team["plan"]["title"],
         revision=team["revision"],
         roles_receipt=team["roles_receipt"],
         versions=acceptance_versions(current, payload),

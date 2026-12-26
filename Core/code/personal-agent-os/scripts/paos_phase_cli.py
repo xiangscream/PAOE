@@ -235,12 +235,7 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
                         )
                         continue
                     client = CatClient(cat_url, timeout=remaining)
-                    team, role = live_role(
-                        client,
-                        ref[len(ROLE) :],
-                        staff,
-                        lambda h: resolve_home_by_registry(h, installation_file=str(installation)),
-                    )
+                    team, role = live_role(client, ref[len(ROLE):], staff)
                 except CatActivationProblem as exc:
                     result["missing"].append(
                         {"kind": "active_role", "path": ref, "reason": exc.code}
