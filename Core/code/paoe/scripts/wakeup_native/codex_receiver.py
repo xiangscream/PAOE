@@ -18,12 +18,13 @@ import sys
 import time
 import uuid
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
 from wakeup_native.codex_app_tools import DesktopPipeClient
+from paos_event_server import ReceiverServer
 from paos_contact import _codex_receiver_view
 from runtime_injection import _native_lock, _request
 from wakeup_native.diagnostics import exception_fields, transport_fields
@@ -215,7 +216,7 @@ def make_server(reminder, token, lifecycle=None):
             self.observe("http_reply_returned", http_status=status)
 
     # Single request execution at a time, including the native status/send pair.
-    return HTTPServer(("127.0.0.1", 0), Handler)
+    return ReceiverServer(("127.0.0.1", 0), Handler)
 
 
 READY_EVENT = "PAOE_CODEX_START_EVENT"

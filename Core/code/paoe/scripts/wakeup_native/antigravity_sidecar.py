@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,13 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
+
+if __name__ == "__main__":
+    # The host can invoke this file directly with its own interpreter.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paos_event_server import ReceiverServer
 
 
 def agentapi_command(locator):
@@ -77,7 +83,7 @@ def make_server(conversation_id, stop_file, command, token):
                 return self.reply(503, {"error": "agentapi_result_unknown", "exit_code": result.returncode})
             return self.reply(200, {"session_id": conversation_id, "clientRequestId": request_id})
 
-    return HTTPServer(("127.0.0.1", 0), Handler)
+    return ReceiverServer(("127.0.0.1", 0), Handler)
 
 
 def serve(conversation_id, stop_file):

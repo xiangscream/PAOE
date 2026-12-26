@@ -24,9 +24,17 @@ import os
 import subprocess
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn
 from pathlib import Path
 from typing import Any, Callable
+
+from paos_event_server import ReceiverServer
+
+
+class RelayServer(ThreadingMixIn, ReceiverServer):
+    """Use the same passive listener as the native receivers."""
+    daemon_threads = True
 
 
 def _relay_child_timeout() -> float:
@@ -180,7 +188,7 @@ def serve(
     标准使用：main 在调用线程直接 `server.serve_forever(...)`；测试需要
     线程时用 `start_serve_thread(unit)` 单独沿同一构造器启动。唯一 serve
     loop；shutdown_relay 按 `shutdown → server_close → join` 正常收尾。"""
-    server = ThreadingHTTPServer((listen_host, listen_port), _Handler)
+    server = RelayServer((listen_host, listen_port), _Handler)
     server.relay_config = relay_config  # type: ignore[attr-defined]
     server.child_builder = child_builder  # type: ignore[attr-defined]
     return {
@@ -194,7 +202,6 @@ def start_serve_thread(unit: dict[str, Any]) -> threading.Thread:
     """唯一的 serve loop 线程（tests 用，main 直接 serve_forever 不用）。"""
     thread = threading.Thread(
         target=unit["server"].serve_forever,
-        kwargs={"poll_interval": 0.5},
         daemon=True,
     )
     thread.start()
@@ -206,13 +213,13 @@ def shutdown_relay(unit: dict[str, Any]) -> None:
     """正常顺序收尾：shutdown → server_close → join（仅当同一线程在测试里
     `start_serve_thread` 起过；main 的同线程 serve_forever 可以直接
     KeyboardInterrupt，join 不必等）。不吞异常。"""
-    server: ThreadingHTTPServer = unit["server"]
+    server: RelayServer = unit["server"]
     server_thread = unit.get("thread")
     server.shutdown()
     clean_up(server, server_thread)
 
 
-def clean_up(server: ThreadingHTTPServer,
+def clean_up(server: RelayServer,
              server_thread: threading.Thread | None) -> None:
     server.server_close()
     if server_thread is not None and server_thread.is_alive():
@@ -242,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     # 存活并响应正常请求。显式停止走 shutdown_relay(unit) 正常顺序关停。
     server = unit["server"]
     try:
-        server.serve_forever(poll_interval=0.5)
+        server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
