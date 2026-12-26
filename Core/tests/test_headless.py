@@ -78,7 +78,7 @@ class HeadlessTests(unittest.TestCase):
         self.env.start(); self.addCleanup(self.env.stop)
         self.net = patch('socket.create_connection',side_effect=AssertionError('network forbidden'))
         self.net.start();self.addCleanup(self.net.stop)
-        self.http = patch.object(paos,'urlopen',side_effect=AssertionError('Core HTTP forbidden'))
+        self.http = patch("paos_cli_io.urlopen",side_effect=AssertionError('Core HTTP forbidden'))
         self.http.start();self.addCleanup(self.http.stop)
 
     def make_home(self,path,sid,pid):
@@ -119,7 +119,7 @@ class HeadlessTests(unittest.TestCase):
         before_todo = (home / 'TODO.md').read_bytes()
         before_mail = sorted((home / 'mailbox').glob('*'))
         before_notices = sorted((home / 'notices').glob('*'))
-        with patch.object(paos, '_read_orient_inputs',
+        with patch("paos_cli_entry._read_orient_inputs",
                           side_effect=AssertionError('summary path must not be called')):
             result = self.call('orient', '3002', '3002-s001', '--read')[1]
         documents = {item['key']: item for item in result['recovery']['documents']}
@@ -247,7 +247,7 @@ class HeadlessTests(unittest.TestCase):
         self.assertFalse((rooter/'private-data/contact/native-targets.json').exists())
         self.assertNotIn('project_id',result['target'])
         self.assertEqual(self.call('wake','status','rooter','rooter-001')[1]['agent_id'],'rooter-001')
-        with patch.object(paos,'_inject_from_contact_store',return_value={'accepted':True}) as inject:
+        with patch("paos_cli_wake._inject_from_contact_store",return_value={'accepted':True}) as inject:
             paos._remind_via_native(root=self.vault,project={},agent_id='rooter-001',
                 message_id='fixture',sender_id='3002-s001',subject='安装接续',installation_path=self.install)
         self.assertEqual(inject.call_args.args[0],rooter)
@@ -354,13 +354,13 @@ class HeadlessTests(unittest.TestCase):
         self.assertFalse(list((home/'notices'/'.read').glob('*.json')))
 
     def test_reminder_replay_never_submits_twice(self):
-        with patch.object(paos,'_remind_via_native',return_value={'agent_id':'3002-s002','state':'accepted','accepted':True}) as inject:
+        with patch("paos_cli_wake._remind_via_native",return_value={'agent_id':'3002-s002','state':'accepted','accepted':True}) as inject:
             self.send('mail-remind-001','--remind')
             self.send('mail-remind-001','--remind')
             self.assertEqual(inject.call_count,1)
 
     def test_uncertain_reminder_keeps_mail_and_no_replay(self):
-        with patch.object(paos,'_remind_via_native',return_value={'agent_id':'3002-s002','state':'delivery_uncertain','accepted':None,'retry':False}) as inject:
+        with patch("paos_cli_wake._remind_via_native",return_value={'agent_id':'3002-s002','state':'delivery_uncertain','accepted':None,'retry':False}) as inject:
             first=self.send('mail-unknown-001','--remind')
             self.send('mail-unknown-001','--remind')
             self.assertEqual(inject.call_count,1)

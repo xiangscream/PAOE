@@ -251,8 +251,8 @@ class CodexDiagnosticsTests(unittest.TestCase):
         import paos
         diagnostic = {"request_id": self.request_id, "phase": "http_wait", "exception_type": "TimeoutError"}
         error = injection.InjectionUncertain("Codex receiver response not confirmed; do not resend", diagnostic=diagnostic)
-        with patch.object(paos, "load_native_targets", return_value={"fixture-home": self.target}), \
-                patch.object(paos, "native_inject", side_effect=error) as send:
+        with patch("paos_cli_wake.load_native_targets", return_value={"fixture-home": self.target}), \
+                patch("paos_cli_wake.native_inject", side_effect=error) as send:
             result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
                 message_id="fixture-source", sender_id="fixture-sender", subject="fixture")
         self.assertIsNone(result["accepted"])
@@ -269,8 +269,8 @@ class CodexDiagnosticsTests(unittest.TestCase):
         error = injection.InjectionError("Codex receiver rejected (HTTP 503)",
                                          code="native_unavailable", state="native_unavailable",
                                          diagnostic=diagnostic)
-        with patch.object(paos, "load_native_targets", return_value={"fixture-home": self.target}), \
-                patch.object(paos, "native_inject", side_effect=error) as send:
+        with patch("paos_cli_wake.load_native_targets", return_value={"fixture-home": self.target}), \
+                patch("paos_cli_wake.native_inject", side_effect=error) as send:
             result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
                 message_id="fixture-rejected-source", sender_id="fixture-sender", subject="fixture")
         self.assertIs(result["accepted"], False)

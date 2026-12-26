@@ -15,13 +15,9 @@ from paos_context_search import add_direct_search_parser, add_search_parser, col
 from paos_installation import effective_data_root, load_installation_descriptor, resolve_library_roots_path
 from paos_library import load_library_roots
 from paos_workstation import posix_windows_drive_locator
-from paos_phase_stop import on_stop
-from paos_stage import deliver
-from paos_stage import task_snapshot
 from paos_registry import ProjectRegistry
 from paos_relations import related
 from paos_exm_publish import add_originals_parser, execute_originals
-from paos_team import ROLE, live_role
 
 DEFAULT_CAT_URL = "http://127.0.0.1:8870"
 
@@ -183,6 +179,8 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
                        source_roots=_project_roots(installation, data))
     staff = identity(args.home, installation_path=installation).get("staff_number") or args.home
     if args.command == "context" and args.context_command == "stop":
+        from paos_phase_stop import on_stop
+
         return on_stop(
             data,
             home,
@@ -218,6 +216,9 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
         )
         if not result["task_id"] or not any(d["kind"] == "task" for d in result["documents"]):
             return result
+        from paos_stage import task_snapshot
+        from paos_team import ROLE, live_role
+
         _, _, _, task = task_snapshot(home, result["task_id"])
         cat_url = str(getattr(args, "cat_url", "") or _default_cat_url()).rstrip("/")
         # The prompt reader has an 8 s outer timeout. Share half across all
@@ -275,6 +276,8 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
     if not checked["ok"]:
         return _stage_failure(checked, args)
     from paos_guidance import with_guidance_hint
+    from paos_stage import deliver
+
     return with_guidance_hint(deliver(
         data,
         home,

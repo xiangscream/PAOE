@@ -41,7 +41,7 @@ class WakeDeliveryTests(TestCase):
         self.f.call("wake", "bind", "3002", self.home, "--driver", "dot",
                     "--native-session-id", "fixture")
         send = ("agent", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as transport:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as transport:
             self.assertFalse(self.f.call(*send, "--message-id", "quiet", "--silent")[1]["reminders"])
             self.f.call(*send, "--message-id", "letter")
             self.f.call(*send, "--message-id", "letter")
@@ -79,7 +79,7 @@ class WakeDeliveryTests(TestCase):
             self.assertEqual(self.f.call(*args)[1]["request_id"], first["request_id"])
             native.assert_not_called()
         send = ("agent", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as native:
             silent = self.f.call(*send, "--message-id", "silent", "--silent")[1]
             self.assertEqual(silent["reminders"], [])
             default = self.f.call(*send, "--message-id", "targeted")[1]
@@ -232,7 +232,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         args = ("attention", "source-register", "3002", self.home, "--summary", "Doc",
                 "--source-ref", "https://example.org/document")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as native:
             self.f.call(*args)
             native.assert_not_called()
             for _ in range(2):
@@ -248,7 +248,7 @@ class WakeDeliveryTests(TestCase):
     def test_attention_wakes_on_request_only(self):
         self.bind()
         args = ("attention", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as native:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as native:
             self.f.call(*args, "--message-id", "quiet")
             native.assert_not_called()
             self.f.call(*args, "--message-id", "awake", "--activate")
@@ -340,7 +340,7 @@ class WakeDeliveryTests(TestCase):
         for number, (error, state, reason) in enumerate(case):
             mid = f"sample-{number}"
             with self.subTest(state=state), \
-                    patch.object(paos, "native_inject", side_effect=error,
+                    patch("paos_cli_wake.native_inject", side_effect=error,
                                  return_value={"accepted": True}) as native_cli, \
                     patch("paos_wake_delivery.inject", side_effect=error,
                           return_value={"accepted": True}) as native_cat, \
@@ -387,7 +387,7 @@ class WakeDeliveryTests(TestCase):
     def test_bridge_cross_project_and_rooter_retry_only_definite_refusals(self):
         for home, project, mid, code in (("2001-s009", "2001", "dot-re-one", "native_busy"),
                                          ("rooter-001", "rooter", "dot-re-supp-two", "receiver_connection_refused")):
-            with self.subTest(home=home), patch.object(paos, "native_inject") as send:
+            with self.subTest(home=home), patch("paos_cli_wake.native_inject") as send:
                 self.f.call("wake", "bind", project, home, "--driver", "opencode", "--native-session-id", self.session)
                 self.bridge_mail(mid, home=home)
                 send.side_effect = [InjectionError("refused", code=code), {"accepted": True}]
@@ -406,7 +406,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         self.bridge_mail("dot-re-other", sender="3002-s001")
         self.bridge_mail("ordinary")
-        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+        with patch("paos_cli_wake.native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
             for mid in ("ordinary", "dot-re-other"):
                 first = self.trigger_bridge(mid)
                 second = self.trigger_bridge(mid)
@@ -437,7 +437,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         mid = "dot-order-1221"
         self.bridge_mail(mid)
-        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+        with patch("paos_cli_wake.native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
             self.trigger_bridge(mid)
             before = read_deliveries(self.f.data, self.home)
             pause = self.f.data / "mint-paused" / self.home
@@ -451,7 +451,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         mid = "normal-notice"
         self.bridge_mail(mid, sender="3002-s001")
-        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+        with patch("paos_cli_wake.native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
             first = self.trigger_bridge(mid)
             self.assertEqual(first["state"], "not_submitted")
             report(self.f.data, self.home, self.session, self.session, "active")
@@ -465,7 +465,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         self.bridge_mail("dot-re-lost")
         self.bridge_mail("dot-re-refused")
-        with patch.object(paos, "native_inject", side_effect=[InjectionUncertain("lost"),
+        with patch("paos_cli_wake.native_inject", side_effect=[InjectionUncertain("lost"),
                                                              InjectionError("busy", code="native_busy")]) as send:
             uncertain = self.trigger_bridge("dot-re-lost")
             self.assertEqual(self.trigger_bridge("dot-re-lost")["request_id"], uncertain["request_id"])
@@ -473,7 +473,7 @@ class WakeDeliveryTests(TestCase):
             before = read_deliveries(self.f.data, self.home)
             stop = self.f.root / "STOP"
             stop.touch()
-            with patch.object(paos, "_native_target_for_home", return_value={**first["binding"], "stop_file": str(stop)}):
+            with patch("paos_cli_wake._native_target_for_home", return_value={**first["binding"], "stop_file": str(stop)}):
                 self.assertEqual(self.trigger_bridge("dot-re-refused", ok=False)["error_code"], "native_stopped")
             self.bind("replacement")
             self.assertEqual(self.trigger_bridge("dot-re-refused")["state"], "binding_lost")
@@ -484,7 +484,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         mid = "dot-re-history"
         self.bridge_mail(mid)
-        with patch.object(paos, "native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
+        with patch("paos_cli_wake.native_inject", side_effect=InjectionError("busy", code="native_busy")) as send:
             self.trigger_bridge(mid)
             before = read_deliveries(self.f.data, self.home)
             with changes_db(self.f.data) as db:
@@ -524,7 +524,7 @@ class WakeDeliveryTests(TestCase):
         saved_mid = "explicit-source"
         self.f.call("agent", "send", "3002", "--to", self.home, "--subject", "Original",
                     "--body", "Retained source", "--message-id", saved_mid, "--silent")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as sender:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as sender:
             missing = self.f.call("wake", "trigger", "3002", self.home,
                                   "--source-id", "mail:does-not-exist", ok=False)[1]
             self.assertFalse(missing["ok"])
@@ -539,7 +539,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
         report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
-        with patch.object(paos, "native_inject", return_value={"accepted": True}):
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}):
             receipt, = self.send("read-after-wake")["reminders"]
 
         def status():
@@ -570,7 +570,7 @@ class WakeDeliveryTests(TestCase):
         todo = seat / "TODO.md"
         active = report(self.f.data, self.home, self.session, self.session, "active")
         todo.rename(seat / "previous.md")
-        with patch("paos.native_inject", side_effect=AssertionError("must not interrupt")):
+        with patch("paos_cli_wake.native_inject", side_effect=AssertionError("must not interrupt")):
             self.send("new-message")
             self.send("new-message")
             self.send("already-read")
@@ -591,7 +591,7 @@ class WakeDeliveryTests(TestCase):
     def test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
-        with patch("paos.native_inject", side_effect=AssertionError("must not interrupt")):
+        with patch("paos_cli_wake.native_inject", side_effect=AssertionError("must not interrupt")):
             self.send("deferred-note")
         pending, = read_deliveries(self.f.data, self.home)
         self.assertEqual(pending["state"], "deferred")
@@ -615,7 +615,7 @@ class WakeDeliveryTests(TestCase):
             self.f.call("mint", "presence", self.home, "--runtime", "opencode",
                         "--session", self.session, "--state", state, "--turn-id", key)
         edge("active", "work")
-        with patch("paos.native_inject", side_effect=AssertionError("must not interrupt")):
+        with patch("paos_cli_wake.native_inject", side_effect=AssertionError("must not interrupt")):
             self.send("native-note")
         pending, = read_deliveries(self.f.data, self.home)
         self.assertEqual(pending["state"], "deferred")
@@ -703,7 +703,7 @@ class WakeDeliveryTests(TestCase):
 
     def test_only_explicit_request_lookup_can_reconcile_an_uncertain_receipt(self):
         self.bind()
-        with patch.object(paos, "native_inject", side_effect=InjectionUncertain("reply lost")):
+        with patch("paos_cli_wake.native_inject", side_effect=InjectionUncertain("reply lost")):
             receipt, = self.send("confirm-original")["reminders"]
         with patch("paos_wake_delivery.confirm_submission", return_value=True) as lookup:
             self.f.call("wake", "status", "3002", self.home)
@@ -716,7 +716,7 @@ class WakeDeliveryTests(TestCase):
             self.f.call(*explicit)
             lookup.assert_called_once()
             self.assertEqual(lookup.call_args.args[1], receipt["request_id"])
-        with patch.object(paos, "native_inject", side_effect=InjectionUncertain("reply lost")):
+        with patch("paos_cli_wake.native_inject", side_effect=InjectionUncertain("reply lost")):
             prior, = self.send("before-rebind")["reminders"]
         self.bind("replacement-session")
         with patch("paos_wake_delivery.confirm_submission", return_value=True) as lookup:
@@ -733,7 +733,7 @@ class WakeDeliveryTests(TestCase):
             self.assertEqual(status["recent_deliveries"][0]["state"], "submitted")
             raise InjectionUncertain("late response timeout")
 
-        with patch.object(paos, "native_inject", side_effect=delayed_native) as native, \
+        with patch("paos_cli_wake.native_inject", side_effect=delayed_native) as native, \
                 patch("paos_wake_delivery.confirm_submission", return_value=True) as verify:
             receipt, = self.send("driver-reply-is-delayed")["reminders"]
         recorded, = read_deliveries(self.f.data, self.home)

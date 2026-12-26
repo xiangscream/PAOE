@@ -79,7 +79,7 @@ class InputCleanupTests(unittest.TestCase):
         replay = self.f.send("cleanup-test-001")
         self.assertEqual(replay["mail"]["deliveries"][0]["state"], "deleted")
         self.assertEqual(replay["notices"]["items"], [])
-        with patch("paos._remind_via_native") as remind:
+        with patch("paos_cli_wake._remind_via_native") as remind:
             self.f.call("agent", "send", "3002", "--to", "3002-s002", "--sender-kind", "agent",
                         "--sender-id", "3002-s001", "--subject", "历史输入", "--body", "这条输入已处理，可以归档。",
                         "--message-id", "cleanup-test-001", "--remind")

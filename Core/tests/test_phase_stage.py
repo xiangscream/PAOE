@@ -194,7 +194,7 @@ class StageCliTests(unittest.TestCase):
         failure = CatActivationProblem(
             "cat_unreachable", "CAT unreachable", {"path": "/api/rooms/room-one/team"}
         )
-        with patch("paos_phase_cli.live_role", side_effect=failure):
+        with patch("paos_team.live_role", side_effect=failure):
             result = execute_phase(
                 args,
                 self.install,
@@ -216,7 +216,7 @@ class StageCliTests(unittest.TestCase):
         self._add_cat_role()
         args = self._execute_args(full_result=True)
         failure = CatActivationProblem("cat_unreachable", "CAT unreachable")
-        with patch("paos_phase_cli.live_role", side_effect=failure):
+        with patch("paos_team.live_role", side_effect=failure):
             result = execute_phase(
                 args,
                 self.install,

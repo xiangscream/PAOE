@@ -915,7 +915,8 @@ def submit(*args, **kwargs):
     with Path(sys.argv[3]).open('a', encoding='utf-8') as stream:
         stream.write('submitted\\n')
     return {'accepted':True}
-paos.native_inject=submit
+import paos_cli_wake
+paos_cli_wake.native_inject=submit
 installation=Path(sys.argv[2])
 project=ProjectRegistry(installation).read('3002')
 print(json.dumps(paos._remind_via_native(root=Path(project['root_path']), project=project,

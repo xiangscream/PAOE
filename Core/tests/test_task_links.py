@@ -1023,7 +1023,7 @@ class LinkTests(unittest.TestCase):
         self.call('wake', 'bind', '3002', B, '--driver', 'opencode',
                   '--native-session-id', 'test-only')
         for mode in ('--silent', '--remind-now'):
-            with self.subTest(mode=mode), patch('paos.native_inject', return_value={'accepted': True}) as native:
+            with self.subTest(mode=mode), patch("paos_cli_wake.native_inject", return_value={'accepted': True}) as native:
                 mid = mode[2:]
                 conflict = TodoProblem('todo_fingerprint_conflict', 'changed')
                 with patch('paos_mail_tracking.write_todo', side_effect=conflict):

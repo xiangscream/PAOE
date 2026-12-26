@@ -81,7 +81,7 @@ class ExternalContactTests(TestCase):
 
     def test_send_and_notify_reuse_the_same_mail_request_in_all_orders(self):
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as sender, \
-                patch.object(paos, "native_inject", side_effect=AssertionError("duplicate wake")):
+                patch("paos_cli_wake.native_inject", side_effect=AssertionError("duplicate wake")):
             for first in ("send", "notify"):
                 if first == "notify":
                     self.send(first)

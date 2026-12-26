@@ -15,30 +15,12 @@ if TYPE_CHECKING:
 
 from paos_attention_service import resolve_home_by_registry
 from paos_content import original_version
-from paos_human_action import confirm, review
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_phase_cli import _project_roots
-from paos_stage import render, task_snapshot, with_refs
-from paos_team import (
-    PLAN,
-    acceptance_versions,
-    check_goal_originals,
-    check_registered_handoffs,
-    decision_subject,
-    enroll,
-    plan_view,
-    propose,
-    read_action,
-    read_owner_acceptance,
-    record_owner_acceptance,
-    role_projection,
-    team_path,
-    verify_goal,
-)
 from paos_todo import TodoProblem, write_todo
 
 
-def add_team_parsers(sub):
+def add_team_parsers(sub) -> None:
     group = sub.add_parser(
         "team-plan", help="Plan, review and activate a team's temporary roles"
     ).add_subparsers(dest="plan_command", required=True)
@@ -67,7 +49,7 @@ def add_team_parsers(sub):
     accept.add_argument("--preserved-ref", help="Explicit preservation locator; overrides the verified artifact used by default")
 
 
-def add_team_actions(group):
+def add_team_actions(group) -> None:
     for name in ("propose", "plan", "members", "role", "enroll", "receipt", "review", "confirm"):
         command = group.add_parser(name)
         command.add_argument("--cat-url", default="http://127.0.0.1:8870")
@@ -113,6 +95,8 @@ def finish_current(current: dict, task: dict, evidence: dict) -> bool:
     if anchor not in current["context_refs"]:
         return False
     current["context_refs"] = [ref for ref in current["context_refs"] if ref != anchor]
+    from paos_stage import with_refs
+
     current["result_refs"] = with_refs(current["result_refs"], [evidence["artifact"], evidence["basis"]])
     # Accepting a task removes its focus. Free-form Current text may describe
     # another responsibility and remains the owner's next decision.
@@ -130,6 +114,12 @@ def accept_task(home: dict, staff: str, args: Namespace, client: RestClient,
     有专用房时先向 CAT 提交验收，再写本人 TODO。若返回 accepted_room_todo_pending，
     回读 TODO 后用相同参数补办。最后才清理输入，清理受阻不撤销已写入的验收。
     """
+    from paos_stage import render, task_snapshot, with_refs
+    from paos_team import (
+        PLAN, acceptance_versions, check_goal_originals, check_registered_handoffs,
+        plan_view, record_owner_acceptance, team_path,
+    )
+
     path, before, doc, task = task_snapshot(home, args.task)
     if any(r.startswith(PLAN) for r in task["source_refs"]) and not args.room:
         raise ValueError("此计划需关联已有专用房后验收")
@@ -249,9 +239,14 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
     if args.command == "task" and args.task_command != "accept":
         from paos_task_links import change_link
         return change_link(installation, args)
+    # Local task edits returned above; only team operations need the room protocol.
+    from paos_team import enroll, plan_view, propose, role_projection, team_path
+
     client = cat_client(args.cat_url, service="CAT")
     op = "accept" if args.command == "task" else args.plan_command
     if op == "receipt":
+        from paos_team import decision_subject, read_action, read_owner_acceptance, verify_goal
+
         if args.receipt_id.startswith("oa-"):
             proof = read_owner_acceptance(data, args.receipt_id, resolve if args.verify else None,
                                           source_roots=_project_roots(installation, data) if args.verify else ())
@@ -274,6 +269,8 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
             result.setdefault("verified_archive", {})[kind] = str(path.resolve())
         return result
     if op in {"confirm", "review"}:
+        from paos_human_action import confirm, review
+
         request = json.loads(text_arg(args.input, "Human action", required=True))
         if not isinstance(request, dict):
             raise ValueError("Human 操作需要明确的对象")
@@ -306,5 +303,7 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
             identity(m, installation_path=installation)["staff_number"] or m for m in args.member
         ]
         return propose(home, staff, args.task, args.plan, members, args.close_policy)
+    from paos_stage import task_snapshot
+
     _, _, _, task = task_snapshot(home, args.task)
     return {"ok": True, **plan_view(home, staff, task)}

@@ -1,7 +1,7 @@
 """命令目录。这里决定调用者能表达什么，执行与权限判断留在各业务入口。
 
 查命令先找 build_parser，再进同名的 _add_*。例如 mail claim 在
-_add_mail 中声明参数，由 paos.execute_mail 调用认领服务。解析帮助
+_add_mail 中声明参数，由 paos_cli_mail.execute_mail 调用认领服务。解析帮助
 不应打开真实工位、启动接收器或提交提醒。命令顺序也决定 --help 顺序。
 """
 from __future__ import annotations
@@ -131,6 +131,35 @@ def _add_attention(sub: argparse._SubParsersAction) -> None:
     _add_rooter_attention(attention_sub)
 
 
+def _todo_fields(command: argparse.ArgumentParser) -> None:
+    """Project and Rooter accept the same partial Current edits."""
+    command.add_argument(
+        "--set",
+        dest="sets",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE",
+        help=(
+            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
+            "context_refs, result_refs. List refs: repeat --set key=value. "
+            "Pinned and Tasks: use a fingerprint-guarded full todo-write."
+        ),
+    )
+    _todo_lock(command)
+
+
+def _todo_document(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--body", required=True, help="TODO Markdown, @FILE, or '-' for stdin")
+    _todo_lock(command)
+
+
+def _todo_lock(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--expected-fingerprint",
+        help="Optimistic lock: only write if the current TODO sha256 matches this value",
+    )
+
+
 def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     """项目命令提供项目定位和员工号。"""
     x = attention_sub.add_parser("show", help="Read one Project Agent Home TODO/NOTICE state")
@@ -233,11 +262,7 @@ def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     )
     x.add_argument("project_id")
     x.add_argument("agent_id")
-    x.add_argument("--body", required=True, help="TODO Markdown, @FILE, or '-' for stdin")
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
+    _todo_document(x)
     x.add_argument("--root")
 
     x = attention_sub.add_parser(
@@ -249,22 +274,7 @@ def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     )
     x.add_argument("project_id")
     x.add_argument("agent_id")
-    x.add_argument(
-        "--set",
-        dest="sets",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE",
-        help=(
-            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
-            "context_refs, result_refs. List refs: repeat --set key=value. "
-            "Pinned and Tasks: use a fingerprint-guarded full todo-write."
-        ),
-    )
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
+    _todo_fields(x)
     x.add_argument("--root")
 
     x = attention_sub.add_parser(
@@ -301,14 +311,7 @@ def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     recipients = x.add_mutually_exclusive_group(required=True)
     recipients.add_argument("--to", action="append", help="Global staff number Sxxx or exact Home id; repeatable")
     recipients.add_argument("--broadcast", action="store_true")
-    x.add_argument("--subject", required=True)
-    x.add_argument("--body", required=True, help=BODY_HELP)
-    x.add_argument(
-        "--sender-kind",
-        default="human",
-        choices=["human", "system", "coordinator", "agent", "external"],
-    )
-    x.add_argument("--sender-id", help="Global staff number Sxxx or exact sender Home id")
+    _add_mail_sender(x)
     x.add_argument("--message-id")
     x.add_argument(
         "--activate",
@@ -411,33 +414,14 @@ def _add_rooter_attention(attention_sub: argparse._SubParsersAction) -> None:
             "one TODO v4; metadata, unmentioned Current fields and the whole Task body are kept"
         ),
     )
-    x.add_argument(
-        "--set",
-        dest="sets",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE",
-        help=(
-            "Current: objective, doing, next_action, waiting, inflight, updated_at, "
-            "context_refs, result_refs. List refs: repeat --set key=value. "
-            "Pinned and Tasks: use a fingerprint-guarded full todo-write."
-        ),
-    )
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
+    _todo_fields(x)
     x.add_argument("--home-id", default="rooter-001")
 
     x = attention_sub.add_parser(
         "rooter-todo-write",
         help="Replace registered Rooter TODO v4 after identity validation",
     )
-    x.add_argument("--body", required=True, help="TODO Markdown, @FILE, or '-' for stdin")
-    x.add_argument(
-        "--expected-fingerprint",
-        help="Optimistic lock: only write if the current TODO sha256 matches this value",
-    )
+    _todo_document(x)
     x.add_argument("--home-id", default="rooter-001")
 
     x = attention_sub.add_parser(
@@ -484,7 +468,7 @@ def _add_roster(sub: argparse._SubParsersAction) -> None:
 
 
 def _add_mail_sender(command: argparse.ArgumentParser) -> None:
-    """agent send 与 mail send 使用相同的信封。是否提醒由各自入口决定。"""
+    """三种 send 使用相同的信封。是否提醒由各自入口决定。"""
     command.add_argument("--subject", required=True)
     command.add_argument("--body", required=True, help=BODY_HELP)
     command.add_argument(

@@ -299,7 +299,7 @@ class StageOneEntryTests(unittest.TestCase):
         mid = "wake-onboard-fixture"
         marker = "READ-ONLY-IN-BODY"
         call("wake", "bind", project, agent, "--driver", "opencode", "--native-session-id", "fixture-chat")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as send:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as send:
             call("agent", "send", "3002", "--to", agent, "--sender-kind", "agent",
                  "--sender-id", "3002-s001", "--subject", "入职验收", "--body", marker,
                  "--message-id", mid, "--remind")
@@ -363,7 +363,7 @@ class StageOneEntryTests(unittest.TestCase):
         args = ("agent", "send", "3002", "--to", "rooter-001", "--sender-kind", "agent",
                 "--sender-id", "3002-s001", "--subject", "安装协助", "--body", "请按原工位检查入口。",
                 "--message-id", "stage1-rooter-help", "--remind")
-        with patch.object(paos, "native_inject", return_value={
+        with patch("paos_cli_wake.native_inject", return_value={
                 "accepted": True, "runtime": "opencode", "session_id": "ses_stage1_rooter"}) as inject:
             first = self.f.call(*args)[1]
             self.f.call(*args)
