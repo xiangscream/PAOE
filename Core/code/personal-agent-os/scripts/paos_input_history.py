@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import paos_inbox as inbox
-from paos_attention_home import AttentionServiceProblem, _assert_home_current
+from paos_attention_home import AttentionServiceProblem
+from paos_home import normalize_home_ref
 from paos_mail import (
     MAIL_ID_RE, MailProblem, mail_archive_files, parse_mail_frontmatter,
     read_mail, read_mail_archive_home, record_mail_archive_home,
@@ -403,7 +404,7 @@ def archive_input(
     notice_id: str = "", recipient_aliases: set[str] | None = None,
 ) -> dict[str, Any]:
     """归档项目员工的已办输入。保留原投递登记，重复原号不能再次投递。"""
-    ref = _assert_home_current(home_ref)
+    ref = normalize_home_ref(home_ref)
     lookup = _mail_lookup_token(str(message_id or "").strip())
     return _archive(ref, history_root, lookup, notice_id, rooter=False, aliases=recipient_aliases)
 
@@ -412,7 +413,7 @@ def archive_rooter_input(
     *, home_ref: dict[str, Any], history_root: str | Path, message_id: str = "", notice_id: str = "",
 ) -> dict[str, Any]:
     """安装级工位只接受自己的输入。历史布局仍让同一读取命令找得到它。"""
-    ref = _assert_home_current(home_ref)
+    ref = normalize_home_ref(home_ref)
     if ref.get("home_kind") != "rooter":
         raise AttentionServiceProblem(
             "attention_history_not_rooter_home", "archive_rooter_input 只接受已登记 Rooter Home。",

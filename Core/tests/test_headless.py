@@ -654,7 +654,7 @@ class HeadlessTests(unittest.TestCase):
         self.assertEqual(before,{p:p.read_bytes() for p in self.records.glob('*.json')})
         self.assertFalse((self.vault/'Workstations/3003-s001').exists())
 
-    def test_mail_reply_rejects_unregistered_or_non_v4_rooter_before_dispatch(self):
+    def test_mail_reply_needs_a_registered_address_but_not_a_todo(self):
         for failure in ('unregistered','v3'):
             with self.subTest(failure=failure):
                 mid='rooter-request-'+failure;reply_id='rooter-reply-'+failure
@@ -667,13 +667,19 @@ class HeadlessTests(unittest.TestCase):
                     self.install.write_text(json.dumps(data),encoding='utf-8')
                 else:
                     (self.rooter/'TODO.md').write_bytes(todo.replace(b'paos-todo/v4',b'paos-todo/v3'))
+                if failure == 'v3':
+                    self.call('mail', 'reply', '3002', '3002-s002', mid,
+                              '--body', '已发给原工位', '--message-id', reply_id)
+                    self.assertTrue((self.rooter/'mailbox'/f'{reply_id}.md').exists())
+                    self.assertIn('已发给原工位', self.call('mail', 'read', 'rooter',
+                                  'rooter-001', reply_id)[1]['markdown'])
+                    continue
                 before={str(p):p.read_bytes() for p in self.vault.rglob('*')
                         if p.is_file() and '.read' not in p.parts}
                 rc,result=self.call('mail','reply','3002','3002-s002',mid,
                                     '--body','不可误报已回复','--message-id',reply_id,ok=False)
                 self.assertNotEqual(rc,0)
-                self.assertEqual(result['error_code'],'attention_recipient_home_not_registered'
-                                 if failure=='unregistered' else 'attention_home_not_v4')
+                self.assertEqual(result['error_code'],'attention_recipient_home_not_registered')
                 # Reading the source may mark it read; it must stay unhandled with no reply dispatch.
                 self.assertFalse((self.rooter/'mailbox'/f'{reply_id}.md').exists())
                 self.assertEqual(before,{str(p):p.read_bytes() for p in self.vault.rglob('*')

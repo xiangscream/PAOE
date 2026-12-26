@@ -886,6 +886,8 @@ class LinkTests(unittest.TestCase):
             failed = self.call('agent','send','3002','--sender-kind','agent','--sender-id',A,'--to',B,
                                '--subject','Brief','--body','Read','--message-id','repair','--task','X',ok=False)
         self.assertEqual(failed['error_code'],'assignment_link_pending')
+        self.assertEqual(failed['home_deliveries'], [B])
+        self.assertEqual(len(failed['reminders']), 1)
         mail = self.paths[B].parent/'mailbox/repair.md'
         before = mail.read_bytes()
         self.call('mail','track','3002',A,'repair','--task','X','--assign')

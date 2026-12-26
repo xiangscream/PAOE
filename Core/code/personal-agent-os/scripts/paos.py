@@ -36,11 +36,7 @@ from paos_mail import (  # noqa: E402
     MailProblem,
     dispatch_status,
     list_mail,
-    mark_mail_handled,
     parse_mail_frontmatter,
-    read_mail,
-    resolve_recipients,
-    send_mail,
 )
 from paos_notice import NoticeProblem  # noqa: E402
 from paos_todo import TodoProblem  # noqa: E402
@@ -50,7 +46,6 @@ from paos_mail_claim import (  # noqa: E402
 )
 from paos_agent_activation import (  # noqa: E402
     AgentActivationProblem,
-    activate_mail_dispatch,
 )
 from paos_home import HomeProblem, agent_project_id, project_agent_home
 from paos_attention_service import (  # noqa: E402
@@ -83,9 +78,6 @@ from paos_attention_service import (  # noqa: E402
 )
 from paos_cat_activation import (  # noqa: E402
     CatActivationProblem,
-    activate_cat_exchange,
-    send_cat_agent_message,
-    verify_cat_exchange_source,
 )
 from runtime_injection import (  # noqa: E402
     InjectionError,
@@ -973,51 +965,6 @@ def execute_workstation(
             ) from None
         return {"ok": True, **result}
 
-def _home_uses_todo(root: Path, agent_id: str) -> bool:
-    """Verify the registered v4 TODO marker; unknown Homes fail closed."""
-
-    def _frontmatter_schema(raw: bytes) -> str:
-        for line in raw.splitlines():
-            text = line.decode("utf-8", "replace").strip()
-            if text.startswith("schema:"):
-                return text.split(":", 1)[1].strip().strip('"')
-        return ""
-
-    legacy_entry = root / ".paos" / "agents" / agent_id / "ENTRY.md"
-    if legacy_entry.exists():
-        raise WorkstationProblem(
-            "workstation_dual_entry_detected",
-            "同时发现 V1.1 固定工位与旧 .paos Agent ENTRY；拒绝静默选择入口。",
-            {
-                "legacy_entry_path": str(legacy_entry),
-                "fixed_entry_path": str(root / "Workstations" / agent_id / "ENTRY.md"),
-                "recovery": "运行 workstation init 完成旧生成入口退役；若旧文件含人为内容，先人工确认并移走。",
-            },
-        )
-    todo_file = root / "Workstations" / agent_id / "TODO.md"
-    if todo_file.is_symlink() or (not todo_file.is_file() and todo_file.exists()):
-        raise WorkstationProblem(
-            "workstation_todo_unreadable",
-            f"固定工位 TODO.md 定位异常（符号链接/目录冲突），拒绝解读合同：{todo_file}",
-            {"todo_path": str(todo_file)},
-        )
-    if not todo_file.is_file():
-        raise WorkstationProblem("workstation_todo_missing", f"TODO 不存在：{todo_file}")
-    try:
-        raw = todo_file.read_bytes()[:4096]
-    except OSError as exc:
-        # 真实读取失败必须可定位拒绝，不得用 False 掩盖成 legacy。
-        raise WorkstationProblem(
-            "workstation_todo_unreadable",
-            f"无法读取固定工位 TODO.md：{todo_file}",
-            {"todo_path": str(todo_file), "reason": str(exc)},
-        ) from exc
-    schema = _frontmatter_schema(raw)
-    if schema != "paos-todo/v4":
-        raise WorkstationProblem("workstation_todo_schema_invalid", f"TODO 需要 paos-todo/v4，实际为 {schema or '缺失'}")
-    return True
-
-
 def _resolve_agent_identity(
     identity: str, *, installation_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -1204,16 +1151,9 @@ def _validate_resolved_identity_subject(args: argparse.Namespace,
 
 def _cross_project_target_lookup(
     registry: ProjectRegistry,
-    root: Path,
     target_agent_id: str,
 ) -> Callable[[str], dict[str, Any]] | None:
-    """Cross-project targeted CAT lookup: routes only when the recipient is
-    a PRECISE registered member of its own project (deterministic `<pid>-sxxx`
-    convention) whose registered Home actually exists — never a guessed
-    home/participant.  paos-todo/v4 enforcement is done by the service
-    (`_assert_home_current` → `attention_home_not_v4`), so callers verify
-    membership + house existence only.  Returns a lookup callable or None
-    (None => keep the invoked-project path unchanged)."""
+    """Find the target in its own project without reading either task file."""
     try:
         home_ref = resolve_home_by_registry(
             target_agent_id, installation_file=str(registry.installation_path))
@@ -1228,28 +1168,12 @@ def _cross_project_target_lookup(
     sessions = [i for i in (project.get("sessions") or []) if isinstance(i, dict)]
     if not any(str(i.get("id") or "") == target_agent_id for i in sessions):
         return None
-    # NOTE: v4 enforcement happens in the service (`_assert_home_current` raises
-    # `attention_home_not_v4`), so non-v4 targets get the precise error code
-    # instead of a misleading home_agent_unknown.
     return lambda _pid: project
-
-def _recipient_contract(*, root: Path, recipients: list[str]) -> str:
-    """Only the current Home contract is routable; unknown/missing Homes fail.
-
-    No legacy mail/activation fallback is created for newly registered Homes.
-    """
-    if not recipients:
-        return "empty"
-    for agent_id in recipients:
-        _home_uses_todo(root, agent_id)
-    return "v4"
-
 
 def _registered_rooter_home(
     installation_path: Path,
     *,
     home_id: str = "rooter-001",
-    require_todo_current: bool = True,
 ) -> dict[str, Any]:
     try:
         descriptor = load_installation_descriptor(installation_path)
@@ -1270,7 +1194,6 @@ def _registered_rooter_home(
         return attention_resolve_rooter_home(
             home_path=rooter_home,
             home_id=home_id,
-            require_todo_current=require_todo_current,
         )
     except AttentionServiceProblem as problem:
         raise CliError(
@@ -1463,30 +1386,13 @@ def execute_agent(
 
     try:
         if args.agent_command == "send":
-            frozen = resolve_recipients(
-                project,
-                recipients=list(args.to or []),
-                broadcast=bool(args.broadcast),
-                registry_lookup=_registry_authoritative_or_none(getattr(args, "installation_file", None)),
-            )
-            invoked_members = {
-                str(item.get("id") or "")
-                for item in (project.get("sessions") or [])
-                if isinstance(item, dict)
-            }
-            local_recipients = [value for value in frozen if value in invoked_members]
-            cross_present = len(local_recipients) < len(frozen)
-            # 统一 S 号/跨 Project 合同：任一 recipient 经 registry 定位出
-            # 对方真实 Home 时走 Home 轴服务路径（逐 recipient 分流：本 Project
-            # 工位直接投递+Notice，跨 Project/Rooter 走 registry 外投）；纯本
-            # Project 维持原 v3/legacy 合同判断。
+            # The mailbox owns delivery. Only an explicit assignment edits a task.
             immediate = getattr(args, "remind_now", False)
             # Targeted messages normally need attention. Broadcast stays opt-in.
             send_remind = args.remind or immediate or (bool(args.to) and not args.silent)
             mail_sender_id = str(args.sender_id or "")
             lead_task = getattr(args, "task", None)
             if lead_task:
-                from paos_stage import task_snapshot
                 if args.sender_kind != "agent" or not mail_sender_id:
                     raise ValueError("分工须由负责人的 Agent 工位发出")
                 lookup = _registry_authoritative_or_none(installation_path)
@@ -1495,42 +1401,23 @@ def execute_agent(
                 lead_home = lookup(mail_sender_id)
                 if lead_home["project_id"] and lead_home["project_id"] != args.project_id:
                     raise ValueError("发件工位不在本项目")
-                if task_snapshot(lead_home, lead_task)[3]["state"] in {"done", "cancelled"}:
-                    raise ValueError("已结束主线不能新增分工")
             mail_subject = text_arg(args.subject, "mail subject", required=True)
-            if cross_present or _recipient_contract(root=root, recipients=local_recipients or frozen) == "v4":
-                send_result = {
-                    "ok": True,
-                    **attention_send_mail_source(
-                        installation_path=installation_path,
-                        root=root,
-                        project=project,
-                        subject=mail_subject,
-                        body=text_arg(args.body, "mail body"),
-                        recipients=list(args.to or []),
-                        broadcast=bool(args.broadcast),
-                        sender_kind=str(args.sender_kind or "human"),
-                        sender_id=mail_sender_id,
-                        message_id=str(args.message_id or ""),
-                        request_activation=send_remind,
-                    ),
-                }
-            else:
-                send_result = {
-                    "ok": True,
-                    "mail": send_mail(
-                        installation_path=installation_path,
-                        root=root,
-                        project=project,
-                        subject=mail_subject,
-                        body=text_arg(args.body, "mail body"),
-                        recipients=list(args.to or []),
-                        broadcast=bool(args.broadcast),
-                        sender_kind=str(args.sender_kind or "human"),
-                        sender_id=mail_sender_id,
-                        message_id=str(args.message_id or ""),
-                    ),
-                }
+            send_result = {
+                "ok": True,
+                **attention_send_mail_source(
+                    installation_path=installation_path,
+                    root=root,
+                    project=project,
+                    subject=mail_subject,
+                    body=text_arg(args.body, "mail body"),
+                    recipients=list(args.to or []),
+                    broadcast=bool(args.broadcast),
+                    sender_kind=str(args.sender_kind or "human"),
+                    sender_id=mail_sender_id,
+                    message_id=str(args.message_id or ""),
+                    request_activation=send_remind,
+                ),
+            }
             message_id_used = str((send_result.get("mail") or {}).get("message_id") or "")
             if lead_task:
                 from paos_task_links import READ_ERRORS
@@ -1538,8 +1425,12 @@ def execute_agent(
                     linked = track_sent_mail(root, args.project_id, message_id_used, lead_home, lead_task,
                                              lookup, installation_path, assign=True)
                 except READ_ERRORS as error:
-                    return {**send_result, "ok": False, "error_code": "assignment_link_pending",
-                            "error": str(error), "message_id": message_id_used,
+                    # Mail is already in the inbox. A bad optional link cannot
+                    # suppress its reminder or justify sending the body again.
+                    receipt = _mail_receipt(send_result, root, project, installation_path,
+                                            send_remind, immediate)
+                    return {**receipt, "ok": False, "error_code": "assignment_link_pending",
+                            "error": f"信已发送，分工未关联。只补关联，不重发。{error}", "message_id": message_id_used,
                             "next_action": f"paos mail track {args.project_id} {mail_sender_id} {message_id_used} --task {lead_task} --assign"}
                 send_result["assignment"] = {k: v for k, v in linked.items() if k != "dispatch"}
             send_result = _mail_receipt(send_result, root, project, installation_path, send_remind, immediate)
@@ -1596,43 +1487,14 @@ def execute_agent(
 
         if args.agent_command == "chat":
             target = str(args.to)
-            cross_lookup = None
-            if _recipient_contract(root=root, recipients=[target]) != "v4":
-                # Same-project targets (legacy or not) keep the ORIGINAL
-                # legacy path: only a genuinely cross-project recipient (not
-                # a member of the invoked project) may attempt the lookup.
-                invoked_members = {
-                    str(i.get("id") or "")
-                    for i in (project.get("sessions") or [])
-                    if isinstance(i, dict)
-                }
-                if target not in invoked_members:
-                    cross_lookup = _cross_project_target_lookup(
-                        registry, root, target
-                    )
-            if cross_lookup is not None or _recipient_contract(root=root, recipients=[target]) == "v4":
-                return {
-                    "ok": True,
-                    **_wake_registered(installation_path, attention_send_cat_source(
-                        root=root,
-                        project=project,
-                        cat_base=str(args.cat_base or ""),
-                        room_id=str(args.room),
-                        target_agent_id=target,
-                        content=text_arg(args.body, "CAT message body", required=True),
-                        sender_agent_id=str(args.from_agent or ""),
-                        message_id=str(args.message_id or ""),
-                        reply_to=str(args.reply_to or ""),
-                        request_activation=True,
-                        target_project_lookup=cross_lookup,
-                        installation_file=str(installation_path or "")),
-                    ),
-                }
+            members = {item["id"] for item in project.get("sessions", [])}
+            cross_lookup = None if target in members else _cross_project_target_lookup(
+                registry, target)
             return {
                 "ok": True,
-                **send_cat_agent_message(
+                **_wake_registered(installation_path, attention_send_cat_source(
                     root=root,
-                    project_id=args.project_id,
+                    project=project,
                     cat_base=str(args.cat_base or ""),
                     room_id=str(args.room),
                     target_agent_id=target,
@@ -1640,44 +1502,25 @@ def execute_agent(
                     sender_agent_id=str(args.from_agent or ""),
                     message_id=str(args.message_id or ""),
                     reply_to=str(args.reply_to or ""),
-                    installation_path=installation_path,
+                    request_activation=True,
+                    target_project_lookup=cross_lookup,
+                    installation_file=str(installation_path or "")),
                 ),
             }
 
         if args.agent_command == "notify":
             if args.mail_message_id:
-                source = dispatch_status(root, str(args.mail_message_id), installation_path=installation_path, project_id=args.project_id, registry_lookup=_registry_authoritative_or_none(getattr(args, "installation_file", None)))
-                frozen = [
-                    str(value)
-                    for value in (source.get("recipients") or [])
-                    if str(value or "").strip()
-                ]
-                selected = list(args.agents or []) or frozen
-                # request_mail_activation verifies the frozen set and resolves each
-                # recipient. Only local members have a TODO beneath the sender.
-                local = {row["id"] for row in project.get("sessions", [])}
-                if any(a not in local for a in selected) or _recipient_contract(root=root, recipients=selected) == "v4":
-                    return {
-                        "ok": True,
-                        **_notify_mail(
-                            installation_path=installation_path,
-                            root=root,
-                            project=project,
-                            message_id=str(args.mail_message_id),
-                            agents=list(args.agents or []),
-                            activation_request_id=str(
-                                getattr(args, "activation_request_id", None) or ""
-                            ),
-                        ),
-                    }
                 return {
                     "ok": True,
-                    **activate_mail_dispatch(
+                    **_notify_mail(
                         installation_path=installation_path,
                         root=root,
-                        project_id=args.project_id,
+                        project=project,
                         message_id=str(args.mail_message_id),
                         agents=list(args.agents or []),
+                        activation_request_id=str(
+                            getattr(args, "activation_request_id", None) or ""
+                        ),
                     ),
                 }
 
@@ -1695,40 +1538,19 @@ def execute_agent(
                         error_code="cat_agent_selector_invalid",
                     )
                 expected = selected[0] if selected else ""
-                verified = verify_cat_exchange_source(
-                    project_id=args.project_id,
-                    cat_base=str(args.cat_base or ""),
-                    room_id=room_id,
-                    exchange_id=exchange_id,
-                    expected_agent_id=expected,
-                )
-                target = str(verified.get("agent_id") or "")
-                if _recipient_contract(root=root, recipients=[target]) == "v4":
-                    return {
-                        "ok": True,
-                        **_wake_registered(installation_path, attention_request_cat_activation(
-                            root=root,
-                            project=project,
-                            cat_base=str(args.cat_base or ""),
-                            room_id=room_id,
-                            exchange_id=exchange_id,
-                            expected_agent_id=expected,
-                            activation_request_id=str(
-                                getattr(args, "activation_request_id", None) or ""
-                            ),
-                        )),
-                    }
                 return {
                     "ok": True,
-                    **activate_cat_exchange(
+                    **_wake_registered(installation_path, attention_request_cat_activation(
                         root=root,
-                        project_id=args.project_id,
+                        project=project,
                         cat_base=str(args.cat_base or ""),
                         room_id=room_id,
                         exchange_id=exchange_id,
                         expected_agent_id=expected,
-                        installation_path=installation_path,
-                    ),
+                        activation_request_id=str(
+                            getattr(args, "activation_request_id", None) or ""
+                        ),
+                    )),
                 }
     except (
         AgentActivationProblem,
@@ -1885,7 +1707,6 @@ def execute_attention(
             home = _registered_rooter_home(
                 installation_path,
                 home_id=str(getattr(args, "home_id", None) or "rooter-001"),
-                require_todo_current=(command != "rooter-todo-write"),
             )
             return {"ok": True, **_apply_attention_action(
                 args, command.removeprefix("rooter-"), home, installation_path, None)}
@@ -1936,10 +1757,9 @@ def execute_attention(
                 ),
             }
 
-        # 项目的整表写入允许修复旧稿。局部更新由写入者检查原表能否解析。
+        # Mail and CAT need the address only. Task operations read the task themselves.
         home = attention_resolve_project_home(
             project=project, agent_id=args.agent_id, root_override=str(root),
-            require_todo_current=(command not in {"todo-write", "todo-update"}),
         )
         return {"ok": True, **_apply_attention_action(
             args, command, home, installation_path, recipient_aliases)}
@@ -2319,31 +2139,9 @@ def execute_mail(
                 else _canonical_identity_and_aliases(str(value), installation_path)[0]
                 for value in (args.to or [])
             ]
-            frozen = resolve_recipients(
-                project,
-                recipients=list(args.to or []),
-                broadcast=bool(args.broadcast),
-            )
-            if _recipient_contract(root=root, recipients=frozen) == "v4":
-                return {
-                    "ok": True,
-                    **attention_send_mail_source(
-                        installation_path=installation_path,
-                        root=root,
-                        project=project,
-                        subject=text_arg(args.subject, "mail subject", required=True),
-                        body=text_arg(args.body, "mail body"),
-                        recipients=list(args.to or []),
-                        broadcast=bool(args.broadcast),
-                        sender_kind=str(args.sender_kind or "human"),
-                        sender_id=str(args.sender_id or ""),
-                        message_id=str(args.message_id or ""),
-                        request_activation=False,
-                    ),
-                }
             return {
                 "ok": True,
-                **send_mail(
+                **attention_send_mail_source(
                     installation_path=installation_path,
                     root=root,
                     project=project,
@@ -2354,75 +2152,12 @@ def execute_mail(
                     sender_kind=str(args.sender_kind or "human"),
                     sender_id=str(args.sender_id or ""),
                     message_id=str(args.message_id or ""),
+                    request_activation=False,
                 ),
             }
 
         if args.mail_command == "reply":
             find_by_id(project.get("sessions", []), args.agent_id, "Agent")
-            if not _home_uses_todo(root, args.agent_id):
-                original = read_mail(root, args.agent_id, args.in_reply_to)
-                metadata = original.get("metadata")
-                if (
-                    not isinstance(metadata, dict)
-                    or metadata.get("recipient_agent_id") not in agent_aliases
-                ):
-                    raise CliError(
-                        "被回复的 Mail 不属于该 Agent 的收件箱。",
-                        error_code="mail_reply_source_mismatch",
-                    )
-                recipient_id = str(metadata.get("sender_id") or "").strip()
-                if metadata.get("sender_kind") != "agent" or not recipient_id:
-                    raise CliError(
-                        "原 Mail 不是由 Project Agent 发送，无法通过 Agent Mail 回复。",
-                        error_code="mail_reply_target_unavailable",
-                        hint="对 Human 的正式请求请使用 paos session request-create。",
-                    )
-                recipient_id = _canonical_identity_and_aliases(
-                    recipient_id, installation_path)[0]
-                original_subject = str(metadata.get("subject") or "").strip()
-                subject = text_arg(args.subject, "mail subject") or f"Re: {original_subject}"
-                body = (
-                    f"In reply to: `{args.in_reply_to}`\n\n"
-                    + text_arg(args.body, "mail body", required=True)
-                )
-                reply = send_mail(
-                    installation_path=installation_path,
-                    root=root,
-                    project=project,
-                    subject=subject,
-                    body=body,
-                    recipients=[recipient_id],
-                    sender_kind="agent",
-                    sender_id=args.agent_id,
-                    message_id=str(args.message_id or ""),
-                )
-                handling = mark_mail_handled(
-                    root,
-                    args.agent_id,
-                    args.in_reply_to,
-                    state="replied",
-                    reason=f"Reply persisted as {reply['message_id']}",
-                )
-                try:
-                    activation = activate_mail_dispatch(
-                        installation_path=installation_path,
-                        root=root,
-                        project_id=args.project_id,
-                        message_id=str(reply["message_id"]),
-                    )
-                except AgentActivationProblem as problem:
-                    activation = {
-                        "state": "activation_error",
-                        "error_code": problem.code,
-                        "detail": str(problem),
-                    }
-                return {
-                    "ok": True,
-                    **reply,
-                    "handling": handling,
-                    "activation": activation,
-                }
-
             original = attention_read_project_mail_input(
                 root=root,
                 project=project,
@@ -2449,17 +2184,10 @@ def execute_mail(
                 )
             recipient_id = _canonical_identity_and_aliases(
                 recipient_id, installation_path)[0]
-            recipient_home = resolve_home_by_registry(
+            # Resolve before replying so a missing address leaves the original open.
+            resolve_home_by_registry(
                 recipient_id, installation_file=getattr(args, "installation_file", None)
             )
-            if recipient_home["home_kind"] == "rooter":
-                attention_resolve_rooter_home(
-                    home_path=recipient_home["home_path"], home_id=recipient_id
-                )
-            else:
-                _recipient_contract(
-                    root=Path(recipient_home["project_root"]), recipients=[recipient_id]
-                )
             original_subject = str(metadata.get("subject") or "").strip()
             subject = text_arg(args.subject, "mail subject") or f"Re: {original_subject}"
             body = (
@@ -2494,61 +2222,46 @@ def execute_mail(
             return {"ok": True, **reply, "handling": handling}
 
         if args.mail_command == "list":
-            if _home_uses_todo(root, args.agent_id):
-                return {
-                    "ok": True,
-                    **attention_list_project_mail_inputs(
-                        root=root,
-                        project=project,
-                        agent_id=args.agent_id,
-                    ),
-                }
-            return {"ok": True, **list_mail(root, args.agent_id)}
-
-        if args.mail_command == "read":
-            if _home_uses_todo(root, args.agent_id):
-                result = attention_read_project_mail_input(
+            return {
+                "ok": True,
+                **attention_list_project_mail_inputs(
                     root=root,
                     project=project,
                     agent_id=args.agent_id,
-                    message_id=args.message_id,
-                    recipient_aliases=agent_aliases,
-                )
-                return {
-                    "ok": True,
-                    **(result.get("mail") or {}),
-                    "notice": result.get("notice"),
-                    "home": result.get("home"),
-                }
-            return {"ok": True, **read_mail(root, args.agent_id, args.message_id)}
+                ),
+            }
+
+        if args.mail_command == "read":
+            result = attention_read_project_mail_input(
+                root=root,
+                project=project,
+                agent_id=args.agent_id,
+                message_id=args.message_id,
+                recipient_aliases=agent_aliases,
+            )
+            return {
+                "ok": True,
+                **(result.get("mail") or {}),
+                "notice": result.get("notice"),
+                "home": result.get("home"),
+            }
 
         if args.mail_command == "handle":
             find_by_id(project.get("sessions", []), args.agent_id, "Agent")
             reason = text_arg(args.reason, "handling reason")
-            if _home_uses_todo(root, args.agent_id):
-                resolution = str(args.state or "handled")
-                if reason:
-                    resolution = f"{resolution}: {reason}"
-                return {
-                    "ok": True,
-                    **attention_handle_mail_input(
-                        root=root,
-                        project=project,
-                        agent_id=args.agent_id,
-                        message_id=args.message_id,
-                        resolution=resolution,
-                        action_ref="",
-                        recipient_aliases=agent_aliases,
-                    ),
-                }
+            resolution = str(args.state or "handled")
+            if reason:
+                resolution = f"{resolution}: {reason}"
             return {
                 "ok": True,
-                **mark_mail_handled(
-                    root,
-                    args.agent_id,
-                    args.message_id,
-                    state=args.state,
-                    reason=reason,
+                **attention_handle_mail_input(
+                    root=root,
+                    project=project,
+                    agent_id=args.agent_id,
+                    message_id=args.message_id,
+                    resolution=resolution,
+                    action_ref="",
+                    recipient_aliases=agent_aliases,
                 ),
             }
 

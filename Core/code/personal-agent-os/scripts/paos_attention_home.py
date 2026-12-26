@@ -1,6 +1,6 @@
 """从安装登记找到唯一工位，供开工、收件和归档共用。
 
-先确认“这是谁的工位”，再决定“这次是否必须有一张可读的 TODO”。
+查地址只看登记。具体的读写命令负责解释任务内容。
 项目员工从项目登记取路径，Rooter 从安装登记取路径。不能把最近一次
 协作的项目当作 Rooter 的家，也不能让破损的待办挡住修复入口。
 本层不发信、不唤醒、不改登记。
@@ -12,8 +12,8 @@ from typing import Any
 
 from paos_agent_numbers import load_numbers
 from paos_home import (
-    HomeProblem, agent_project_id, normalize_home_ref,
-    project_agent_home, rooter_home, todo_path,
+    HomeProblem, agent_project_id,
+    project_agent_home, rooter_home,
 )
 from paos_installation import load_installation_descriptor, resolve_installation_path
 from paos_workstation import posix_windows_drive_locator
@@ -39,46 +39,6 @@ def _map_problem(problem: Exception) -> AttentionServiceProblem:
 
 def _runtime_root(value: str | Path) -> Path:
     return Path(posix_windows_drive_locator(str(value))).expanduser()
-
-
-def _assert_home_current(home_ref: dict[str, Any]) -> dict[str, Any]:
-    """Home 身份只校验固定工位定位与 paos-todo/v4 schema 标识（frontmatter 级）。
-
-    检查工位身份只读文件头。手改 Current 漏掉换行，会让状态视图报告格式错误，
-    但同事仍应能收取修复所需的消息，不必先解析整份工作记录。
-    """
-    ref = normalize_home_ref(home_ref)
-    todo_file = todo_path(ref)
-    if not todo_file.is_file():
-        raise AttentionServiceProblem(
-            "attention_home_not_v4",
-            "目标 Home 尚未采用 paos-todo/v4（TODO.md 缺失）；拒绝提前写入 V1.3 Notice。",
-            {
-                "home_kind": ref["home_kind"],
-                "home_id": ref["home_id"],
-                "todo_path": str(todo_file),
-            },
-        )
-    schema_line = ""
-    with todo_file.open("rb") as handle:
-        header = handle.read(4096)
-    for raw_line in header.splitlines():
-        text_line = raw_line.decode("utf-8", "replace").strip()
-        if text_line.startswith("schema:"):
-            schema_line = text_line.split(":", 1)[1].strip().strip('"')
-            break
-    if schema_line != "paos-todo/v4":
-        raise AttentionServiceProblem(
-            "attention_home_not_v4",
-            "目标 Home 尚未采用 paos-todo/v4；拒绝提前写入 V1.3 Notice。",
-            {
-                "home_kind": ref["home_kind"],
-                "home_id": ref["home_id"],
-                "todo_path": str(todo_file),
-                "frontmatter_schema": schema_line or "",
-            },
-        )
-    return ref
 
 
 def _registry_projects_root(descriptor: dict[str, Any]) -> Path:
@@ -241,19 +201,15 @@ def resolve_project_home(
     agent_id: str,
     root_override: str = "",
     require_existing: bool = True,
-    require_todo_current: bool = True,
 ) -> dict[str, Any]:
-    """定位真实登记 Home。旧 TODO 有效性只属于读/路由合同；TODO 恢复写口
-    （todo-write）以当前登记 Home 身份为前置，新载荷的 v4 格式由
-    write_home_todo 自行校验，不要求旧文件先完好（恢复死锁收口）。"""
+    """按项目登记定位工位。"""
     try:
-        home_ref = project_agent_home(
+        return project_agent_home(
             project=project,
             agent_id=agent_id,
             root_override=root_override,
             require_existing=require_existing,
         )
-        return _assert_home_current(home_ref) if require_todo_current else home_ref
     except HomeProblem as problem:
         raise _map_problem(problem) from problem
 
@@ -263,14 +219,12 @@ def resolve_rooter_home(
     home_path: str | Path,
     home_id: str = "rooter-001",
     require_existing: bool = True,
-    require_todo_current: bool = True,
 ) -> dict[str, Any]:
     try:
-        home_ref = rooter_home(
+        return rooter_home(
             home_path=home_path,
             home_id=home_id,
             require_existing=require_existing,
         )
-        return _assert_home_current(home_ref) if require_todo_current else home_ref
     except HomeProblem as problem:
         raise _map_problem(problem) from problem

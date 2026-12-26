@@ -419,6 +419,36 @@ class WakeDeliveryTests(TestCase):
         self.assertEqual(status()["session_id"], self.session)
         self.assertNotIn("maintenance", status())
 
+    def test_inbox_does_not_open_todo_even_during_a_save(self):
+        """The original mail and its one reminder survive replacing a task note."""
+        self.bind()
+        from paos_mint import registered_homes
+        from paos_wake_delivery import deferred_mail
+        from paos_inbox_migrate import migrate
+        seat = self.f.vault / "Workstations" / self.home
+        migrate(seat, self.f.data / "seat.db", "apply")
+        homes = registered_homes(self.f.install)
+        todo = seat / "TODO.md"
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        todo.rename(seat / "previous.md")
+        with patch("paos.native_inject", side_effect=AssertionError("must not interrupt")):
+            self.send("new-message")
+            self.send("new-message")
+            self.send("already-read")
+            item = self.f.call("mail", "read", "3002", self.home, "already-read")[1]
+            self.f.call("attention", "read", "3002", self.home, item["notice"]["notice_id"])
+        todo.write_text("# Draft without task schema", encoding="utf-8")
+        report(self.f.data, self.home, self.session, self.session,
+               "sleeping", generation=active["generation"])
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as receiver:
+            for _ in range(2):
+                list(deferred_mail(self.f.data, self.f.install, homes, set()))
+            receiver.assert_called_once()
+            self.assertIn("new-message", receiver.call_args.kwargs["message"])
+        self.assertIn("Original business input", self.f.call(
+            "mail", "read", "3002", self.home, "new-message")[1]["markdown"])
+        self.assertEqual(todo.read_text(encoding="utf-8"), "# Draft without task schema")
+
     def test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
