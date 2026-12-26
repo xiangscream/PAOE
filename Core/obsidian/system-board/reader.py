@@ -46,6 +46,7 @@ class Reader:
         self.roots, self.people, self.files = {}, {}, {}
         self.errors = {}
         self.reads = []
+        self.sessions = {}
         self.signals = BoardSignals(self.data)
         self.feedback = Feedback(self)
 
@@ -141,26 +142,37 @@ class Reader:
             person['error']=str(exc)
 
     def snapshot(self, changed: list[str] | None = None) -> dict:
-        """Read registered summaries at startup. For later events reload named homes only."""
+        """Full refresh reconciles all homes. A TODO event refreshes only
+        the named homes and invalidates presence for changed bindings.
+        Unrelated presence is the last observation, never a delivery check.
+        """
         self.reads=[]
-        if changed is None:
+        full = changed is None
+        if full:
             self.catalog()
-            changed=list(self.files)
-        for who in dict.fromkeys(changed):
-            if who in self.files:
-                self.refresh(who)
-        targets=load_native_targets(self.data,installation_path=self.install) or {}
+        homes = list(self.files) if full else [who for who in dict.fromkeys(changed) if who in self.files]
+        for who in homes:
+            self.refresh(who)
+
+        # Contact is one installation file. A rebind invalidates the old state
+        # even when only a different person's TODO triggered this refresh.
+        targets = load_native_targets(self.data, installation_path=self.install) or {}
+        sessions = {who: (targets.get(who) or targets.get(p['staff']) or {}).get('session_id')
+                    for who, p in self.people.items()}
+        affected = set(homes)
+        affected.update(who for who, sid in sessions.items() if full or sid != self.sessions.get(who))
         with read_changes_db(self.data) as db:
-            for who,person in self.people.items():
-                target=targets.get(who) or targets.get(person['staff']) or {}
-                state=read_record(db,who,target['session_id']) if target.get('session_id') else None
-                person['presence']=state['state'] if state else 'unknown'
+            for who in affected:
+                sid = sessions[who]
+                state = read_record(db, who, sid) if sid else None
+                self.people[who]['presence'] = state['state'] if state else 'unknown'
+        self.sessions = sessions
         snapshot=dict(people=list(self.people.values()),errors=self.errors,
                     roots={pid:str(root) for pid,root in self.roots.items()},
                     watch={who:str(f) for who,f in self.files.items()},
                     registration=str(self.registration),reads=self.reads,layout=layout.layout())
         try:
-            self.signals.observe(snapshot, self.roots)
+            self.signals.observe(snapshot, self.roots, changed=None if full else set(homes))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             # The signal log is a side record; it must not break the board read.
             snapshot['signal_error']=str(exc)

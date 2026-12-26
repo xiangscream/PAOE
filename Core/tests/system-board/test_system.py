@@ -27,6 +27,30 @@ class SystemBoard(unittest.TestCase):
         self.b=self.root/'项目 2102'
         self.c=self.root/'项目 2103'
 
+    def test_partial_refresh_reads_only_changed_home_and_changed_binding(self):
+        from unittest.mock import patch
+        import reader
+        from paos_presence import report
+        r=self.reader
+        targets={who:dict(session_id=who) for who in ('S901','S902','S911')}
+        for who in targets:
+            report(r.data,who,who,who,'active')
+        with patch.object(reader,'load_native_targets',return_value=targets), \
+             patch.object(reader,'read_record',wraps=reader.read_record) as read:
+            r.snapshot()
+            read.reset_mock()
+            r.snapshot(['S901','S901'])
+            self.assertEqual([c.args[1] for c in read.call_args_list],['S901'])
+            self.assertEqual(r.people['S911']['presence'],'active')
+            targets['S902']['session_id']='replacement'
+            del targets['S911']
+            read.reset_mock()
+            r.snapshot(['S901'])
+            self.assertCountEqual([c.args[1] for c in read.call_args_list],['S901','S902'])
+            self.assertEqual(r.reads,['S901'])
+            self.assertEqual(r.people['S902']['presence'],'unknown')
+            self.assertEqual(r.people['S911']['presence'],'unknown')
+
     def test_disabled_vault_and_incremental(self):
         path=self.a/'Workstations/S901/TODO.md'
         path.write_text(path.read_text('utf8').replace('assign:S902/copy','assign:S911/copy'),encoding='utf8')

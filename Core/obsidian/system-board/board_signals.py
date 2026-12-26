@@ -365,7 +365,7 @@ class BoardSignals:
             return []
         return self._annotation_events(rows, state, observed)
 
-    def observe(self, snapshot: dict[str, Any], roots: dict[str, Path]) -> None:
+    def observe(self, snapshot: dict[str, Any], roots: dict[str, Path], *, changed: set[str] | None = None) -> None:
         """Record one visible snapshot; the first call only establishes state."""
         self.directory.mkdir(parents=True, exist_ok=True)
         with layout.editing(self.path):
@@ -379,8 +379,23 @@ class BoardSignals:
                 self._collect_annotations(roots, state, observed, seed_only=True, force=True)
                 _atomic_json(self.state_path, state)
                 return
-            events, people, tasks = self._diff_snapshot(snapshot, state)
-            events.extend(self._collect_annotations(roots, state, observed))
+            # A second window may have advanced the shared baseline. Only
+            # fresh TODO reads can replace that window's task records.
+            if changed is None:
+                events, people, tasks = self._diff_snapshot(snapshot, state)
+                events.extend(self._collect_annotations(roots, state, observed))
+            else:
+                current = [p for p in snapshot["people"] if p["id"] in changed]
+                previous = {
+                    "people": {h: p for h, p in state["people"].items() if h in changed},
+                    "tasks": {k: t for k, t in state["tasks"].items() if k.partition("/")[0] in changed},
+                }
+                events, updated, items = self._diff_snapshot(dict(snapshot, people=current), previous)
+                people, tasks = state["people"], state["tasks"]
+                people.update(updated)
+                for key in previous["tasks"]:
+                    del tasks[key]
+                tasks.update(items)
             if not events:
                 return
             for event in events:

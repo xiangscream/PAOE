@@ -67,6 +67,24 @@ class BoardSignalTests(unittest.TestCase):
         self.assertEqual(len(later), 1)
         self.assertEqual(later[0]["changes"]["present"]["after"], "Works/other.md")
 
+    def test_partial_view_does_not_reverse_another_views_changes(self):
+        first = self.reader
+        first.snapshot()
+        other = self.Reader(self.root / ".paos/installation.json")
+        other.snapshot()
+        path = self.a / "Workstations/S902/TODO.md"
+        path.write_text(path.read_text("utf8").replace("检查标点", "校阅"), encoding="utf8")
+        other.snapshot(["S902"])
+        events = first.signals.read()["events"]
+        self.assertEqual([e["home"] for e in events], ["S902"])
+        with patch.object(first.signals, "_collect_annotations", wraps=first.signals._collect_annotations) as collect:
+            first.snapshot(["S901"])
+            collect.assert_not_called()
+            self.assertEqual(first.signals.read()["events"], events)
+            first.snapshot()
+            collect.assert_called_once()
+            self.assertEqual(first.signals.read()["events"], events)
+
     def test_intent_entry_and_member_time_rules(self):
         from paos_todo import parse_todo, render_todo
 
