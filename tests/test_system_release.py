@@ -96,11 +96,11 @@ class SystemReleaseTests(unittest.TestCase):
 
     def installation(self):
         system = self.temp/'fresh system'
-        for directory in ('Core','Guide','Project-Template','rooter','CAT'):
+        for directory in ('Core','Guide','Project-Template','rooter','CAT','Learning'):
             shutil.copytree(ROOT/directory,system/directory,
                 ignore=shutil.ignore_patterns('.git','__pycache__','node_modules','local','data'))
         for name in ('README.md','UPGRADE.md','HOME.md','SYSTEM.md',
-                     'PROJECTS.md','RESOURCES.md','MAINTENANCE.md'):
+                     'PROJECTS.md','RESOURCES.md','MAINTENANCE.md','记忆.md'):
             shutil.copyfile(ROOT/name,system/name)
         core = system/'Core'; config = core/'config/local/installation.json'
         env = {**os.environ,'PAOS_INSTALLATION_FILE':str(config),
