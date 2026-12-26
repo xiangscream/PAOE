@@ -20,7 +20,7 @@ def add_journal_commands(group) -> None:
     def verb(name, help_text, action):
         cmd = group.add_parser(name, help=help_text)
         cmd.set_defaults(journal=action)
-        cmd.add_argument("home", help="本人工号或工位号")
+        cmd.add_argument("home", nargs="?" if name == "week" else None, help="本人工号或工位号")
         return cmd
 
     new = verb("new", "明确要另开一项时才用，沿本人工位分配 T1、T2", start)
@@ -183,20 +183,29 @@ def record(installation: Path, args: Namespace) -> dict:
 
 def friction(installation: Path, args: Namespace) -> dict:
     """只追加到安装级同一份摩擦表，既有手写段落保留原位。"""
-    from paos_installation import load_installation_descriptor
+    from paos_installation import effective_system_root, load_installation_descriptor
     from paos_workstation import posix_windows_drive_locator
-    root = load_installation_descriptor(installation).get("rooter_home")
-    if not root:
-        raise ValueError("当前安装未指定统筹工位")
-    note = Path(posix_windows_drive_locator(root)) / "FRICTIONS.md"
+
+    config = load_installation_descriptor(installation)
+    # 新安装可先共用 System 的表。以后指定协调人也沿原件继续写，避免分成两份。
+    note = effective_system_root(config) / "FRICTIONS.md"
+    if config.get("rooter_home") and not note.exists():
+        note = Path(posix_windows_drive_locator(config["rooter_home"])) / "FRICTIONS.md"
     if args.task_command == "friction":
         text = _text(args.body)
         if not text:
             raise ValueError("请写下遇到的问题")
         append(note, f"\n## {stamp()} · {args.home}\n\n{quote_lines(text)}")
         return dict(ok=True,note=note.as_posix())
-    start_of_week = date.today() - timedelta(days=date.today().weekday())
+    today = date.today()
+    days = {(today - timedelta(days=n)).isoformat() for n in range(today.weekday() + 1)}
     body = note.read_text("utf-8-sig") if note.is_file() else ""
-    rows = [m[0] for m in re.finditer(r"^## (\d{4}-\d\d-\d\d)T.*?(?=^## |\Z)",body,re.M|re.S)
-            if start_of_week <= date.fromisoformat(m[1]) <= date.today()]
+    # 手写标题常被其他笔记引用，日期也可写在首段开头。正文提及的其他日期不参与分组。
+    heading_date = re.compile(r"\d{4}-\d\d-\d\d(?!\d)")
+    rows = []
+    for section in re.findall(r"^## .*?(?=^## |\Z)", body, re.M | re.S):
+        title, _, text = section[3:].partition("\n")
+        day = heading_date.match(title) or heading_date.match(text.lstrip())
+        if day and day[0] in days:
+            rows.append(section)
     return dict(ok=True, note=note.as_posix(), text="\n".join(rows), count=len(rows))

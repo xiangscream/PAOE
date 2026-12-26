@@ -1,4 +1,6 @@
 """Exercise original task files, a real local inbox and the public CLI with no live network."""
+from datetime import date, timedelta
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -121,6 +123,32 @@ class Journal(unittest.TestCase):
         self.call("friction",B,"--body","同一稿重复提审")
         self.assertIn("重复提审",self.call("week",A)["text"])
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_week_includes_dated_handwriting_without_rewriting_linked_headings(self):
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        note = self.f.rooter / "FRICTIONS.md"
+        body = (f"## {monday} · 周一\n\n原稿\n\n## 原题\n\n{today}，补记\n\n"
+                f"## {monday - timedelta(days=1)}\n\n后来提及 {today}\n\n"
+                f"## 未标日期\n\n引用 {today}\n\n## 2026-02-31\n\n手误\n")
+        note.write_text(body, encoding="utf8")
+        result = self.call("week")
+        self.assertEqual(result["count"], 2)
+        self.assertIn("补记", result["text"])
+        self.assertNotIn("后来提及", result["text"])
+        self.assertEqual(note.read_text(encoding="utf8"), body)
+
+    def test_week_before_and_after_assigning_an_owner(self):
+        config = json.loads(self.f.install.read_text(encoding="utf8"))
+        config.update(system_root=str(self.f.vault), rooter_home="")
+        self.f.install.write_text(json.dumps(config), encoding="utf8")
+        self.assertEqual(self.call("week")["count"], 0)
+        self.call("friction", B, "--body", "开始共用")
+        config["rooter_home"] = str(self.f.rooter)
+        self.f.install.write_text(json.dumps(config), encoding="utf8")
+        self.call("friction", A, "--body", "仍用同一份")
+        self.assertEqual(self.call("week", A)["count"], 2)
+        self.assertFalse((self.f.rooter / "FRICTIONS.md").exists())
 
     def test_same_heading_after_focus_and_legacy_write(self):
         self.start()
