@@ -29,6 +29,7 @@ nav button[aria-pressed=true]{background:#171717;color:white}
 .ops button{padding:0;min-width:0}
 .ops{margin-top:6px!important}
 .node .detail{max-height:430px;overflow:auto;overscroll-behavior:contain}
+.entry.linked-task .meta{background:#ffdf87;color:#171717;padding:3px 6px;overflow-wrap:anywhere}
 .node .detail button{padding:4px 0;justify-content:flex-start;text-align:left;overflow-wrap:anywhere;text-decoration:underline;margin-right:12px}
 .detail p{font-size:15px}
 .entry small{color:#ddd}
@@ -53,6 +54,10 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel .reading{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .panel .reading>details{flex:none;max-height:42%;padding:0;overflow:auto;overscroll-behavior:contain}
 .panel .reading>details>summary{position:sticky;top:0;background:white;z-index:1;padding:10px 20px}
+.reading>details>summary:has(.jumps){line-height:32px;border-bottom:1px solid #eee}
+.jumps:not([hidden]){float:right;display:flex;align-items:center;gap:4px;font-size:13px}
+.jumps select{max-width:min(15cqw,155px);text-overflow:ellipsis}
+.jumps button{padding:0 5px;text-decoration:underline;text-underline-offset:4px}
 .panel .reading>details>div{padding:0 20px 16px;overflow-wrap:anywhere;line-height:1.7}
 .panel .reading>article{flex:none;min-height:0;overflow:visible}
 .panel .reading>.comment{flex:none;margin:20px}

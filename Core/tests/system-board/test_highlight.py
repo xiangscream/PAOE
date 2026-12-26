@@ -306,6 +306,7 @@ class HighlightTests(unittest.TestCase):
                     apiRef=api
                     return {
                       update(snap){state.updates.push(JSON.parse(JSON.stringify(snap)))},
+                      focusTarget(target){state.target=target},
                       highlight(value){state.highlights.push(JSON.parse(JSON.stringify(value)))},
                       position(rows){state.positions.push(rows)},
                       error(e){state.errors.push(String(e))},
@@ -314,6 +315,7 @@ class HighlightTests(unittest.TestCase):
                   }
                   class Plugin{
                     registerView(id,factory){this.factory=factory}
+                    registerObsidianProtocolHandler(id,handler){this.protocol=handler}
                     addCommand(){}
                     addRibbonIcon(){}
                   }
@@ -337,7 +339,7 @@ class HighlightTests(unittest.TestCase):
                   window.process={pid:4242}
                   window.ResizeObserver=class{
                     constructor(cb){this.cb=cb}
-                    observe(){this.cb()}
+                    observe(){window.resizeBoard=this.cb;this.cb()}
                     disconnect(){}
                   }
                   const mod={exports:{}}
@@ -351,9 +353,28 @@ class HighlightTests(unittest.TestCase):
                   document.body.append(contentEl)
                   const app={vault:{adapter:{getBasePath:()=>'/vault'},configDir:'.obsidian'}}
                   const view=plugin.factory({app,contentEl})
+                  const boardLeaf={view},notes=[],active=[]
+                  plugin.app=app
+                  app.workspace={
+                    getLeavesOfType:t=>t==='system-board'?[boardLeaf]:notes,
+                    getLeaf:()=>({async openFile(file){this.file=file;notes.push(this)},getViewState(){return {state:{file:this.file.path}}}}),
+                    async revealLeaf(){},setActiveLeaf:leaf=>active.push(leaf)
+                  }
+                  contentEl.hidden=true
                   await view.onOpen()
+                  await plugin.protocol({focus:'S901/copy'})
+                  const beforeReveal=state.asks.length
+                  contentEl.hidden=false
+                  window.resizeBoard()
                   await sleep(100)
                   const report={}
+                  report.focus=[beforeReveal,state.target,active[0]===boardLeaf]
+                  app.vault.getAbstractFileByPath=name=>null
+                  try{await apiRef.memory()}catch(e){report.missing=e.message}
+                  app.vault.getAbstractFileByPath=name=>({path:name,extension:'md'})
+                  await apiRef.memory()
+                  await apiRef.memory()
+                  report.memory=[notes.length,notes[0].file.path,active.at(-1)===notes[0]]
                   report.initialUpdates=state.updates.length
                   report.initialHighlight=state.updates[0]?.highlight
                   report.initialHighlights=state.highlights.length
@@ -384,6 +405,9 @@ class HighlightTests(unittest.TestCase):
                   return report
                 }""", main_script)
                 self.assertEqual(result['initialUpdates'], 1, result)
+                self.assertEqual(result['focus'], [0,'S901/copy',True])
+                self.assertEqual(result['memory'], [1,'记忆.md',True])
+                self.assertIn('未找到',result['missing'])
                 self.assertEqual(result['initialHighlight'], {'nodes': ['S901'], 'note': '初次打开'})
                 self.assertEqual(result['initialHighlights'], 1)
                 self.assertEqual(result['asksAfterSignal'], ['snapshot'])

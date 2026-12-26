@@ -24,8 +24,9 @@ module.exports=function mount(root,api){
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
  let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,tap,epoch=0,history=[],dead=false
  let signal={nodes:[],set:new Set(),note:''}
+ let linked=null
  const zoom=button('100%',()=>magnify(1))
- nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
+ nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('记忆',()=>api.memory()),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
    button('−',()=>magnify(scale/1.16)),zoom,button('＋',()=>magnify(scale*1.16)),button('全览',fit))
  foot.append(count,el('span','hint','拖动留白平移　·　Ctrl 多选　·　F 全览'))
  function transform(){
@@ -39,6 +40,7 @@ module.exports=function mount(root,api){
  }
  function fit(){
    if(!cards.size)return
+   stage.scrollTo(0,0)
    const rows=[...cards.values()]
    const left=Math.min(...rows.map(c=>c.x)),upper=Math.min(...rows.map(c=>c.y))
    const w=Math.max(...rows.map(c=>c.x+c.node.offsetWidth))-left+60
@@ -48,13 +50,38 @@ module.exports=function mount(root,api){
    y=(stage.clientHeight-h*scale)/2+(30-upper)*scale
    transform()
  }
- function locate(key){
+ function locate(key,choose=true){
    const c=cards.get(key)
    if(!c)throw Error('节点暂不可读')
+   // Tab navigation can scroll the clipping viewport as well as the scene.
+   stage.scrollTo(0,0)
    scale=Math.min(1,(stage.clientWidth-30)/400)
    x=(stage.clientWidth-400*scale)/2-c.x*scale
    y=Math.max(14,(stage.clientHeight-c.node.offsetHeight*scale)/2)-c.y*scale
-   transform();select(key,false)
+   transform()
+   if(choose)select(key,false)
+ }
+ // A shared link navigates only. Recipients, Current and saved CLI highlights
+ // belong to their original actions and must survive a jump.
+ function focusTarget(target){
+   const [who,task,...extra]=target.split('/')
+   const matches=people.filter(p=>p.id===who||p.staff===who)
+   if(!who||matches.length!==1||matches[0].error)throw Error('无法定位成员 · '+who)
+   const p=matches[0]
+   if(extra.length||task!==undefined&&!p.tasks.some(t=>t.id===task))throw Error('未找到在办任务 · '+target)
+   if(!panel.hidden)close()
+   linked={id:p.id,task}
+   if(task)open.add(p.id)
+   if(!cards.has(p.id))pinned.add(p.id)
+   render()
+   locate(p.id,false)
+   if(!task)return
+   const row=cards.get(p.id).node.querySelector('.linked-task')
+   const detail=row.parentElement
+   detail.scrollTop=row.offsetTop-detail.offsetTop
+   // A short pane may show only the member header. Bring the task title up.
+   const top=row.getBoundingClientRect().top-stage.getBoundingClientRect().top
+   if(top>stage.clientHeight/2){y+=stage.clientHeight/3-top;transform()}
  }
  function select(key,add){
    const remove=selected.has(key)
@@ -63,7 +90,10 @@ module.exports=function mount(root,api){
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
  }
  function applyHighlight(){
-   for(const [id,c] of cards)c.node.classList.toggle('highlighted',signal.set.has(id)||(!id.startsWith('work:')&&signal.set.has(c.label)))
+   for(const [id,c] of cards){
+     c.node.classList.toggle('highlighted',id===linked?.id||signal.set.has(id)||(!id.startsWith('work:')&&signal.set.has(c.label)))
+     for(const row of c.node.querySelectorAll('.entry'))row.classList.toggle('linked-task',id===linked?.id&&row.dataset.task===linked.task)
+   }
    highlightNote.textContent=signal.note
    highlightNote.hidden=!signal.note.trim()
  }
@@ -75,6 +105,7 @@ module.exports=function mount(root,api){
    applyHighlight()
  }
  function clearHighlight(){
+   if(linked){linked=null;applyHighlight();return}
    if(!signal.nodes.length&&!signal.note.trim())return
    showHighlight({nodes:[],note:''})
    if(api.highlightClear)Promise.resolve().then(()=>api.highlightClear()).catch(error)
@@ -359,9 +390,10 @@ module.exports=function mount(root,api){
    box.append(el('summary','',label),content);parent.append(box)
    box.ontoggle=async()=>{
      if(!box.open)return
+     const top=box.scrollTop
      const part=el('div','', '正在读取…')
      content.replaceChildren(part)
-     try{await load(part)}catch(e){part.textContent=e.message||String(e)}
+     try{await load(part,top)}catch(e){part.textContent=e.message||String(e)}
    }
    return box
  }
@@ -436,6 +468,8 @@ module.exports=function mount(root,api){
    if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
    for(const a of authors){
      const group=el('section','intent')
+     group.dataset.author=a.staff+'/'+a.task
+     group.dataset.title=a.title
      body.append(group)
      group.append(el('div','byline',a.staff+'　/　'+a.title))
      if(a.unreadable_projects?.length)
@@ -470,6 +504,50 @@ module.exports=function mount(root,api){
    view.body.textContent='正在读取…'
    return intent(view.body,source)
  }
+ // Order belongs to each author's current draft. Never mix coauthors or
+ // older delivery snapshots into a guessed timeline.
+ function comparison(reading,source){
+   let initial=true
+   const box=fold(reading,'意图稿',async (part,top)=>{
+     await intent(part,source)
+     if(!box.open||!box.contains(part))return
+     const previous=author.value
+     author.replaceChildren()
+     for(const group of part.querySelectorAll('.intent')){
+       const option=el('option','',group.dataset.author+' · '+group.dataset.title)
+       option.value=group.dataset.author
+       author.append(option)
+     }
+     const firstDraft=part.querySelector('.intent:has(.story)')
+     author.value=previous||firstDraft?.dataset.author||author.value
+     if(author.selectedIndex<0&&author.length)author.selectedIndex=0
+     author.hidden=author.length<2
+     controls.hidden=!author.length
+     if(initial&&author.length)jump(true)
+     else box.scrollTop=top
+     initial=false
+   })
+   const summary=box.querySelector('summary'),controls=el('span','jumps'),author=el('select')
+   author.setAttribute('aria-label','选择作者和任务')
+   author.onchange=()=>jump(true)
+   controls.hidden=true
+   controls.append(author,button('最初',()=>jump(false)),button('最近',()=>jump(true)))
+   summary.append(controls)
+   function jump(latest){
+     const group=box.querySelectorAll('.intent')[author.selectedIndex]
+     if(!group)return
+     const story=group.querySelector(':scope > .story')
+     const prompt=group.querySelector(':scope > .prompt')
+     const section=story?.querySelector(':scope > .turn:last-of-type')
+     // Without section headings the end of the text is the only known boundary.
+     const target=latest?(prompt||section||story||group):group
+     const rect=target.getBoundingClientRect()
+     if(latest&&!prompt&&!section&&rect.height>box.clientHeight-summary.offsetHeight)
+       box.scrollTop+=rect.bottom-box.getBoundingClientRect().bottom+6
+     else box.scrollTop+=rect.top-summary.getBoundingClientRect().bottom-6
+   }
+   return box
+ }
  async function preview(pid,ref,base='',scope=null,compare=false){
    // These buttons are explicit user clicks. Vault navigation is not a Works file.
    if(/^obsidian:/i.test(ref))return api.open({url:ref})
@@ -480,7 +558,7 @@ module.exports=function mount(root,api){
      // Keep the original preview and comment form mounted while comparing.
      const reading=el('div',compare?'reading compare':'reading')
      const source=scope.task?{task:scope.task}:{work:scope.work}
-     const draft=fold(reading,'意图稿',part=>intent(part,source))
+     const draft=comparison(reading,source)
      view.body.replaceWith(reading)
      reading.append(view.body)
      draft.open=compare
@@ -545,6 +623,7 @@ module.exports=function mount(root,api){
    const box=el('div','detail')
    for(const task of p.tasks){
      const section=el('section','entry')
+     section.dataset.task=task.id
      section.append(el('div','meta',task.id+' · '+(task.state==='waiting'?'等待':'未完')),el('h3','',task.title))
      for(const value of [task.plan,task.waiting,task.result])if(value)section.append(el('p','',value))
      for(const link of task.links){
@@ -575,7 +654,8 @@ module.exports=function mount(root,api){
    const node=el('section','node'),main=el('div','main'),art=el('div','art'),content=el('div')
    art.innerHTML=api.cat(p.staff)
    const identity=el('div','identity'),label=el('span')
-   label.append(el('b','',p.staff),el('i','role',p.role||p.pid));label.title=p.role
+   const role=[p.pid||'System',p.role].filter(Boolean).join(' · ')
+   label.append(el('b','',p.staff),el('i','role',role));label.title=role
    const state=p.error?'不可读':p.presence==='active'?'活跃':p.presence==='sleeping'?(p.tasks.some(t=>t.waiting)?'休眠 · 等待':'休眠'):'未自报'
    identity.append(label,el('small','',state))
    const focus=p.tasks.find(t=>t.id===p.focus)
@@ -714,36 +794,34 @@ module.exports=function mount(root,api){
    const old=cards.size?new Map(cards):null
    cards.clear()
    const proposed=new Map(),byStaff=new Map(active.map(p=>[p.staff,p.id]))
-   let line=0
-   const group=(key,col,offset)=>{
-     if(proposed.has(key))return
-     const left=col*475
-     let y=line+offset
-     proposed.set(key,{left,y})
-     y+=255
-     for(const [k,d] of docs){
-       if(proposed.has(k)||byStaff.get([...d.people][0])!==key)continue
-       proposed.set(k,{left,y});y+=122
+   // Keep collaborators together in a row, with work below its first author.
+   // Size the row for the viewport aspect ratio instead of stacking projects.
+   // Only new cards use proposed coordinates. Existing positions win in put().
+   const pitch=475,aspect=stage.clientWidth/stage.clientHeight
+   const area=pitch*(active.length*255+docs.size*122)
+   const columns=Math.max(cols,Math.round(Math.sqrt(area*aspect)/pitch))
+   let line=0,bottom=0,column=0
+   function group(members){
+     if(column+members.length>columns){column=0;line=bottom+42}
+     for(const key of members){
+       const left=column++*pitch
+       let y=line
+       proposed.set(key,{left,y})
+       y+=255
+       for(const [k,d] of docs){
+         if(byStaff.get([...d.people][0])!==key)continue
+         proposed.set(k,{left,y});y+=122
+       }
+       bottom=Math.max(bottom,y)
      }
-     return y
    }
-   // Place connected people before unrelated roster entries. Every new work
-   // starts under an actual contributor. Saved geometry always wins.
    for(const p of active){
      if(proposed.has(p.id))continue
      const peers=active.filter(a=>a.id!==p.id&&!proposed.has(a.id)&&graph.some(e=>e[0]===p.id&&e[1]===a.id))
      if(!peers.length)continue
-     const center=cols===3?1:0
-     const ys=[group(p.id,center,0)]
-     let sides=[...Array(cols).keys()].filter(k=>k!==center)
-     for(const col of sides)if(peers.length)ys.push(group(peers.shift().id,col,cols===3?202:0))
-     line=Math.max(...ys)+42
+     group(peers.length>1&&columns>=3?[peers[0].id,p.id,peers[1].id]:[p.id,peers[0].id])
    }
-   let ends=[]
-   for(const p of active)if(!proposed.has(p.id)){
-     ends.push(group(p.id,ends.length,0))
-     if(ends.length===cols){line=Math.max(...ends)+42;ends=[]}
-   }
+   for(const p of active)if(!proposed.has(p.id))group([p.id])
    function put(id,node,label,index){
      const pos=data.layout[id]||old?.get(id)
      let left=pos?.x,upper=pos?.baseY??pos?.y
@@ -784,7 +862,9 @@ module.exports=function mount(root,api){
      if(!prev||['label','height','width','links'].some(k=>JSON.stringify(prev[k])!==JSON.stringify(row[k])))measure.push(row)
    }
    if(measure.length)api.ask('measure',measure).then(rows=>{if(!dead)position(rows)}).catch(error)
-   count.textContent=active.length+' 位成员　／　'+docs.size+' 件成果'
+   const projects=Object.keys(data.roots)
+   count.textContent=projects.length+' 个项目　／　'+active.length+' 位成员　／　'+docs.size+' 件成果'
+   count.title=projects.join(' · ')
    if(first&&cards.size){first=false;scale=Math.min(1,(stage.clientWidth-30)/400);x=(stage.clientWidth-((cols-1)*475+400)*scale)/2;transform()}
  }
  function update(snapshot){
@@ -847,5 +927,5 @@ module.exports=function mount(root,api){
    if(e.key==='Escape')close()
    if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
  }
- return {update,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
 }

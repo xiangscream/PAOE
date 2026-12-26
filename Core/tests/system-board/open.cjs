@@ -18,7 +18,7 @@ async function run(){
     await assert.rejects(open({url:'obsidian://'+action+'?vault=Demo'}),/不支持此链接类型/)
   }
   assert.equal(calls.length,4)
-  for(const url of ['obsidian://open','obsidian://paoe-lite']){
+  for(const url of ['obsidian://open','obsidian://paoe-lite','obsidian://system-board?vault=System&focus=S901%2Fcopy']){
     await open({url})
     assert.deepEqual(calls.at(-1),['url',url])
   }

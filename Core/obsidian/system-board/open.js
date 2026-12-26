@@ -4,7 +4,7 @@ module.exports=shell=>async function open(doc,whole=false){
   const address=new URL(doc.url)
   if(address.protocol==='obsidian:'){
     // Keep encoded paths and focus intact. Never forward other plugin commands.
-    if(!/^obsidian:\/\/(?:open|paoe-lite)(?:\?|$)/i.test(doc.url))throw Error('不支持此链接类型')
+    if(!/^obsidian:\/\/(?:open|system-board|paoe-lite)(?:\?|$)/i.test(doc.url))throw Error('不支持此链接类型')
     return shell.openExternal(doc.url)
   }
   if(address.protocol==='https:')return shell.openExternal(doc.url)

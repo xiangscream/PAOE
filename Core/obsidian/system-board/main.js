@@ -63,6 +63,20 @@ function watch(snapshot,dir,refresh,issue){
   return ()=>{clearTimeout(timer);for(const w of watchers)w.close()}
 }
 
+// Use the vault root explicitly. A missing note must not create a second memory.
+async function openMemory(app){
+  const file=app.vault.getAbstractFileByPath('记忆.md')
+  if(file?.extension!=='md')throw Error('未找到 System 根目录下的记忆.md')
+  const ws=app.workspace
+  let leaf=ws.getLeavesOfType('markdown').find(l=>l.getViewState().state?.file===file.path)
+  if(!leaf){
+    leaf=ws.getLeaf('tab')
+    await leaf.openFile(file)
+  }
+  await ws.revealLeaf(leaf)
+  ws.setActiveLeaf(leaf,{focus:true})
+}
+
 class SystemView extends ItemView{
   getViewType(){return id}
   getDisplayText(){return 'System 画板'}
@@ -82,9 +96,10 @@ class SystemView extends ItemView{
     const styles=doc.createElement('style')
     styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
     root.append(styles)
-    let current,unwatch,query,epoch=0
+    let current,unwatch,query,epoch=0,ready=false,pendingFocus
     function stop(){
       epoch++
+      ready=false
       unwatch?.();unwatch=null
       current?.close();current=null
     }
@@ -92,10 +107,19 @@ class SystemView extends ItemView{
       // Only the reader returns a checked local file, never take a path from an HTML frame.
       mediaBytes:file=>fs.promises.readFile(file),
       methods:()=>require(path.join(vault,'Core','obsidian','board','methods.mjs')),
-      open:load('open.js')(shell),legacy:win.localStorage,
+      open:load('open.js')(shell),legacy:win.localStorage,memory:()=>openMemory(this.app),
       highlightClear:()=>writeHighlight(highlightFile,{nodes:[],note:''}),
       refresh:()=>refresh(null)})
     function report(e){board.error(e.message||String(e))}
+    // A link may reveal a hidden tab before its first snapshot or resize.
+    // Consume the latest request once, so future file events never move the user.
+    this.focusTarget=target=>{pendingFocus=target;flushFocus()}
+    function flushFocus(){
+      if(!pendingFocus||!ready||doc.hidden||!host.clientWidth||!host.clientHeight)return
+      const target=pendingFocus
+      pendingFocus=null
+      try{board.focusTarget(target)}catch(e){report(e)}
+    }
     async function refresh(changed,onlyLayout=false,onlyHighlight=false){
       const session=epoch
       if(!current)return
@@ -115,6 +139,8 @@ class SystemView extends ItemView{
         if(session!==epoch)return
         snap.highlight=readHighlight(highlightFile)
         board.update(snap)
+        ready=true
+        flushFocus()
         if(changed===null){
           unwatch?.()
           unwatch=watch(snap,dir,refresh,report)
@@ -129,7 +155,10 @@ class SystemView extends ItemView{
     }
     function visible(){
       const show=!doc.hidden&&host.clientWidth>0&&host.clientHeight>0
-      if(show===Boolean(current))return
+      if(show===Boolean(current)){
+        if(show)flushFocus()
+        return
+      }
       if(!show){stop();return}
       current=start(path.join(dir,'reader.py'))
       query=Date.now()
@@ -146,7 +175,7 @@ class SystemView extends ItemView{
 module.exports=class SystemBoard extends Plugin{
   onload(){
     this.registerView(id,leaf=>new SystemView(leaf))
-    const show=async()=>{
+    const show=async target=>{
       const ws=this.app.workspace
       let leaf=ws.getLeavesOfType(id)[0]
       if(!leaf){
@@ -154,8 +183,11 @@ module.exports=class SystemBoard extends Plugin{
         await leaf.setViewState({type:id,active:true})
       }
       await ws.revealLeaf(leaf)
+      ws.setActiveLeaf(leaf,{focus:true})
+      if(target)leaf.view.focusTarget(target)
     }
-    this.addCommand({id:'open-system-board',name:'打开 System 画板',callback:show})
-    this.addRibbonIcon('workflow','System 画板',show)
+    this.registerObsidianProtocolHandler(id,params=>show(params.focus))
+    this.addCommand({id:'open-system-board',name:'打开 System 画板',callback:()=>show()})
+    this.addRibbonIcon('workflow','System 画板',()=>show())
   }
 }

@@ -2,6 +2,21 @@
 
 从 System 的命令面板选择「打开 System 画板」。默认展示有未完工作的成员、明确的分工和等待、任务填过的成果。团队里能找到未上板的人。点「展开 TODO」在原位读任务和等待，点「完整 TODO 原文」才取整份。点分工定位到那个人，查看不会替本人切换焦点。在 Markdown、TXT 正文或成员 TODO 上划选文字，按 Ctrl+C 复制。拖猫或卡片空白处移动节点。拖动画布留白平移，Ctrl 加滚轮缩放，F 全览，Ctrl 点头像多选。点成果读原稿，点「本次交付」看阶段材料。点 CAT 回到原房。消息下可选「回复」，发送到原房间，当前入口不提醒成员。读回原消息号才能确认已发送。结果不明时点「刷新原房」，保留原号等待核对。
 
+## 从项目直达任务
+
+同一张画板读取本机已登记的项目。卡片工号旁标明项目号，底栏显示登记数，悬停可读项目号。按 F 看全览，在「成员」里输入项目号、工号或任务标题找人。选择「记忆」打开 System 根目录的 `记忆.md`，已打开时直接回到原页。找不到原件会提示，不自动新建。
+
+在笔记里可以直接指到成员或在办任务。把示例中的库名、工号和任务号换成实际值，斜杠编码为 `%2F`。
+
+```md
+[查看成员](obsidian://system-board?vault=System&focus=S901)
+[定位任务](obsidian://system-board?vault=System&focus=S901%2FT1)
+```
+
+链接只在当前视图点亮目标，保留手摆位置和收件人选择。任务号与工号须同时匹配。点画布清掉这次定位。已经退出待办的任务不会跳到别人的同号任务。
+
+点作品的「对照」，左边从原稿开头读，右边定位到当前意图稿末节。多人共稿时，先定位第一位有关联稿的作者。右上可按工号和任务切换。「最初」和「最近」按该稿原文顺序跳转。未被作者引用的新留言排在稿前，优先显示。切换阅读对象不会代你勾选收件人。
+
 ## 标出建议，接续上次看到的进度
 
 在 System 画板插件目录执行。用工号标成员，用 `layout` 返回的 `work:` 完整键标作品。高光只标已有节点，保持当前视口和布局。点卡片或空白就清除，不会发信。
@@ -39,7 +54,9 @@ python -B board_signals.py read --since "2026-12-22T09:00:00+08:00"
 
 ## 负责试装的人
 
-只在已登记安装的 System 桌面库中使用。用隔离副本先验证，目录名为 system-board。复制本目录中的 manifest.json、JS、CSS 与 Python 源文件到 System 的插件目录下同名文件夹，无需构建。依赖桌面 Obsidian、本机 Python、既有安装描述和同版 Core。批注版依赖包含 split_present 与 present_target 的共用程序，须成对复核。参考选择器复用 System 库的 `Core/obsidian/board/methods.mjs`，停用旧项目插件时保留该共用读取文件。运行期不要替换本机布局文件。更新源码需重启测试窗口以清除模块缓存。
+在仓库根运行 `python -B -X utf8 Core/obsidian/system-board/build.py dist`。生成的 ZIP 只有一个 `system-board/` 目录，内含 13 个运行文件。它需要桌面 Obsidian、Python、已登记的 System 库和配套的 PAOE Core。方法选择器使用 System 库的 `Core/obsidian/board/methods.mjs`。无需安装试点插件。
+
+先在副本关闭插件，备份旧运行文件。将 ZIP 解压到该库的插件目录，原位覆盖同名运行文件，保留 `layout.json`、`highlight.json`、旧版映射和本机存储。重启测试窗口，核对已有位置、草稿与原号回执。回退时恢复原配套版本的程序，保留新增的业务原件和本机记录。
 
 - 先冻结旧入口写入，从原窗口留存旧配置、布局、折叠、未发草稿和回执。原库旧发布件保持只读。System 读取同一桌面存储上下文中可见的旧键，按库对照「旧版记录」。单一可定位的旧成员可按需采用旧坐标。跨配置文件或有多重对应时保留原副本，不能把缺键当作从未发过。旧件只按原目录查看，不代发、不替旧版作决定。
 - 在有未完任务的本人 TODO 填一次 Present 即可展示。项目内用 Works 相对地址，跨库示例为 `project:2102/Works/demo.html?mode=show#part-2`。原件中的 Markdown 相对链接以原文件所在目录解析，保留章节。明确文件链接也只在登记的 Works 内打开。外部 HTTPS 交浏览器。库外资产与 Exchange 不向任意本地路径放开。旧稿缺失时回项目现有主题页核对。
@@ -58,4 +75,12 @@ python -B board_signals.py read --since "2026-12-22T09:00:00+08:00"
 
 ## 复测
 
-仓库根运行 `python -B -X utf8 Core/tests/system-board/test_system.py`。六个临时项目验证同号、单库离线、只改一个人、跨库链接、越界拒绝与手摆保留。CLI 的局部读取时间不含前端绘制。安装 Python Playwright 和 Chromium 后，可再运行 `python -B -X utf8 Core/tests/system-board/interaction.py` 验三作者、仅记录、同版两次发送、草稿和回执中断。送信仅在临时工位中验证。用 `node Core/tests/system-board/open.cjs` 核对外开参数和错误显示。CAT 发送走模拟房间。真实数据与截图放在库外，不入发行包。
+从仓库根运行下列命令。交互演练用七个临时项目和一个安装级工位，检查同号定位、切换作者、保留草稿、收件人与原号回执。默认读取源码。要复测安装包，先将 ZIP 解压到临时目录，再把 `BOARD_PLUGIN` 设为解压出的 `system-board` 文件夹。可用 `BOARD_SHOTS` 指向已创建的截图目录。
+
+```powershell
+python -B -X utf8 -m unittest discover -s Core/tests/system-board -p "test*.py"
+node Core/tests/system-board/open.cjs
+python -B -X utf8 Core/tests/system-board/interaction.py
+```
+
+交互和宿主测试需要 Python Playwright 与 Chromium。送信仅在临时工位中验证，CAT 使用模拟房间。实际采用前，在桌面 Obsidian 用首页链接分别打开关闭和后台状态的画板，核对高光、标签页焦点和旧布局。真实数据与截图留在库外。
