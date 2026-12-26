@@ -1,6 +1,7 @@
 """Offline tests for Obsidian detection, official download and runtime deployment."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "code" / "paoe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import paos_obsidian_setup as setup  # noqa: E402
+import paos_setup  # noqa: E402
 
 INSTALLER = b"MZ" + b"synthetic-installer-bytes"
 
@@ -290,6 +292,164 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             setup.install(self.vault, self.source, self.backup)
         self.assertFalse(self.plugin_dir().exists())
+
+
+class InstallBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.vault = self.root / "System"
+        self.vault.mkdir()
+        self.data = self.root / "Data"
+        self.data.mkdir()
+        self.installation = self.root / "installation.json"
+        self.plugins = self.root / "plugins"
+        self.package = self.plugins / "paoe-core"
+        self.package.mkdir(parents=True)
+        self.write_descriptor()
+
+    def write_descriptor(self, source_root=None):
+        source_root = source_root or (self.package / "Core/code/paoe")
+        self.installation.write_text(json.dumps({
+            "schema": "paos-installation/v1",
+            "source_root": str(source_root),
+            "system_root": str(self.vault),
+            "data_root": str(self.data),
+            "library_roots_config": str(self.data / "library-roots.json"),
+        }), encoding="utf8")
+
+    def write_board(self, plugin_dir: Path, version: str = "0.7.0", extra=None):
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "manifest.json").write_text(json.dumps({
+            "id": "system-board",
+            "name": "PAOE System 画板",
+            "version": version,
+            "minAppVersion": "1.5.0",
+            "isDesktopOnly": True,
+        }), encoding="utf8")
+        (plugin_dir / "main.js").write_text("module.exports=1;\n", encoding="utf8")
+        for name, data in (extra or {}).items():
+            (plugin_dir / name).write_bytes(data)
+
+    @staticmethod
+    def snapshot(root: Path):
+        result = {}
+        if not root.exists():
+            return result
+        for path in sorted(root.rglob("*")):
+            relative = path.relative_to(root).as_posix()
+            result[relative] = None if path.is_dir() else path.read_bytes()
+        return result
+
+    def invoke(self, release: Path, restore: Path | None = None):
+        args = argparse.Namespace(install_command="board", restore=restore)
+        with patch.object(paos_setup, "RELEASE", release):
+            return paos_setup.execute_setup(args, self.installation)
+
+    def test_package_board_reads_enabled_sibling_without_writes(self):
+        board = self.plugins / "system-board"
+        self.write_board(board, "0.7.0", {"canvas.js": b"canvas\n"})
+        obs = self.vault / ".obsidian"
+        obs.mkdir()
+        (obs / "community-plugins.json").write_text(
+            '["existing-plugin","system-board"]', encoding="utf8")
+        before = self.snapshot(self.root)
+        result = self.invoke(self.package)
+        self.assertEqual(self.snapshot(self.root), before)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], "reused")
+        self.assertTrue(result["read_only"])
+        self.assertTrue(result["placed"])
+        self.assertTrue(result["enabled"])
+        self.assertIsNone(result["enable_hint"])
+        self.assertEqual(result["plugin_dir"], str(board.resolve()))
+        self.assertEqual(result["source"], str(board.resolve()))
+        self.assertEqual(result["vault"], str(self.vault.resolve()))
+        self.assertIsNone(result["backup"])
+        self.assertEqual(result["changed_files"], [])
+        self.assertEqual(result["files"], ["canvas.js", "main.js", "manifest.json"])
+        self.assertEqual(result["manifest"]["id"], "system-board")
+        self.assertEqual(result["manifest"]["version"], "0.7.0")
+
+    def test_package_board_missing_points_to_same_package_placement(self):
+        board = self.plugins / "system-board"
+        before = self.snapshot(self.root)
+        with self.assertRaises(ValueError) as caught:
+            self.invoke(self.package)
+        message = str(caught.exception)
+        self.assertIn(str(board.resolve()), message)
+        self.assertIn("paoe-core", message)
+        self.assertIn("同包", message)
+        self.assertIn("system-board", message)
+        self.assertIn("不重建", message)
+        self.assertFalse(board.exists())
+        self.assertEqual(self.snapshot(self.root), before)
+
+    def test_package_board_reads_custom_plugin_directory(self):
+        custom = self.root / "自定 插件目录"
+        package = custom / "paoe-core"
+        package.mkdir(parents=True)
+        board = custom / "system-board"
+        self.write_board(board, "0.8.0", {"worker.js": b"worker\n"})
+        self.write_descriptor(package / "Core/code/paoe")
+        # A default-vault plugin must not be mistaken for the package sibling.
+        decoy = self.vault / ".obsidian/plugins/system-board"
+        self.write_board(decoy, "9.9.9", {"decoy.js": b"decoy\n"})
+        before = self.snapshot(self.root)
+        result = self.invoke(package)
+        self.assertEqual(self.snapshot(self.root), before)
+        self.assertEqual(result["plugin_dir"], str(board.resolve()))
+        self.assertEqual(result["source"], str(board.resolve()))
+        self.assertEqual(result["manifest"]["version"], "0.8.0")
+        self.assertNotIn("decoy.js", result["files"])
+        self.assertFalse(result["enabled"])
+        self.assertIn("Obsidian", result["enable_hint"])
+        # Enabled comes from the real vault list, not from plugin presence.
+        (self.vault / ".obsidian/community-plugins.json").write_text(
+            '["system-board"]', encoding="utf8")
+        result = self.invoke(package)
+        self.assertTrue(result["enabled"])
+        self.assertIsNone(result["enable_hint"])
+        self.assertEqual(result["plugin_dir"], str(board.resolve()))
+        self.assertTrue((decoy / "manifest.json").is_file())
+
+    def test_source_tree_install_board_keeps_install_and_restore(self):
+        release = self.root / "unpacked"
+        source = release / "Core/obsidian/system-board"
+        source.mkdir(parents=True)
+        (source / "runtime.txt").write_text(
+            "manifest.json\nmain.js\nstyle.css\n", encoding="utf8")
+        (source / "manifest.json").write_text(json.dumps({
+            "id": "system-board",
+            "name": "PAOE System 画板",
+            "version": "0.7.0",
+        }), encoding="utf8")
+        (source / "main.js").write_text("module.exports=2;\n", encoding="utf8")
+        (source / "style.css").write_text("body{}\n", encoding="utf8")
+        plugin = self.vault / ".obsidian/plugins/system-board"
+        plugin.mkdir(parents=True)
+        private = plugin / "layout.json"
+        private.write_bytes(b'{"private":"layout"}')
+
+        result = self.invoke(release)
+        self.assertEqual(result["action"], "installed")
+        self.assertTrue(result["placed"])
+        self.assertFalse(result["enabled"])
+        self.assertEqual(result["plugin_dir"], str(plugin.resolve()))
+        self.assertEqual(result["files"], ["main.js", "manifest.json", "style.css"])
+        self.assertEqual((plugin / "main.js").read_text("utf8"), "module.exports=2;\n")
+        self.assertEqual(private.read_bytes(), b'{"private":"layout"}')
+        self.assertTrue(Path(result["backup"]).is_dir())
+        self.assertFalse((self.vault / ".obsidian/community-plugins.json").exists())
+
+        # Restore keeps working when the command is invoked from the package.
+        restored = self.invoke(self.package, restore=Path(result["backup"]))
+        self.assertEqual(restored["action"], "rolled_back")
+        self.assertFalse((plugin / "main.js").exists())
+        self.assertFalse((plugin / "manifest.json").exists())
+        self.assertFalse((plugin / "style.css").exists())
+        self.assertEqual(private.read_bytes(), b'{"private":"layout"}')
 
 
 if __name__ == "__main__":

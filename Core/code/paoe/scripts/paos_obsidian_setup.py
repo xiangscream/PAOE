@@ -2,6 +2,7 @@
 
 插件只更新 runtime.txt 列出的文件。用户草稿、布局、插件开关和受限模式
 仍由原库负责。enabled 仅说明在启用清单内，是否已经载入要看 Obsidian。
+插件包内同级已装的画板只读核对，不写文件或重建画板。
 """
 from __future__ import annotations
 
@@ -261,6 +262,71 @@ def _enabled_in_settings(vault: Path) -> bool:
     except FileNotFoundError:
         return False
     return isinstance(data, list) and PLUGIN_ID in data
+
+
+def _placement_message(plugin_dir: Path) -> str:
+    return (
+        f"请把与 paoe-core 同包的 system-board 目录完整放到 {plugin_dir}，"
+        "与 paoe-core 并列后再试；本命令只读核对，不重建或另复制画板。"
+    )
+
+
+def read_installed(vault: Path, plugin_dir: Path) -> dict[str, Any]:
+    """Read a sibling installed board and its real enabled list state.
+
+    The plugin distribution ships system-board next to paoe-core. This path is
+    read-only: it validates that the sibling plugin exists and reports its
+    manifest and Obsidian's enabled list without copying, rebuilding or
+    changing any file. A missing or malformed sibling points to placing the
+    complete system-board directory from the same package.
+    """
+    vault, plugin_dir = Path(vault), Path(plugin_dir)
+    if not vault.is_dir():
+        raise ValueError("System 库目录不存在")
+    if not plugin_dir.is_dir():
+        raise ValueError("未找到同级的 System 画板插件。" + _placement_message(plugin_dir.resolve()))
+    manifest_path = plugin_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(
+            f"同级的 System 画板插件清单无法读取：{manifest_path.resolve()}。"
+            + _placement_message(plugin_dir.resolve())
+        ) from error
+    if not isinstance(manifest, dict) or manifest.get("id") != PLUGIN_ID:
+        raise ValueError(
+            f"同级目录不是 System 画板插件：{plugin_dir.resolve()}。"
+            + _placement_message(plugin_dir.resolve())
+        )
+    main = plugin_dir / "main.js"
+    if not main.is_file() or main.stat().st_size <= 0:
+        raise ValueError(
+            f"同级的 System 画板插件缺少 main.js：{plugin_dir.resolve()}。"
+            + _placement_message(plugin_dir.resolve())
+        )
+    resolved = plugin_dir.resolve()
+    files = sorted(
+        path.relative_to(plugin_dir).as_posix()
+        for path in plugin_dir.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    )
+    enabled = _enabled_in_settings(vault)
+    return {
+        "ok": True,
+        "action": "reused",
+        "read_only": True,
+        "vault": str(vault.resolve()),
+        "source": str(resolved),
+        "plugin_dir": str(resolved),
+        "backup": None,
+        "files": files,
+        "changed_files": [],
+        "placed": True,
+        "enabled": enabled,
+        "enable_hint": None if enabled else ENABLE_HINT,
+        "manifest": manifest,
+    }
+
 
 def install(vault: Path, source: Path, backup: Path) -> dict[str, Any]:
     """Place the source RUNTIME files into one vault and snapshot old managed files.

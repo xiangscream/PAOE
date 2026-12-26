@@ -299,5 +299,8 @@ def execute_setup(args: argparse.Namespace, installation: Path) -> dict:
     vault = effective_system_root(descriptor)
     if args.restore:
         return obsidian.rollback(vault, args.restore)
+    source = RELEASE / "Core/obsidian/system-board"
+    if not source.is_dir():
+        return obsidian.read_installed(vault, RELEASE.parent / "system-board")
     backup = data / "backups/system-board" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    return obsidian.install(vault, RELEASE / "Core/obsidian/system-board", backup)
+    return obsidian.install(vault, source, backup)
