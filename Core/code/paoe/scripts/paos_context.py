@@ -126,43 +126,22 @@ def _staff_line_refs(line):
     return refs
 
 
-def _team_entries(text):
-    """Read active named sections from a project TEAM.md without guessing names."""
-    lines = text.splitlines()
-    entries, index = [], 0
-    while index < len(lines):
-        heading = re.match(r"^###\s+(.+?)\s*$", lines[index])
-        if not heading:
-            index += 1
-            continue
-        start = index
-        index += 1
-        while index < len(lines) and not re.match(r"^#{1,3}\s", lines[index]):
-            index += 1
-        staff = _staff_in_heading(heading.group(1))
+def _team_entries(text: str) -> list[dict]:
+    """沿原稿标出的工号恢复分工。已交接的旧职责不再列为活动人选。"""
+    from paos_directory import role, sections
+    entries = []
+    for group, heading, fields in sections(text):
+        staff = _staff_in_heading(heading)
         if not staff:
             continue
-        fields = {}
-        for raw in lines[start + 1:index]:
-            field = re.match(r"^\s*-\s*([^：:]+?)\s*[：:]\s*(.+?)\s*$", raw)
-            if field:
-                fields.setdefault(field.group(1).strip(), field.group(2).strip())
-        status = fields.get("成员状态", "").rstrip("。")
-        active = not status or bool(re.search(r"(?<![不未非])在队", status))
-        duty = fields.get("职责/专长") or fields.get("职责") or ""
-        if not duty:
-            duty = next(
-                (raw.strip() for raw in lines[start + 1:index]
-                 if raw.strip() and not raw.lstrip().startswith("-")),
-                "",
-            )
+        status = ("已交接" if group=="已交接成员" else fields.get("成员状态", "")).rstrip("。")
+        active = not status or bool(re.search(r"(?<![不未非])(?:在队|在岗)",status))
+        duty = role(fields, group) or fields.get("说明","")
         entries.append({
-            "staff": staff,
-            "active": active,
-            "status": status or ("在队" if active else "非在队"),
+            "staff": staff, "active": active, "status": status or "在队",
             "duty": duty.rstrip("。"),
             "harness": (fields.get("Harness") or fields.get("运行端") or "").rstrip("。"),
-            "contact": (fields.get("工位与联系") or fields.get("工位") or "").rstrip("。"),
+            "contact": (fields.get("工位与联系") or fields.get("工位") or fields.get("原工位") or "").rstrip("。"),
         })
     return entries
 
@@ -197,7 +176,7 @@ def _project_profiles(text):
         profiles[staff.group(0)] = {
             "staff": staff.group(0),
             "project": project or "未注明",
-            "status": "名册未注明",
+            "status": next((s for s in ("暂停","已交接","备用") if len(cells)>2 and " · "+s in cells[2]),"名册未注明"),
             "duty": plain(cells[1]) if len(cells) > 1 else "",
             "harness": plain(cells[2]) if len(cells) > 2 else "",
             "contact": contact,

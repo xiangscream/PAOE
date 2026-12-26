@@ -33,6 +33,8 @@ def add_phase_parsers(sub):
     ).add_subparsers(dest="context_command", required=True)
     add_search_parser(ctx)
     add_originals_parser(ctx)
+    from paos_memory import add_memory_parser
+    add_memory_parser(ctx)
     relations = ctx.add_parser("related", help="Expand explicit topic links and derived backlinks")
     relations.add_argument("home")
     relations.add_argument("--source", required=True)
@@ -146,6 +148,9 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
                 if args.home else {"project_id": ""})
         args.scope = args.scope or (["project"] if args.project or home["project_id"] else ["system"])
         return search_context(args, home, installation, descriptor)
+    if args.command == "context" and args.context_command == "memory":
+        from paos_memory import execute_memory
+        return execute_memory(args, installation)
     if args.command == "context" and args.context_command == "originals":
         return execute_originals(args, installation)
     if args.command == "content" and args.content_command == "watch":
@@ -216,7 +221,7 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
         )
         if not result["task_id"] or not any(d["kind"] == "task" for d in result["documents"]):
             return result
-        from paos_stage import task_snapshot
+        from paos_todo import task_snapshot
         from paos_team import ROLE, live_role
 
         _, _, _, task = task_snapshot(home, result["task_id"])

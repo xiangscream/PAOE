@@ -217,8 +217,11 @@ def render_overview(installation_file: Path, output: Path) -> str:
             anchor = _heading_anchor(title)
         headings.add(anchor)
         navigation.append(f'[{title}](#{anchor})')
-        sections += [f'## {title}', '',
-                     f'项目 {record["id"]}　{link("项目首页", index)} · {link("团队分工", team)}', '']
+        navigation_line = f'项目 {record["id"]}　{link("项目首页", index)} · {link("团队分工", team)}'
+        history = root / "HISTORY.md"
+        if history.is_file():
+            navigation_line += f' · {link("项目历史", history)}'
+        sections += [f'## {title}', '', navigation_line, '']
         if not team.is_file():
             sections += ['TEAM 原件缺失。已登记员工的工位入口仍可使用。', '']
         sections += project_table

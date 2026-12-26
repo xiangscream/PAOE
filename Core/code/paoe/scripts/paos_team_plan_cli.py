@@ -95,7 +95,7 @@ def finish_current(current: dict, task: dict, evidence: dict) -> bool:
     if anchor not in current["context_refs"]:
         return False
     current["context_refs"] = [ref for ref in current["context_refs"] if ref != anchor]
-    from paos_stage import with_refs
+    from paos_todo import with_refs
 
     current["result_refs"] = with_refs(current["result_refs"], [evidence["artifact"], evidence["basis"]])
     # Accepting a task removes its focus. Free-form Current text may describe
@@ -114,7 +114,7 @@ def accept_task(home: dict, staff: str, args: Namespace, client: RestClient,
     有专用房时先向 CAT 提交验收，再写本人 TODO。若返回 accepted_room_todo_pending，
     回读 TODO 后用相同参数补办。最后才清理输入，清理受阻不撤销已写入的验收。
     """
-    from paos_stage import render, task_snapshot, with_refs
+    from paos_todo import render, task_snapshot, with_refs
     from paos_team import (
         PLAN, acceptance_versions, check_goal_originals, check_registered_handoffs,
         plan_view, record_owner_acceptance, team_path,
@@ -303,7 +303,7 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
             identity(m, installation_path=installation)["staff_number"] or m for m in args.member
         ]
         return propose(home, staff, args.task, args.plan, members, args.close_policy)
-    from paos_stage import task_snapshot
+    from paos_todo import task_snapshot
 
     _, _, _, task = task_snapshot(home, args.task)
     return {"ok": True, **plan_view(home, staff, task)}
