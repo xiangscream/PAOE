@@ -1,4 +1,4 @@
-const {Plugin,ItemView}=require('obsidian')
+const {Plugin,ItemView,Component,MarkdownRenderer}=require('obsidian')
 const fs=require('fs'), path=require('path')
 const {shell}=require('electron')
 const id='system-board'
@@ -85,6 +85,10 @@ class SystemView extends ItemView{
     const doc=host.ownerDocument,win=doc.defaultView
     const stateDir=path.join(core.data,'runtime','system-board')
     const highlightFile=path.join(stateDir,'highlight.json')
+    const owner=this
+    const markdownHost=new Component()
+    owner.addChild(markdownHost)
+    const renderMarkdown=(markdown,target)=>MarkdownRenderer.render(owner.app,markdown,target,'',markdownHost)
     const styles=doc.createElement('style')
     styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
     root.append(styles)
@@ -105,7 +109,7 @@ class SystemView extends ItemView{
       if(op==='cat_post')value={...value,url:requireCat()}
       return current.ask(op,value)
     }
-    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,
+    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,renderMarkdown,
       // Only the reader returns a checked local file, never take a path from an HTML frame.
       mediaBytes:file=>fs.promises.readFile(file),
       methods:()=>{
@@ -189,6 +193,7 @@ class SystemView extends ItemView{
       resize.disconnect()
       doc.removeEventListener('visibilitychange',visible)
       stop();board.dispose();host.remove()
+      try{owner.removeChild(markdownHost)}catch(_){}
     }}
   }
   async onClose(){this.disposeBoard?.()}

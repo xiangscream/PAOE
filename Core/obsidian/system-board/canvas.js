@@ -384,42 +384,450 @@ module.exports=function mount(root,api){
      body.append(group)
    }
  }
- // Interpret standalone Obsidian block IDs only in Markdown prose. A fenced
- // example, an inline caret or quoted text is part of the author's words.
- function* markdownLines(text){
+ // Standalone Obsidian block IDs are interpreted only in Markdown prose. A
+ // fenced example, an inline caret or quoted text stays part of the author's words.
+ // Markdown is rendered by Obsidian's MarkdownRenderer through api.renderMarkdown
+ // when running inside Obsidian. The fallback below keeps the offline interaction
+ // check self-contained. Both paths then share link, block-anchor and DOM cleanup
+ // so notes never execute scripts, load remote resources or bypass preview/open.
+ const MARKDOWN_LINK_PREFIX='https://paoe.invalid/__paoe_link/'
+ function markdownPlaceholder(index){return MARKDOWN_LINK_PREFIX+index}
+ function markdownLabelEnd(text,open){
+   let depth=0,i=open+1
+   while(i<text.length){
+     const char=text[i]
+     if(char==='\\'&&i+1<text.length){i+=2;continue}
+     if(char==='`'){
+       const run=text.slice(i).match(/^`+/)[0]
+       const end=text.indexOf(run,i+run.length)
+       if(end!==-1){i=end+run.length;continue}
+     }
+     if(char==='[')depth++
+     else if(char===']'){
+       if(depth===0)return i
+       depth--
+     }
+     i++
+   }
+   return -1
+ }
+ function escapeMarkdownLabel(label){
+   let out='',i=0
+   while(i<label.length){
+     const char=label[i]
+     if(char==='\\'&&i+1<label.length){out+=label.slice(i,i+2);i+=2;continue}
+     if(char==='`'){
+       const run=label.slice(i).match(/^`+/)[0]
+       const end=label.indexOf(run,i+run.length)
+       if(end!==-1){out+=label.slice(i,end+run.length);i=end+run.length;continue}
+     }
+     if(char==='!'&&label[i+1]==='['){out+='[';i+=2;continue}
+     if(char==='<'){out+='&lt;';i++;continue}
+     out+=char;i++
+   }
+   return out
+ }
+ function markdownWikiLink(line,start){
+   if(line[start]!=='['||line[start+1]!=='[')return null
+   const close=line.indexOf(']]',start+2)
+   if(close===-1)return null
+   const inside=line.slice(start+2,close)
+   if(!inside.trim())return null
+   const pipe=inside.indexOf('|')
+   const target=(pipe===-1?inside:inside.slice(0,pipe)).trim()
+   const label=(pipe===-1?target:inside.slice(pipe+1)).trim()||target
+   return {target,label,end:close+2}
+ }
+ function markdownLinkAt(line,start){
+   let image=false
+   if(line[start]==='!'&&line[start+1]==='[')image=true
+   else if(line[start]!=='[')return null
+   const labelStart=start+(image?2:1)
+   if(line[labelStart]==='[')return null
+   let j=labelStart,depth=0
+   while(j<line.length){
+     const char=line[j]
+     if(char==='\\'){j+=2;continue}
+     if(char==='`'){
+       const run=line.slice(j).match(/^`+/)[0]
+       const end=line.indexOf(run,j+run.length)
+       if(end!==-1){j=end+run.length;continue}
+     }
+     if(char==='[')depth++
+     else if(char===']'){
+       if(depth===0)break
+       depth--
+     }
+     j++
+   }
+   if(j>=line.length||line[j]!==']'||line[j+1]!=='(')return null
+   const label=line.slice(labelStart,j)
+   let k=j+2
+   while(k<line.length&&/\s/.test(line[k]))k++
+   let url=''
+   if(line[k]==='<'){
+     const end=line.indexOf('>',k+1)
+     if(end===-1)return null
+     url=line.slice(k+1,end);k=end+1
+   }else{
+     const begin=k;let paren=0
+     while(k<line.length){
+       const char=line[k]
+       if(char==='\\'&&k+1<line.length){k+=2;continue}
+       if(char==='('){paren++;k++;continue}
+       if(char===')'){
+         if(paren===0)break
+         paren--;k++;continue
+       }
+       if(/\s/.test(char)&&paren===0)break
+       k++
+     }
+     url=line.slice(begin,k)
+   }
+   while(k<line.length&&/\s/.test(line[k]))k++
+   if(k<line.length&&(line[k]==='"'||line[k]==="'"||line[k]==='(')){
+     const close=line[k]==='('?')':line[k]
+     const end=line.indexOf(close,k+1)
+     if(end!==-1)k=end+1
+   }
+   while(k<line.length&&/\s/.test(line[k]))k++
+   if(line[k]!==')')return null
+   return {image,label,url,end:k+1}
+ }
+ function markdownLine(raw,links){
+   let out='',i=0
+   while(i<raw.length){
+     const char=raw[i]
+     if(char==='\\'&&i+1<raw.length){out+=raw.slice(i,i+2);i+=2;continue}
+     if(char==='`'){
+       const run=raw.slice(i).match(/^`+/)[0]
+       const end=raw.indexOf(run,i+run.length)
+       if(end!==-1){out+=raw.slice(i,end+run.length);i=end+run.length;continue}
+     }
+     if(char==='!'&&raw[i+1]==='['&&raw[i+2]==='['){
+       const wiki=markdownWikiLink(raw,i+1)
+       if(wiki){
+         const index=links.push({target:wiki.target,image:true})-1
+         out+='['+escapeMarkdownLabel(wiki.label)+']('+markdownPlaceholder(index)+')'
+         i=wiki.end;continue
+       }
+     }
+     if(char==='['&&raw[i+1]==='['){
+       const wiki=markdownWikiLink(raw,i)
+       if(wiki){
+         const index=links.push({target:wiki.target,image:false})-1
+         out+='['+escapeMarkdownLabel(wiki.label)+']('+markdownPlaceholder(index)+')'
+         i=wiki.end;continue
+       }
+     }
+     if(char==='['||(char==='!'&&raw[i+1]==='[')){
+       const link=markdownLinkAt(raw,i)
+       if(link){
+         const index=links.push({target:link.url,image:link.image})-1
+         const label=escapeMarkdownLabel(link.label)||(link.image?'图片':'')
+         out+='['+label+']('+markdownPlaceholder(index)+')'
+         i=link.end;continue
+       }
+       if(char==='!'){
+         // An unmatched image marker must never become an auto-loaded image.
+         out+='[';i+=2;continue
+       }
+     }
+     if(char==='<'){
+       const auto=raw.slice(i).match(/^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i)
+       if(auto){
+         const index=links.push({target:auto[1],image:false})-1
+         out+='['+escapeMarkdownLabel(auto[1])+']('+markdownPlaceholder(index)+')'
+         i+=auto[0].length;continue
+       }
+       out+='&lt;';i++;continue
+     }
+     out+=char;i++
+   }
+   return out
+ }
+ function prepareMarkdown(source,anchors='none'){
+   const links=[],anchorList=[],lines=[]
    let fence=''
-   for(const raw of text.split(/\r?\n/)){
-     const marker=raw.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/)
+   for(const raw of String(source??'').replace(/\r\n?/g,'\n').split('\n')){
+     const marker=raw.match(/^ {0,3}(`{3,}|~{3,})(.*)$/)
      if(fence||marker){
        if(!fence)fence=marker[1]
        else if(marker&&marker[1].startsWith(fence)&&!marker[2].trim())fence=''
-       yield {line:raw,code:true}
-       continue
+       lines.push(raw);continue
      }
      const anchor=raw.match(/^ {0,3}(\^[a-zA-Z0-9-]+)[ \t]*$/)
-     if(anchor){yield {anchor:anchor[1]};continue}
-     const heading=raw.match(/^ {0,3}(#{1,6})[ \t]+(.+)/)
-     yield {line:heading?heading[2]:raw,level:heading?.[1].length}
-   }
- }
- function markdown(body,d,scope){
-   let previous,target
-   for(const {line,level,anchor,code} of markdownLines(d.text)){
      if(anchor){
-       if(anchor===d.anchor)target=previous
+       if(anchors==='markers'){
+         const token='PAOEBLOCKANCHOR'+anchorList.length+'END'
+         anchorList.push({id:anchor[1],token})
+         lines.push(token)
+       }else lines.push('')
        continue
      }
-     const row=el(level?'h3':'div','line')
-     if(line.trim())previous=row
-     if(code){row.textContent=line;body.append(row);continue}
-     let end=0
-     for(const m of line.matchAll(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
-       row.append(line.slice(end,m.index),button(m[1],()=>preview(d.pid,m[2].replace(/^<|>$/g,''),d.name,scope)))
-       end=m.index+m[0].length
-     }
-     row.append(line.slice(end));body.append(row)
-     if(d.anchor&&!target&&row.textContent===d.anchor)target=row
+     lines.push(markdownLine(raw,links))
    }
+   return {text:lines.join('\n'),links,anchors:anchorList}
+ }
+ function decodeMarkdownText(text){
+   return text.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"')
+     .replace(/&#39;/g,"'").replace(/&amp;/g,'&')
+ }
+ function fallbackInline(host,text){
+   let buffer='',i=0
+   const flush=()=>{if(buffer){host.append(decodeMarkdownText(buffer));buffer=''}}
+   while(i<text.length){
+     const char=text[i]
+     if(char==='\\'&&i+1<text.length){buffer+=text[i+1];i+=2;continue}
+     if(char==='`'){
+       const run=text.slice(i).match(/^`+/)[0]
+       const end=text.indexOf(run,i+run.length)
+       if(end!==-1){flush();const code=el('code');code.textContent=text.slice(i+run.length,end);host.append(code);i=end+run.length;continue}
+     }
+     if(text.startsWith('**',i)||text.startsWith('__',i)){
+       const mark=text.slice(i,i+2),end=text.indexOf(mark,i+2)
+       if(end>i+2){flush();const strong=el('strong');fallbackInline(strong,text.slice(i+2,end));host.append(strong);i=end+2;continue}
+     }
+     if(text.startsWith('~~',i)){
+       const end=text.indexOf('~~',i+2)
+       if(end>i+2){flush();const strike=el('del');fallbackInline(strike,text.slice(i+2,end));host.append(strike);i=end+2;continue}
+     }
+     if((char==='*'||char==='_')&&text[i+1]!==char){
+       const end=text.indexOf(char,i+1)
+       if(end>i+1){flush();const em=el('em');fallbackInline(em,text.slice(i+1,end));host.append(em);i=end+1;continue}
+     }
+     if(char==='['){
+       const end=markdownLabelEnd(text,i)
+       if(end!==-1&&text[end+1]==='('){
+         const close=text.indexOf(')',end+2)
+         if(close!==-1){
+           const dest=text.slice(end+2,close)
+           if(dest.startsWith(MARKDOWN_LINK_PREFIX)){
+             flush();const anchor=el('a');anchor.setAttribute('href',dest);fallbackInline(anchor,text.slice(i+1,end));host.append(anchor);i=close+1;continue
+           }
+         }
+       }
+     }
+     buffer+=char;i++
+   }
+   flush()
+ }
+ function fallbackMarkdown(text,target){
+   const lines=text.split('\n')
+   const tableRule=/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/
+   function splitRow(line){
+     const cells=[];let cell='',inCode=false
+     for(let j=0;j<line.length;j++){
+       const char=line[j]
+       if(char==='\\'&&j+1<line.length){cell+=line.slice(j,j+2);j++;continue}
+       if(char==='`'){inCode=!inCode;cell+=char;continue}
+       if(char==='|'&&!inCode){cells.push(cell);cell='';continue}
+       cell+=char
+     }
+     cells.push(cell)
+     if(line.trim().startsWith('|'))cells.shift()
+     if(line.trim().endsWith('|'))cells.pop()
+     return cells.map(cell=>cell.trim())
+   }
+   function alignments(line){
+     return splitRow(line).map(cell=>{
+       const match=cell.match(/^(:?)-{3,}(:?)$/)
+       return match?.[1]&&match?.[2]?'center':match?.[2]?'right':match?.[1]?'left':''
+     })
+   }
+   function isBlockStart(index){
+     const line=lines[index]
+     if(!line.trim())return true
+     if(/^ {0,3}(#{1,6})[ \t]+/.test(line))return true
+     if(/^ {0,3}(`{3,}|~{3,})/.test(line))return true
+     if(/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line))return true
+     if(/^ {0,3}>/.test(line))return true
+     if(/^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/.test(line))return true
+     if(line.includes('|')&&index+1<lines.length&&tableRule.test(lines[index+1]))return true
+     return false
+   }
+   let i=0
+   while(i<lines.length){
+     const line=lines[i]
+     if(!line.trim()){i++;continue}
+     const fence=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/)
+     if(fence){
+       const marker=fence[1],codeLines=[];i++
+       while(i<lines.length){
+         const close=lines[i].match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
+         if(close&&close[1][0]===marker[0]&&close[1].length>=marker.length){i++;break}
+         codeLines.push(lines[i]);i++
+       }
+       const pre=el('pre'),code=el('code');code.textContent=codeLines.join('\n');pre.append(code);target.append(pre);continue
+     }
+     const heading=line.match(/^ {0,3}(#{1,6})[ \t]+(.*)$/)
+     if(heading){
+       const title=heading[2].replace(/[ \t]+#+[ \t]*$/,'')
+       const h=el('h'+heading[1].length);fallbackInline(h,title);target.append(h);i++;continue
+     }
+     if(/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)){target.append(el('hr'));i++;continue}
+     if(line.includes('|')&&i+1<lines.length&&tableRule.test(lines[i+1])){
+       const header=splitRow(line),align=alignments(lines[i+1]);i+=2
+       const table=el('table'),head=el('thead'),headRow=el('tr')
+       header.forEach((cell,index)=>{const th=el('th');if(align[index])th.setAttribute('align',align[index]);fallbackInline(th,cell);headRow.append(th)})
+       head.append(headRow);table.append(head)
+       const body=el('tbody')
+       while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){
+         const row=splitRow(lines[i]);i++;const tr=el('tr')
+         for(let col=0;col<Math.max(header.length,row.length);col++){
+           const td=el('td');if(align[col])td.setAttribute('align',align[col]);fallbackInline(td,row[col]||'');tr.append(td)
+         }
+         body.append(tr)
+       }
+       table.append(body);target.append(table);continue
+     }
+     if(/^ {0,3}>/.test(line)){
+       const quote=el('blockquote'),part=el('p'),content=[]
+       while(i<lines.length&&/^ {0,3}>/.test(lines[i])){
+         content.push(lines[i].replace(/^ {0,3}> ?/,''));i++
+       }
+       content.forEach((segment,index)=>{if(index)part.append(el('br'));fallbackInline(part,segment)})
+       quote.append(part);target.append(quote);continue
+     }
+     const listItem=line.match(/^ {0,3}([-+*]|\d+[.)])[ \t]+(.*)$/)
+     if(listItem){
+       const ordered=/\d/.test(listItem[1]),list=el(ordered?'ol':'ul')
+       while(i<lines.length){
+         const item=lines[i].match(/^ {0,3}([-+*]|\d+[.)])[ \t]+(.*)$/)
+         if(!item)break
+         const li=el('li');fallbackInline(li,item[2]);list.append(li);i++
+       }
+       target.append(list);continue
+     }
+     const paragraph=[]
+     while(i<lines.length&&lines[i].trim()&&!isBlockStart(i)){paragraph.push(lines[i]);i++}
+     if(!paragraph.length){paragraph.push(lines[i]);i++}
+     const row=el('p')
+     paragraph.forEach((segment,index)=>{if(index)row.append(el('br'));fallbackInline(row,segment)})
+     target.append(row)
+   }
+ }
+ function convertMarkdownLinks(holder,links,d,scope){
+   for(const anchor of [...holder.querySelectorAll('a')]){
+     if(anchor.classList.contains('tag')){
+       const span=el('span','tag')
+       while(anchor.firstChild)span.append(anchor.firstChild)
+       anchor.replaceWith(span);continue
+     }
+     let target=''
+     for(const value of [anchor.getAttribute('href')||'',anchor.getAttribute('data-href')||'']){
+       const match=value.match(/__paoe_link\/(\d+)(?:$|[?#])/)
+       if(match&&links[Number(match[1])]){target=links[Number(match[1])].target;break}
+     }
+     if(!target)target=anchor.getAttribute('data-href')||anchor.getAttribute('href')||''
+     target=String(target).trim()
+     if(!d||!d.pid||!target||/^(?:javascript|data|vbscript):/i.test(target.replace(/\s+/g,''))){
+       const span=el('span','md-link-plain')
+       while(anchor.firstChild)span.append(anchor.firstChild)
+       anchor.replaceWith(span);continue
+     }
+     const link=el('button','md-link')
+     link.type='button';link.title=target
+     while(anchor.firstChild)link.append(anchor.firstChild)
+     link.onclick=async event=>{
+       event.stopPropagation();alert.textContent=''
+       try{await preview(d.pid,target,d.name,scope)}catch(error){alert.textContent=error.message||String(error)}
+     }
+     anchor.replaceWith(link)
+   }
+ }
+ function sanitizeMarkdownDom(holder){
+   const blocked=new Set(['script','style','link','meta','base','iframe','frame','frameset','object','embed','applet','form','textarea','select','option','img','picture','video','audio','source','track','canvas','svg','template','noscript'])
+   for(const node of [...holder.querySelectorAll('*')]){
+     if(!holder.contains(node))continue
+     const tag=node.tagName.toLowerCase()
+     if(blocked.has(tag)){node.remove();continue}
+     if(tag==='input'){
+       const mark=el('span','md-task',node.hasAttribute('checked')?'☑':'☐')
+       node.replaceWith(mark);continue
+     }
+     for(const name of node.getAttributeNames()){
+       const lower=name.toLowerCase()
+       if(lower.startsWith('on')||['style','src','srcset','poster','background','action','formaction','xlink:href','srcdoc','href','data-href'].includes(lower)
+         ||!['class','colspan','rowspan','align','start','title','type'].includes(lower))node.removeAttribute(name)
+     }
+   }
+ }
+ function renameMarkdownTag(node,tag){
+   const next=doc.createElement(tag)
+   for(const attribute of node.attributes)next.setAttribute(attribute.name,attribute.value)
+   while(node.firstChild)next.append(node.firstChild)
+   node.replaceWith(next)
+   return next
+ }
+ function normalizePreviewHeadings(holder){
+   for(const heading of [...holder.querySelectorAll('h1,h2,h3,h4,h5,h6')]){
+     if(heading.tagName!=='H3')renameMarkdownTag(heading,'h3')
+   }
+ }
+ function resolvePreviewAnchors(holder,anchors){
+   const targets=new Map()
+   for(const {id,token} of anchors){
+     const walker=doc.createTreeWalker(holder,win.NodeFilter.SHOW_TEXT)
+     let node=null
+     while(walker.nextNode()){
+       if(walker.currentNode.nodeValue.includes(token)){node=walker.currentNode;break}
+     }
+     if(!node)continue
+     const block=node.parentElement?.closest('p,li,td,th,blockquote,h1,h2,h3,h4,h5,h6')
+     if(block&&block.textContent.trim()===token){
+       const previous=block.previousElementSibling
+       block.remove()
+       if(previous)targets.set(id,previous)
+     }else{
+       const at=node.nodeValue.indexOf(token)
+       node.nodeValue=node.nodeValue.slice(0,at).replace(/[ \t]*$/,'')+node.nodeValue.slice(at+token.length).replace(/^[ \t]*/,'')
+       if(block){
+         if(block.textContent.trim())targets.set(id,block)
+         else block.remove()
+       }
+     }
+   }
+   return targets
+ }
+ function findTextAnchor(holder,anchor){
+   const wanted=String(anchor).trim()
+   for(const node of holder.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote')){
+     if(node.textContent.trim()===wanted)return node
+   }
+   return null
+ }
+ function decoratePreviewBlocks(holder){
+   for(const child of holder.children){
+     if(/^(P|BLOCKQUOTE)$/.test(child.tagName))child.classList.add('line')
+   }
+ }
+ async function renderMarkdownRaw(source,{anchors='none',d,scope=null}){
+   const prepared=prepareMarkdown(source,anchors)
+   const holder=el('div')
+   if(typeof api.renderMarkdown==='function'){
+     try{await api.renderMarkdown(prepared.text,holder)}
+     catch(error){holder.replaceChildren();fallbackMarkdown(prepared.text,holder)}
+   }else fallbackMarkdown(prepared.text,holder)
+   convertMarkdownLinks(holder,prepared.links,d,scope)
+   sanitizeMarkdownDom(holder)
+   for(const strong of [...holder.querySelectorAll('strong')]){
+     const bold=doc.createElement('b')
+     for(const attribute of strong.attributes)bold.setAttribute(attribute.name,attribute.value)
+     while(strong.firstChild)bold.append(strong.firstChild)
+     strong.replaceWith(bold)
+   }
+   return {holder,anchors:prepared.anchors}
+ }
+ async function markdown(body,d,scope){
+   const {holder,anchors}=await renderMarkdownRaw(d.text,{anchors:'markers',d,scope})
+   normalizePreviewHeadings(holder)
+   const targets=resolvePreviewAnchors(holder,anchors)
+   decoratePreviewBlocks(holder)
+   let target=d.anchor?targets.get(d.anchor):null
+   if(d.anchor&&!target)target=findTextAnchor(holder,d.anchor)
+   body.classList.add('md-preview')
+   for(const child of [...holder.childNodes])body.append(child)
    if(d.anchor){
      if(target)target.scrollIntoView({block:'nearest'})
      else body.prepend(el('p','','未找到原章节 · '+d.anchor))
@@ -439,41 +847,47 @@ module.exports=function mount(root,api){
    return box
  }
  // Display the author's own headings and quotes. No inferred decisions or required template.
- function story(host,d){
+ function markStoryBlock(node){
+   if(/^(P|BLOCKQUOTE)$/.test(node.tagName))node.classList.add('line')
+   else if(/^(UL|OL)$/.test(node.tagName)){
+     for(const item of node.children)if(item.tagName==='LI')item.classList.add('line')
+   }
+ }
+ async function story(host,d){
    if(d.kind!=='md'){host.append(el('div','line',d.text));return}
+   const {holder}=await renderMarkdownRaw(d.text,{anchors:'blank',d,scope:null})
+   host.classList.add('md-story')
    let block=host
-   for(const {line,level,code,anchor} of markdownLines(d.text)){
-     if(anchor||!line.trim())continue
-     if(code){block.append(el('p','line',line));continue}
-     if(level){
-       // task log writes dated sections. A response can itself end with
-       // another heading (for example a list of references).
-       const journal=(level===2||level===3)&&/^(\d{4}-\d\d-\d\dT\S+|\d+ 月 \d+ 日)/.exec(line)
+   for(const node of [...holder.childNodes]){
+     if(node.nodeType!==1)continue
+     if(/^H[1-6]$/.test(node.tagName)){
+       const level=Number(node.tagName[1])
+       const journal=(level===2||level===3)&&/^(\d{4}-\d\d-\d\dT\S+|\d+ 月 \d+ 日)/.exec(node.textContent)
        if(level===2||journal){
          block=el('section','turn')
          if(journal)block.dataset.record=journal[1]
          host.append(block)
        }
-       block.append(el(level===1?'h2':'h3','',line))
+       block.append(renameMarkdownTag(node,level===1?'h2':'h3'))
        continue
      }
-     const row=el(line.startsWith('>')?'blockquote':'p','line')
-     const text=line.replace(/^> ?/,'')
-     let end=0
-     for(const m of text.matchAll(/\*\*(.+?)\*\*|\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
-       row.append(text.slice(end,m.index))
-       if(m[1])row.append(el('b','',m[1]))
-       else row.append(button(m[2],()=>preview(d.pid,m[3].replace(/^<|>$/g,''),d.name)))
-       end=m.index+m[0].length
-     }
-     row.append(text.slice(end));block.append(row)
+     block.append(node)
+   }
+   for(const heading of [...host.querySelectorAll('h1,h2,h3,h4,h5,h6')]){
+     if(heading.tagName==='H2'||heading.tagName==='H3')continue
+     renameMarkdownTag(heading,heading.tagName==='H1'?'h2':'h3')
+   }
+   for(const child of host.children){
+     if(child.classList.contains('turn')){
+       for(const inner of child.children)markStoryBlock(inner)
+     }else markStoryBlock(child)
    }
  }
  async function readDraft(host,doc){
    const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
    host.replaceChildren()
    if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
-   story(host,draft)
+   await story(host,draft)
  }
  // Keep the author's order across channels. Expand an explicit board reference
  // where it was cited. Never infer which response belongs to a prompt by time.
@@ -542,7 +956,11 @@ module.exports=function mount(root,api){
        group.append(main)
        await readDraft(main,current).catch(e=>{main.textContent=e.message})
      }else{
-       if(a.body)group.append(el('div','line',[...markdownLines(a.body)].filter(r=>!r.anchor).map(r=>r.line).join('\n')))
+       if(a.body){
+         const body=el('div')
+         group.append(body)
+         await story(body,{kind:'md',text:a.body,pid:contributors[0].drafts.at(-1)?.pid})
+       }
        if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
        group.append(el('p','quiet','作者尚未关联独立稿。'))
      }
@@ -558,7 +976,13 @@ module.exports=function mount(root,api){
        for(const {snapshot,result,file} of c.stages){
          fold(part,result,async text=>{
            const saved=await api.ask('intent',{...source,snapshot})
-           text.replaceChildren(el('small','',file),el('div','line',saved.text))
+           text.replaceChildren(el('small','',file))
+           const content=el('div')
+           text.append(content)
+           if(/\.(?:md|markdown)$/i.test(file)){
+             const known=[...c.drafts].at(-1)?.pid
+             await story(content,{kind:'md',text:saved.text,pid:known})
+           }else content.append(el('div','line',saved.text))
          })
        }
      })
@@ -651,7 +1075,7 @@ module.exports=function mount(root,api){
      view.body.append(el('p','','原入口已迁移。请外开原版，保留配套文件的相对位置。'),el('p','line',decodeURI(d.url)))
      return
    }
-   if(d.kind==='md')markdown(view.body,d,scope)
+   if(d.kind==='md')await markdown(view.body,d,scope)
    else if(d.kind==='txt')view.body.append(el('pre','',d.text))
    else if(d.kind==='url')view.body.append(button('在浏览器打开 '+d.url,launch))
    else if(d.kind==='pdf')view.body.append(el('p','line','请从上方打开 PDF'))

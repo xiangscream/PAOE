@@ -149,3 +149,56 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .intent .prompt blockquote.line{font-weight:400}
 .intent .prompt+details{padding:0;border:0}
 .intent .prompt+details summary{font-size:12px;color:#666}
+
+/* Markdown in the work reader and intent drafts. The board lives in a shadow
+   root, so Obsidian's global .markdown-rendered rules do not reach these nodes.
+   Keep readable headings, lists, tables and inline code in the white/black UI. */
+.md-preview h1,.md-preview h2,.md-preview h3,.md-preview h4,.md-preview h5,.md-preview h6{
+  font-weight:700;line-height:1.35;margin:18px 0 10px;letter-spacing:0;
+}
+.md-preview>:first-child{margin-top:0}
+.md-preview .line{margin:0 0 12px;white-space:normal}
+.md-preview p.line{margin:0 0 12px}
+.md-preview blockquote.line{margin:10px 0 14px;padding:2px 0 2px 14px;border-left:2px solid #444;color:#454545}
+.md-preview blockquote.line p{margin:0;white-space:normal}
+.md-preview ul,.md-preview ol{margin:8px 0 14px;padding-left:24px}
+.md-preview li{margin:4px 0;line-height:1.7}
+.md-preview li>p{margin:4px 0}
+.md-preview li.line{margin:5px 0;white-space:normal}
+.md-preview code,.md-story code,.md-preview kbd{
+  font:0.92em/1.5 var(--mono);background:#f3f3f3;border:1px solid #ddd;padding:1px 4px;border-radius:2px;
+}
+.md-preview pre,.md-story pre{
+  margin:10px 0 14px;padding:10px 12px;background:#f7f7f7;border:1px solid #dedede;
+  overflow:auto;white-space:pre;font:13px/1.6 var(--mono);
+}
+.md-preview pre code,.md-story pre code{background:none;border:0;padding:0;font:inherit}
+.md-preview table,.md-story table{border-collapse:collapse;width:auto;max-width:100%;margin:10px 0 14px;font-size:14px;line-height:1.55}
+.md-preview th,.md-preview td,.md-story th,.md-story td{border:1px solid #bdbdbd;padding:6px 10px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+.md-preview th,.md-story th{background:#f4f4f4;font-weight:650}
+.md-preview hr,.md-story hr{border:0;border-top:1px solid #ddd;margin:16px 0}
+.md-preview mark,.md-story mark{background:#fff3a8;color:inherit;padding:0 2px}
+.md-preview del,.md-story del{color:#666}
+.md-preview .md-link,.md-story .md-link{
+  display:inline;min-height:0;padding:0 2px;text-decoration:underline;text-underline-offset:3px;
+  font-weight:600;text-align:left;vertical-align:baseline;white-space:normal;
+}
+.md-preview .md-task,.md-story .md-task{font-family:var(--mono);margin-right:2px}
+.md-story{font-size:15px;line-height:1.75}
+.md-story .line{white-space:normal}
+.md-story>.line{margin:0 0 22px}
+.md-story h2,.md-story h3{font-weight:700;line-height:1.4}
+.md-story p.line{margin:7px 0 0;color:#454545}
+.md-story ul,.md-story ol{margin:7px 0 0;padding-left:24px}
+.md-story li{margin:4px 0;color:#454545;line-height:1.7}
+.md-story li.line{margin:5px 0;white-space:normal}
+.md-story li>p{margin:4px 0}
+.md-story blockquote.line{
+  margin:8px 0;padding:2px 0 2px 14px;border:0;border-left:2px solid #444;
+  font-weight:550;white-space:normal;
+}
+.md-story blockquote.line p{margin:0;white-space:normal;font:inherit;color:inherit}
+.md-story .turn p.line{margin:7px 0 0;color:#454545}
+.md-story .turn ul,.md-story .turn ol,.md-story .turn table,.md-story .turn pre{margin-top:7px}
+.md-story .turn blockquote.line{margin:7px 0 0}
+.md-story pre{font-size:13px}

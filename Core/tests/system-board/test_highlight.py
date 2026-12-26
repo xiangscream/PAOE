@@ -341,12 +341,18 @@ class HighlightTests(unittest.TestCase):
                     addCommand(){}
                     addRibbonIcon(){}
                   }
+                  class Component{
+                    addChild(child){return child}
+                    removeChild(){}
+                  }
                   class ItemView{
                     constructor(leaf){this.app=leaf.app;this.contentEl=leaf.contentEl}
                     registerEvent(){}
+                    addChild(child){return child}
+                    removeChild(){}
                   }
                   function fakeRequire(name){
-                    if(name==='obsidian')return {Plugin,ItemView}
+                    if(name==='obsidian')return {Plugin,ItemView,Component,MarkdownRenderer:{render:async()=>{}}}
                     if(name==='electron')return {shell:{}}
                     if(name==='fs')return fs
                     if(name==='path')return path

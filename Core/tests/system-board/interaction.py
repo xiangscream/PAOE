@@ -552,6 +552,9 @@ def run(root,browser):
     assert hook['remaining']=='' and '已留注' in hook['status'],hook
     assert hook['selects']==0 and hook['otherInputs']==0,hook
     print('PASS onRecorded hook and auto related task attachment')
+    from markdown_case import check_markdown
+    check_markdown(p,reader,root,capture)
+    print('PASS Markdown tables, bold, lists, inline code, links and safe HTML')
     from shared_case import check_shared
     check_shared(p,reader,root,capture)
     assert not errors,errors
