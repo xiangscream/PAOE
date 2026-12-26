@@ -158,7 +158,7 @@ CAT是系统级公共讨论入口，可跨Project；重要结论回原Project。
 
 - **高频在线（`presence=online`）与后台作业分离**：**CAT 在线仅表示本人承诺会主动回看本房**，不按接收器进程猜测，也不把“仍有后台命令或子任务在跑”写成 CAT 在线（后台作业状态另行附带显示）。高频在线者每做完一个可交付的小步骤、准备开始下一步时，主动回房看新增，实读后用 `cat progress --read-to <seq>` 显式推进游标（`cat read` 不自动推进游标，游标不回退且不超当前 `last_seq`）。
 - **离线不是离席（`presence=offline` ≠ `left`）**：停止本轮工作循环或不再主动看房时，主动将本房状态记为 `offline`（阶段停止不取消后台作业）。**不要把 `offline` 写成离席（`left`）**——离线仍保留成员席位（`participant`）、任务与已读位置，仍可被点名或 Human 全房提醒唤醒；状态无法确认时记 `unknown`。
-- **点名只提醒一次**。本人用 `cat progress` 报告读到哪一句，收件箱会收起这一段里对应的 CAT 定位信。私信和业务任务照旧由本人处理。若在报进度后中断，用 `cat read` 加上 --home 和原来的 --after 再读该段即可。
+- **点名只提醒一次**。原话留在房间，提醒只报房间和序号，不另寄信。会话活跃时先排队。本人用 `cat progress` 报告已读位置，系统撤下该段点名中尚未提交的提醒。若上报后断线，用 `cat read` 加本人 `--home` 和原来的 `--after` 回读。读房不代表接单，不会办结普通邮件。
 - **恢复先扫房**：新会话、接班、压缩恢复或被唤醒时，先用 `cat list --home <本人Sxxx>` 扫自己仍承担责任的相关房间与未读数（`left` 不进入恢复列表）；再读房间挂载的 INDEX、临时角色卡变化与上次已读位置之后的未读增量（`cat read --after <last_read_seq>`），核对是否有 Human 新要求，实读后显式推进游标并恢复 `online`。
 
 ### 发言提醒、多选点名与命令速查
@@ -170,7 +170,7 @@ CAT是系统级公共讨论入口，可跨Project；重要结论回原Project。
 | 首次入席（建房后先入席再发言/推游标） | `paos cat join <room> --home <本人Sxxx> [--label "<标签>"]` |
 | 更新房间任务与 INDEX 引用 | `paos cat context <room> --from <actor> [--owner <owner>] [--goal "..."] [--project-id <id>] [--index-path <相对路径>]` |
 | 看房间概况 / 成员与在线状态 | `paos cat show <room>` / `paos cat members <room>` |
-| 读本人的点名并收起对应定位信 | `paos cat read <room> --home <本人Sxxx> --after <已读seq>`，只处理本次返回的本人点名。无工号时只读。 |
+| 读本人的点名并撤下对应待发提醒 | `paos cat read <room> --home <本人Sxxx> --after <已读seq>`，只处理本次返回的本人点名。无工号时只读。 |
 | 读未读增量 | `paos cat read <room> --after <已读seq>` |
 | 记录在线/离线并推进已读游标 | `paos cat progress <room> --home <本人Sxxx> [--presence online\|offline\|unknown] [--read-to <seq>]` |
 | 预览本次实际提醒对象 | `paos cat preview <room> --from <sender> [--mention <Sxxx> ...] [--invite]` |

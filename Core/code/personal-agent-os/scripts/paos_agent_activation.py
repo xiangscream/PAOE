@@ -71,35 +71,22 @@ def stable_activation_attempt_id(
     return f"agent-{source_kind}-{digest}"
 
 
-def send_pointer(installation: Path, recipient: str, source: str, created_at: str, body: str) -> dict:
-    """Send one immutable room locator to a registered Home, including Rooter.
+def send_pointer(installation: Path, recipient: str, source: str, seq: int) -> dict:
+    """CAT owns the original. Queue only its stable identity and room position."""
+    import re
+    from paos_attention_service import resolve_home_by_registry
+    from paos_wake_delivery import cat_prompt
 
-    Private room text stays in CAT. Replay uses the original message time and
-    the same mailbox key, even when another Project now hosts the sender.
-    """
-    from datetime import datetime
-    from paos_attention_service import resolve_home_by_registry, _deliver_external_mail_copy
-    from paos_external_contact import external_message_id
-    from paos_wake_delivery import remind_mail, read_reminder
-
-    datetime.fromisoformat(created_at)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}", source) or seq < 1:
+        raise ValueError("请提供 CAT 房间号:消息号和正整数序号")
     home = resolve_home_by_registry(recipient, installation_file=str(installation))
     who = home["home_id"]
-    mid = external_message_id("cat", home, _clean_id(source, "source_id"))
     root = Path(home["home_path"])
-    title = "CAT 房间消息"
-    result = _deliver_external_mail_copy(
-        home_ref=home, project={"id": home.get("project_id")}, message_id=mid,
-        envelope=dict(created_at=created_at, sender_kind="system", sender_id="CAT",
-                      subject=title, body=body, audience="targeted"),
-        request_activation=False, activation_request_id="")
-    if result["mail_state"] == "delivered":
-        wake = remind_mail(root, installation_path=installation, agent_id=who,
-                           message_id=mid, sender_id="CAT", subject=title)
-    else:
-        previous = read_reminder(delivery_data(root, installation), who, "mail:" + mid)
-        wake = {**(previous or {"state": result["mail_state"], "accepted": None}), "replayed": True}
-    return {"message_id": mid, "mail_state": result["mail_state"], **wake}
+    targets = load_native_targets(root, installation_path=installation) or {}
+    target = target_for_home(targets, who, installation)
+    key = "cat:" + source
+    return deliver(delivery_data(root, installation), who, key, target,
+                   cat_prompt(key, seq), cat_seq=seq)
 
 
 def dismiss_cat_pointers(installation: Path, recipient: str, room: str, ids: list[str]) -> int:
@@ -115,7 +102,10 @@ def dismiss_cat_pointers(installation: Path, recipient: str, room: str, ids: lis
     import paos_inbox as inbox
 
     home = resolve_home_by_registry(recipient, installation_file=str(installation))
-    count = 0
+    from paos_wake_delivery import dismiss_cat_reminders
+    data = delivery_data(Path(home["home_path"]), installation)
+    count = dismiss_cat_reminders(data, home["home_id"], room, ids)
+    # Older installations also left locator-only letters. Never create one.
     for ident in ids:
         source = f"{room}:{ident}"
         mid = external_message_id("cat", home, source)

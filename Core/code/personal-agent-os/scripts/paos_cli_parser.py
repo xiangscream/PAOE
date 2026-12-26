@@ -504,11 +504,10 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
         ),
     )
     agents = agent.add_subparsers(dest="agent_command", required=True)
-    point = agents.add_parser("pointer", help="将已保存的原件指针送入本人收件箱，按原号提醒一次。")
+    point = agents.add_parser("pointer", help="按房间与消息原号提醒一次，不另寄信。")
     point.add_argument("--to", required=True)
     point.add_argument("--source-id", required=True)
-    point.add_argument("--created-at", required=True)
-    point.add_argument("--body", required=True, help=BODY_HELP)
+    point.add_argument("--seq", type=int, required=True, help="已保存消息的房内序号")
 
     x = agents.add_parser(
         "resolve",

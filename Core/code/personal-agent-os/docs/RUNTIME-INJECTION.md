@@ -8,7 +8,7 @@
 | --- | --- |
 | 云桥、旧画板、普通 CLI | `agent send` → Mail → `remind_mail` |
 | System 画板 | 先保存作品批注或留言，再仅对选中且已入箱的人调用 `remind_mail` |
-| CAT 圆桌 | 由房间选收件人，`agent pointer` 只寄原房地址与定位信息。Rooter 使用同一入口。静默发言留在房内 |
+| CAT 圆桌 | 房间按点名调用 `agent pointer --to <员工号> --source-id <房间号>:<消息号> --seq <序号>`。共用队列只保留定位与投递回执，不复制正文或新建邮件。Rooter 使用同一入口。静默发言留在房内 |
 | 已有邮件 | `agent notify --mail` 或 `attention notify` 核原件与收件范围后提醒。查询和普通读信保持静默 |
 | 旧 Exchange、显式外部原件、外部授权联系 | 各自验证原件与权限，交给共用 `deliver`。各宿主只执行原生提交 |
 | 定时、交付、内部检查点 | Mint 沿业务节点执行，不生成通信邮件 |

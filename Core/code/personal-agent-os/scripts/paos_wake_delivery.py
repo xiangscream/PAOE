@@ -107,8 +107,46 @@ def _settle(data: Path, result: dict) -> dict:
     return result
 
 
+def _begin_delivery(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS delivery_ledger (
+        home TEXT NOT NULL, reminder_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
+        receipt TEXT NOT NULL, PRIMARY KEY(home, reminder_key))""")
+    db.execute("BEGIN IMMEDIATE")
+
+
+def cat_prompt(key: str, seq: int) -> str:
+    room = key.split(":", 2)[1]
+    return f"CAT {room} 第 {seq} 条，请从上次读到的位置接续。"
+
+
+def dismiss_cat_reminders(data, home, room, ids):
+    """Serialize a named read with queue reservation, including read-before-enqueue.
+
+    A late worker must find the same terminal receipt. Never recast an in-flight
+    or accepted native submission as cancelled.
+    """
+    cancelled = 0
+    with changes_db(data) as db:
+        _begin_delivery(db)
+        for ident in ids:
+            key = f"cat:{room}:{ident}"
+            row = prior_delivery(db, home, key)
+            if row is None:
+                request = uuid4().hex
+                receipt = dict(agent_id=home, reminder_key=key, request_id=request,
+                               state="not_submitted", reason="source_read", accepted=False,
+                               source_refs=[], source_keys=[], retry=False)
+                db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, key, request, pack(receipt)))
+            elif row["state"] == "deferred" and "cat_seq" in row:
+                row.update(state="not_submitted", reason="source_read")
+                db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
+                           (pack(row), row["request_id"]))
+                cancelled += 1
+    return cancelled
+
+
 def deliver(data: Path, home: str, reminder_key: str, target: dict | None, message: str, *,
-            model: str | None = None, source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
+            model: str | None = None, cat_seq: int | None = None, source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
             sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False, immediate: bool = False) -> dict[str, Any]:
     """先记请求号，再调用宿主，最后按原号记受理结果。此回执不证明对方已读。
 
@@ -121,12 +159,11 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
                "binding": _binding(target),
                "source_refs": list(source_refs), "source_keys": list(source_keys), "retry": False}
+    if cat_seq is not None:
+        context["cat_seq"] = cat_seq
     reserved = {**context, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None}
     with changes_db(data) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS delivery_ledger (
-            home TEXT NOT NULL, reminder_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
-            receipt TEXT NOT NULL, PRIMARY KEY(home, reminder_key))""")
-        db.execute("BEGIN IMMEDIATE")
+        _begin_delivery(db)
         previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
             # 原来未绑定的云桥从未提交，首次接通时可显式补送指定原信。
@@ -264,7 +301,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         reason = ""
         if row["binding"] != _binding(target):
             reason = "binding_changed"
-        else:
+        elif "cat_seq" not in row:
             fact, = _read_acknowledgements(installation, homes[owner], [key])
             if fact["state"] != "unread":
                 reason = "source_" + fact["state"]
@@ -283,9 +320,13 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         if reason:
             yield reserved
             continue
-        # Codex extracts the original mail ID from this line, including after sleep.
-        message = (f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
-                   if key.startswith("mail:") else f"请从本人工位读取原件：{key}")
+        if "cat_seq" in row:
+            message = cat_prompt(key, row["cat_seq"])
+        elif key.startswith("mail:"):
+            # Codex extracts the original mail ID from this line after sleep.
+            message = f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
+        else:
+            message = f"请从本人工位读取原件：{key}"
         result = _submit(target, message, None, row["request_id"], inject, key)
         yield _settle(data, {**row, "reason": "", **result})
 

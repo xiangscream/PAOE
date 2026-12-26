@@ -72,7 +72,7 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         report(self.f.data, self.home, self.session, self.session, "active")
         args = ("agent", "pointer", "--to", self.home, "--source-id", "room-one:m1",
-                "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/room-one/m1")
+                "--seq", "1")
         with patch("paos_wake_delivery.inject") as native:
             first = self.f.call(*args)[1]
             self.assertEqual(first["state"], "deferred")
@@ -95,9 +95,20 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
         def pointer(room, mid):
-            args = ("agent", "pointer", "--to", self.home, "--source-id", room + ":" + mid,
-                    "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/" + mid)
-            return self.f.call(*args)[1]["message_id"]
+            # An older CAT installation left these letters before the cutover.
+            from paos_attention_service import resolve_home_by_registry, _deliver_external_mail_copy
+            from paos_external_contact import external_message_id
+            home = resolve_home_by_registry(self.home, installation_file=str(self.f.install))
+            key = external_message_id("cat", home, room + ":" + mid)
+            _deliver_external_mail_copy(
+                home_ref=home, project={"id": "3002"}, message_id=key,
+                envelope=dict(created_at="2026-12-22T03:00:00Z", sender_kind="system", sender_id="CAT",
+                              subject="CAT 房间消息", body="http://localhost/" + mid, audience="targeted"),
+                request_activation=False, activation_request_id="")
+            from paos_wake_delivery import remind_mail
+            remind_mail(Path(home["home_path"]), installation_path=self.f.install, agent_id=self.home,
+                        message_id=key, sender_id="CAT", subject="CAT 房间消息")
+            return key
 
         first = pointer("one", "m1")
         second = pointer("one", "m2")
@@ -142,7 +153,7 @@ class WakeDeliveryTests(TestCase):
         (self.f.root / "numbers.json").write_text(json.dumps({self.home: "S902"}), encoding="utf8")
         for mid in ("first", "second", "other"):
             self.f.call("agent", "pointer", "--to", self.home, "--source-id", "room:" + mid,
-                        "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/" + mid)
+                        "--seq", "1")
         response = {"ok": True, "messages": [
             {"id": "first", "recipients": ["S902"]},
             {"id": "second", "recipients": [self.home]},
@@ -153,6 +164,37 @@ class WakeDeliveryTests(TestCase):
                 return self.f.call("cat", "read", "room", "--home", "S902")[1]["dismissed_pointers"]
             self.assertEqual(read(), 2)
             self.assertEqual(read(), 0)
+
+    def test_cat_without_mail_cancels_before_or_after_enqueue_and_wakes_once(self):
+        self.bind()
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        seat = self.f.vault / "Workstations" / self.home
+        def snapshot():
+            return {p: p.read_bytes() for p in seat.rglob("*") if p.is_file()}
+        before = snapshot()
+        def point(mid, seq):
+            return self.f.call("agent", "pointer", "--to", self.home, "--source-id", "room:" + mid,
+                               "--seq", str(seq))[1]
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as wake:
+            self.assertEqual(point("one", 1)["state"], "deferred")
+            pending = point("three", 3)
+            with patch.object(paos.RestClient, "request", return_value={
+                    "ok": True, "member": {"last_read_seq": 2, "read_mentions": ["one", "two"]}}):
+                self.f.call("cat", "progress", "room", "--home", self.home, "--read-to", "2")
+            self.assertEqual(point("one", 1)["reason"], "source_read")
+            self.assertEqual(point("two", 2)["reason"], "source_read")
+            wake.assert_not_called()
+            report(self.f.data, self.home, self.session, self.session, "sleeping",
+                   generation=active["generation"])
+            from paos_mint import registered_homes
+            from paos_wake_delivery import deferred_mail
+            for _ in range(2):
+                list(deferred_mail(self.f.data, self.f.install, registered_homes(self.f.install), set()))
+            self.assertEqual(point("three", 3)["state"], "submitted")
+            wake.assert_called_once()
+            self.assertEqual(wake.call_args.kwargs["request_id"], pending["request_id"])
+            self.assertIn("CAT room 第 3 条", wake.call_args.kwargs["message"])
+        self.assertEqual(snapshot(), before)
 
     def test_explicit_direct_and_rooter_pointer(self):
         self.bind()
@@ -166,8 +208,9 @@ class WakeDeliveryTests(TestCase):
             native.assert_called_once()
         with patch("paos_wake_delivery.inject") as native:
             result = self.f.call("agent", "pointer", "--to", "rooter-001", "--source-id", "room-one:m2",
-                                 "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/m2")[1]
-            self.assertEqual((result["mail_state"], result["state"]), ("delivered", "not_submitted"))
+                                 "--seq", "2")[1]
+            self.assertNotIn("mail_state", result)
+            self.assertEqual(result["state"], "not_submitted")
             native.assert_not_called()
 
     def test_attention_wakes_on_request_only(self):
