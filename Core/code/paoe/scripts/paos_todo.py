@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from paos_local_writer import edit_file, BusyWriter
 from paos_todo_format import (
     CURRENT_FIELDS, GUIDANCE_FIELDS, LIST_CURRENT_FIELDS, TASK_MARKERS, TASK_SCHEMA,
     TASK_STATES, TODO_SCHEMA, TodoProblem, normalize_task, parse_todo, render_todo,
@@ -38,44 +39,12 @@ def fingerprint_todo(path: Path) -> str:
 
 @contextlib.contextmanager
 def todo_lock(path: Path, *, timeout: float = 10.0) -> Iterator[None]:
-    """只在本工位读改写期间排队。进程退出由系统释放，不留 .lock，不反复探盘。"""
-    parent = Path(path).parent
-    parent.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        import fcntl
-        fd = os.open(parent, os.O_RDONLY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
-        finally:
-            os.close(fd)
-        return
-
-    from ctypes import WinDLL, WinError, get_last_error, wintypes as w
-    kernel = WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateMutexW
-    create.argtypes, create.restype = (w.LPVOID, w.BOOL, w.LPCWSTR), w.HANDLE
-    wait = kernel.WaitForSingleObject
-    wait.argtypes, wait.restype = (w.HANDLE, w.DWORD), w.DWORD
-    kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = (w.HANDLE,)
-    # 替换笔记会换文件编号，父目录在同一工位保持不变。
-    folder = parent.stat()
-    handle = create(None, False, f"Local\\PAOE.todo.{folder.st_dev}.{folder.st_ino}")
-    if not handle:
-        raise WinError(get_last_error())
+    """只给写入者排队。每次取得操作权后重读最新的手写笔记。"""
     try:
-        ready = wait(handle, max(0, int(timeout * 1000)))
-        if ready == 258:  # WAIT_TIMEOUT
-            raise TodoProblem("todo_lock_timeout", f"工位仍在写入待办：{path}")
-        # WAIT_ABANDONED 也表示已接管。重新读原件可以看见上一次真正完成的写入。
-        if ready not in (0, 128):
-            raise WinError(get_last_error())
-        try:
+        with edit_file(path, timeout=timeout):
             yield
-        finally:
-            kernel.ReleaseMutex(handle)
-    finally:
-        kernel.CloseHandle(handle)
+    except BusyWriter as exc:
+        raise TodoProblem("todo_lock_timeout", str(exc)) from exc
 
 
 def _write_locked(path: Path, data: bytes, *, create_only: bool = False,

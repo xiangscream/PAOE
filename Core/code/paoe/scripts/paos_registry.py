@@ -14,12 +14,12 @@ import json
 import hashlib
 import os
 import re
-import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable
 
+from paos_local_writer import edit_file, BusyWriter
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_workstation import posix_windows_drive_locator
 
@@ -30,26 +30,12 @@ _PROJECT_ID_RE = re.compile(r"[123]\d{3}\Z")
 
 @contextmanager
 def _membership_lock(path: Path):
-    """Bound the critical section for two concurrent membership writers.
-
-    ``O_EXCL`` lets one process own the lock file; readers never take it.
-    This is deliberately much narrower than a distributed lock service.
-    """
-    lock = path.with_name(f".{path.name}.members.lock")
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            break
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise RegistryProblem("project_registry_locked", "成员登记写锁未释放；请核原写者后恢复。", path=str(path))
-            time.sleep(.02)
+    """保留另一位合作者刚刚登记的成员。只在增补或改派时等同一份登记表。"""
     try:
-        os.close(fd)
-        yield
-    finally:
-        lock.unlink()
+        with edit_file(path, timeout=5):
+            yield
+    except BusyWriter as exc:
+        raise RegistryProblem("project_registry_locked", str(exc), path=str(path)) from exc
 
 
 class RegistryProblem(ValueError):

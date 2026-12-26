@@ -9,6 +9,8 @@ from __future__ import annotations
 import paos_inbox as inbox
 import hashlib
 import json
+from contextlib import contextmanager
+from paos_local_writer import edit_file, BusyWriter
 import os
 import time
 from datetime import datetime, timezone
@@ -58,36 +60,19 @@ def _rate_path(data_root: Path) -> Path:
     return Path(data_root) / "contact" / "external-rate.json"
 
 
-def _acquire_rate_guard(path: Path, timeout: float = 10.0) -> Path:
-    """Cross-OS mutual exclusion via atomic directory creation.
-
-    msvcrt/flock do not interoperate on the same DrvFs path; mkdir is atomic
-    on both Windows and WSL. Stale lock directories older than 60s are removed.
-    """
-    lock = path.with_name(path.name + ".lockdir")
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.time() + timeout
-    while True:
-        try:
-            os.mkdir(lock)
-            return lock
-        except FileExistsError:
-            if time.time() >= deadline:
-                raise ExternalContactProblem("external_rate_busy", "外部限流锁等待超时。", {"path": str(lock)})
-            time.sleep(0.05)
-
-
-def _release_rate_guard(lock: Path) -> None:
+@contextmanager
+def _rate_guard(path: Path):
+    """外部委托明确约定了限额。这里只合并同一时刻的用量，内部通信不经过它。"""
     try:
-        os.rmdir(lock)
-    except OSError:
-        pass
+        with edit_file(path):
+            yield
+    except BusyWriter as exc:
+        raise ExternalContactProblem("external_rate_busy", str(exc), {"path": str(path)}) from exc
 
 
 def _check_rate(data_root: Path, caller_id: str, limit: tuple[int, int]) -> float:
     path = _rate_path(data_root)
-    _lock = _acquire_rate_guard(path)
-    try:
+    with _rate_guard(path):
         if path.exists():
             try:
                 state = json.loads(path.read_text(encoding="utf-8"))
@@ -109,14 +94,11 @@ def _check_rate(data_root: Path, caller_id: str, limit: tuple[int, int]) -> floa
         temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, path)
         return now
-    finally:
-        _release_rate_guard(_lock)
 
 
 def _release_rate(data_root: Path, caller_id: str, token: float) -> None:
     path = _rate_path(data_root)
-    _lock = _acquire_rate_guard(path)
-    try:
+    with _rate_guard(path):
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -128,8 +110,6 @@ def _release_rate(data_root: Path, caller_id: str, token: float) -> None:
         temporary = path.with_name(f".{path.name}.staging-{os.getpid()}")
         temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, path)
-    finally:
-        _release_rate_guard(_lock)
 
 
 def verify_grant(

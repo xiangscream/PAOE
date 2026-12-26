@@ -9,16 +9,12 @@ import contextlib
 import json
 import os
 import re
-import time
 from pathlib import Path
 from typing import Any
 
 _LOCK_TIMEOUT_SECS = 30.0
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
+from paos_local_writer import edit_file, BusyWriter
 
 from paos_installation import InstallationProblem, load_installation_descriptor
 from paos_workstation import posix_windows_drive_locator
@@ -122,47 +118,14 @@ def save_numbers(path: Path, numbers: dict[str, str]) -> None:
 
 @contextlib.contextmanager
 def _registry_lock(path: Path, timeout_secs: float | None = None):
-    """Exclusive cross-runtime lock over the whole read-modify-write critical
-    section. fcntl/msvcrt advisory locks do not exclude each other across
-    WSL/drvfs (verified), so exclusivity uses one atomic create-exclusive
-    claim file (O_CREAT|O_EXCL is honored by both runtimes on the same Windows
-    volume). No stealing: a leftover lock (e.g. after a crashed holder) blocks
-    every waiter until the wait times out with a real error; the explicit
-    owner must then be verified and the lock removed by installation
-    governance, never silently taken over."""
+    """同时入职的工位不能领到相同号码。查号本身不进入这段。"""
+    timeout = timeout_secs if timeout_secs is not None else _LOCK_TIMEOUT_SECS
     path = Path(posix_windows_drive_locator(str(path))).expanduser()
-    lock_path = path.parent / f".{path.name}.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + (timeout_secs if timeout_secs is not None else _LOCK_TIMEOUT_SECS)
-    fd = None
-    while True:
-        try:
-            fd = os.open(
-                lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_TRUNC
-            )
-            os.write(fd, f"holder pid={os.getpid()}".encode("utf-8"))
-            break
-        except FileExistsError:
-            if time.monotonic() > deadline:
-                raise NumbersProblem(
-                    "agent_numbers_lock_timeout",
-                    (
-                        f"员工号登记锁等待超时：{lock_path} 已被其他持有者占用"
-                        "；若确认持有者已终止，由安装治理明确核实例后移除该锁文件，"
-                        f"本机制绝不静默接管。"
-                    ),
-                    {"path": str(lock_path)},
-                )
-            time.sleep(0.01)
     try:
-        yield
-    finally:
-        if fd is not None:
-            os.close(fd)
-            try:
-                lock_path.unlink()
-            except OSError:
-                pass
+        with edit_file(path, timeout=timeout):
+            yield
+    except BusyWriter as exc:
+        raise NumbersProblem("agent_numbers_lock_timeout", str(exc), {"path": str(path)}) from exc
 
 
 def _max_used(numbers: dict[str, str]) -> int:

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from paos_agent_numbers import NumbersProblem
+from paos_directory import _team_heading_home, read_directory
 from paos_workstation import (
     WorkstationProblem,
     posix_windows_drive_locator,
@@ -660,48 +660,11 @@ def _read_project_home_state(
         }
 
 
-def _team_heading_home(candidate: str, registered_ids: set[str],
-                       numbers_map: dict[str, str] | None) -> str | None:
-    """Resolve a TEAM heading by Home id or staff number; never guess by suffix."""
-    candidate = str(candidate or "").strip()
-    if candidate in registered_ids:
-        return candidate
-    matches = sorted(
-        agent_id for agent_id, label in (numbers_map or {}).items()
-        if str(label or "").strip().upper() == candidate.upper()
-    )
-    if len(matches) > 1:
-        raise NumbersProblem(
-            "staff_number_ambiguous",
-            f"员工号 {candidate.upper()} 映射到多个 Home，需先澄清：{matches}",
-            {"staff_number": candidate.upper(), "matches": matches},
-        )
-    home = matches[0] if matches else None
-    return home if home in registered_ids else None
-
-
 def _team_role_summaries(root: Path, registered_ids: set[str],
                          numbers_map: dict[str, str] | None = None) -> dict[str, str]:
-    """Read the current TEAM role lines on demand; TEAM.md remains the SSOT."""
-    try:
-        lines = (root / "TEAM.md").read_text(encoding="utf-8").splitlines()
-    except (FileNotFoundError, OSError, UnicodeError):
-        return {}
-    roles: dict[str, str] = {}
-    in_current = False
-    agent_id: str | None = None
-    for line in lines:
-        if line.startswith("## "):
-            in_current = line.strip() == "## 当前成员"
-            agent_id = None
-        elif in_current and line.startswith("### "):
-            agent_id = _team_heading_home(line[4:].strip(), registered_ids, numbers_map)
-        elif agent_id:
-            match = re.match(r"^\s*-\s*(?:职责/专长|职责|专长)\s*[：:]\s*(.+)$", line)
-            if match:
-                roles[agent_id] = match.group(1).strip()
-                agent_id = None
-    return roles
+    """看同一份具名名册。历史工位会明确标出交接信息。"""
+    rows = read_directory(root / "TEAM.md", registered_ids, numbers_map)
+    return {key:value["role"] for key,value in rows.items() if value["role"]}
 
 
 def build_team_rows(
@@ -762,29 +725,8 @@ def build_team_rows(
 def team_member_statuses(role_source: str, home_ids: list[str],
                          numbers_map: dict[str, str] | None = None) -> dict[str, str]:
     """Read the current TEAM member-status lines once for selected Homes."""
-    path = Path(role_source or "")
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError):
-        return {}
-    wanted = {str(item) for item in home_ids if str(item or "").strip()}
-    active = False
-    current: str | None = None
-    result: dict[str, str] = {}
-    section = "## \u5f53\u524d\u6210\u5458"
-    label = "\u6210\u5458\u72b6\u6001"
-    for line in lines:
-        if line.startswith("## "):
-            active = line.strip() == section
-            current = None
-        elif active and line.startswith("### "):
-            current = _team_heading_home(line[4:].strip(), wanted, numbers_map)
-        elif active and current:
-            match = re.match(r"^\s*-\s*" + label + r"\s*[\uff1a:]\s*(.+)$", line)
-            if match:
-                result[current] = match.group(1).strip()
-    return result
-
+    entries = read_directory(Path(role_source or ""),set(home_ids),numbers_map)
+    return {key:row["status"] for key,row in entries.items() if row["status"]}
 
 
 def summarize_team_row(entry: dict[str, Any], member_statuses: dict[str, str] | None = None) -> dict[str, Any]:

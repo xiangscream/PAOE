@@ -14,7 +14,7 @@ import tempfile
 from urllib.parse import unquote
 
 from paos_agent_numbers import NumbersProblem, load_numbers, resolve_numbers_path
-from paos_contact import _team_heading_home, _team_role_summaries, team_member_statuses
+from paos_directory import directory
 from paos_guide_paths import guide_path
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_registry import ProjectRegistry
@@ -142,29 +142,6 @@ def _heading_anchor(title: str) -> str:
     return re.sub(r'[^\w\- ]', '', label.lower()).replace(' ', '-')
 
 
-def _team_harness_summaries(team: Path, registered_ids: set[str],
-                            numbers_map: dict[str, str] | None = None) -> dict[str, str]:
-    """Read actual Harness values from the current TEAM member sections."""
-    try:
-        lines = team.read_text(encoding='utf-8-sig').splitlines()
-    except (OSError, UnicodeError):
-        return {}
-    harnesses: dict[str, str] = {}
-    in_current = False
-    current: str | None = None
-    for line in lines:
-        if line.startswith('## '):
-            in_current = line.strip() == '## 当前成员'
-            current = None
-        elif in_current and line.startswith('### '):
-            current = _team_heading_home(line[4:].strip(), registered_ids, numbers_map)
-        elif current:
-            match = re.match(r'^\s*-\s*Harness\s*[：:]\s*(.+)$', line)
-            if match:
-                harnesses[current] = match.group(1).strip()
-    return harnesses
-
-
 def render_overview(installation_file: Path, output: Path) -> str:
     installation_file, output = installation_file.resolve(), output.resolve()
     installation = load_installation_descriptor(installation_file)
@@ -211,6 +188,8 @@ def render_overview(installation_file: Path, output: Path) -> str:
                    if harness else f'未注明，读 {source.stem}')
         if status.startswith('暂停'):
             runtime += ' · 暂停'
+        elif status.startswith(('备用','已交接')):
+            runtime += ' · ' + ('备用' if status.startswith('备用') else '已交接')
         if ('人工联系' in re.split(r'\s*[，,；;。]\s*', status)
                 or re.search(r'^\s*-\s*(?:你的)?人工联系入口\s*[：:]', entry_text, re.M)):
             runtime += ' · 人工联系'
@@ -228,7 +207,7 @@ def render_overview(installation_file: Path, output: Path) -> str:
         record = registry.read_record(path.stem)
         root = Path(posix_windows_drive_locator(record['root_path'])).expanduser()
         team = root / 'TEAM.md'
-        read(team)
+        team_text = read(team)
         index = root / 'INDEX.md'
         heading = re.search(r'^# +(.+?) *#* *$', read(index), re.M)
         title = heading.group(1).strip() if heading else root.name
@@ -244,13 +223,12 @@ def render_overview(installation_file: Path, output: Path) -> str:
             sections += ['TEAM 原件缺失。已登记员工的工位入口仍可使用。', '']
         sections += project_table
         home_ids = set(record['homes'])
-        roles = _team_role_summaries(root, home_ids, numbers_map)
-        harnesses = _team_harness_summaries(team, home_ids, numbers_map)
-        statuses = team_member_statuses(str(team), record['homes'], numbers_map)
+        entries = directory(team_text, home_ids, numbers_map)
         for home_id in record['homes']:
+            entry = entries.get(home_id,{})
             sections.append(row(home_id, root / 'Workstations' / home_id,
-                                roles.get(home_id) or '未识别，打开 TEAM 原文',
-                                harnesses.get(home_id, ''), team, statuses.get(home_id, '')))
+                                entry.get('role') or '未识别，打开 TEAM 原文',
+                                entry.get('harness',''), team, entry.get('status','')))
         sections.append('')
     if not sections:
         sections += ['当前登记范围内没有 Project。', '']
