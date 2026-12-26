@@ -14,6 +14,14 @@ async function run(){
   await open(positioned,true)
   assert.deepEqual(calls,[['file',doc.path],['url','https://example.org/a?q=1#b'],['file',doc.path]])
   await assert.rejects(open({...doc,path:'bad'}),/0x2/)
-  console.log('PASS local path, full HTTPS, explicit unpositioned open, failure display')
+  for(const action of ['command','new','open-other','open/command','open@other','paoe-lite:123']){
+    await assert.rejects(open({url:'obsidian://'+action+'?vault=Demo'}),/不支持此链接类型/)
+  }
+  assert.equal(calls.length,4)
+  for(const url of ['obsidian://open','obsidian://paoe-lite']){
+    await open({url})
+    assert.deepEqual(calls.at(-1),['url',url])
+  }
+  console.log('PASS local path, full HTTPS, explicit unpositioned open, failure and restricted Obsidian actions')
 }
 run().catch(e=>{console.error(e);process.exitCode=1})
