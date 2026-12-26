@@ -895,6 +895,25 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(mail.read_bytes(),before)
         self.assertEqual(self.view(B)['incoming'][0]['kind'],'assign')
 
+    def test_link_failure_respects_native_reminder_choice_through_repair(self):
+        """Count actual submissions, not the number of reminder receipts."""
+        from paos_todo import TodoProblem
+        self.call('wake', 'bind', '3002', B, '--driver', 'opencode',
+                  '--native-session-id', 'test-only')
+        for mode in ('--silent', '--remind-now'):
+            with self.subTest(mode=mode), patch('paos.native_inject', return_value={'accepted': True}) as native:
+                mid = mode[2:]
+                conflict = TodoProblem('todo_fingerprint_conflict', 'changed')
+                with patch('paos_mail_tracking.write_todo', side_effect=conflict):
+                    failed = self.call('agent', 'send', '3002', '--sender-kind', 'agent',
+                                       '--sender-id', A, '--to', B, '--subject', 'Brief',
+                                       '--body', 'Read', '--task', 'X', '--message-id', mid, mode, ok=False)
+                self.assertEqual(failed['error_code'], 'assignment_link_pending')
+                expected = 1 if mode == '--remind-now' else 0
+                self.assertEqual(native.call_count, expected)
+                self.call('mail', 'track', '3002', A, mid, '--task', 'X', '--assign')
+                self.assertEqual(native.call_count, expected)
+
     def test_member_only_retirement_does_not_silently_delete_proof(self):
         self.f.send('retain','--task','X')
         self.call('mail','claim','3002',B,'retain','--task','X')
