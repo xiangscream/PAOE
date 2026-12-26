@@ -90,53 +90,21 @@ class WakeDeliveryTests(TestCase):
                 self.f.call(*send, "--message-id", "direct", "--remind-now")
             native.assert_called_once()
 
-    def test_named_cat_read_and_progress_dismiss_only_matching_room_pointers(self):
-        """Never infer work acceptance from a seat's reading position."""
+    def test_cat_reader_only_updates_its_queue_without_querying_mailboxes(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
-        def pointer(room, mid):
-            # An older CAT installation left these letters before the cutover.
-            from paos_attention_service import resolve_home_by_registry, _deliver_external_mail_copy
-            from paos_external_contact import external_message_id
-            home = resolve_home_by_registry(self.home, installation_file=str(self.f.install))
-            key = external_message_id("cat", home, room + ":" + mid)
-            _deliver_external_mail_copy(
-                home_ref=home, project={"id": "3002"}, message_id=key,
-                envelope=dict(created_at="2026-12-22T03:00:00Z", sender_kind="system", sender_id="CAT",
-                              subject="CAT 房间消息", body="http://localhost/" + mid, audience="targeted"),
-                request_activation=False, activation_request_id="")
-            from paos_wake_delivery import remind_mail
-            remind_mail(Path(home["home_path"]), installation_path=self.f.install, agent_id=self.home,
-                        message_id=key, sender_id="CAT", subject="CAT 房间消息")
-            return key
-
-        first = pointer("one", "m1")
-        second = pointer("one", "m2")
-        other = pointer("other", "m1")
+        for room in ("one", "other"):
+            self.f.call("agent", "pointer", "--to", self.home, "--source-id", room + ":m1", "--seq", "1")
         self.send("ordinary")
-        def notice(mid):
-            return self.f.call("mail", "read", "3002", self.home, mid)[1]["notice"]
-
-        view = {"ok": True, "messages": [{"id": "m1", "recipients": [self.home]},
-                                         {"id": "m2", "recipients": ["someone-else"]}]}
-        with patch.object(paos.RestClient, "request", return_value=view):
-            self.f.call("cat", "read", "one")
-            self.assertFalse(notice(first)["read"])
+        view = {"ok": True, "messages": [{"id": "m1", "seq": 1, "recipients": [self.home]}]}
+        with patch.object(paos.RestClient, "request", return_value=view), \
+             patch("paos_inbox.exists", side_effect=AssertionError("CAT must not scan old mail")), \
+             patch("paos_attention_service.read_source_status", side_effect=AssertionError("no source lookup")):
+            self.assertNotIn("dismissed_pointers", self.f.call("cat", "read", "one")[1])
             result = self.f.call("cat", "read", "one", "--home", self.home)[1]
             self.assertEqual(result["dismissed_pointers"], 1)
             retry = self.f.call("cat", "read", "one", "--home", self.home)[1]
             self.assertEqual(retry["dismissed_pointers"], 0)
-        self.assertTrue(notice(first)["read"])
-        self.assertEqual(notice(first)["state"], "handled")
-        self.assertFalse(notice(first)["claimed"])
-        self.assertEqual(notice(second)["state"], "pending")
-        with patch.object(paos.RestClient, "request", return_value={
-                "ok": True, "member": {"last_read_seq": 2, "read_mentions": ["m2"]}}):
-            self.f.call("cat", "progress", "one", "--home", self.home, "--read-to", "2")
-        self.assertEqual(notice(second)["state"], "handled")
-        for remaining in (other, "ordinary"):
-            self.assertEqual(notice(remaining)["state"], "pending")
-            self.assertFalse(notice(remaining)["read"])
         report(self.f.data, self.home, self.session, self.session, "sleeping",
                generation=active["generation"])
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as wake:
@@ -144,7 +112,7 @@ class WakeDeliveryTests(TestCase):
             MintRunner(self.f.install).step()
         sent = [c.kwargs["message"] for c in wake.call_args_list]
         self.assertEqual(len(sent), 2)
-        self.assertTrue(any(other in text for text in sent))
+        self.assertTrue(any("CAT other 第 1 条" in text for text in sent))
         self.assertTrue(any("ordinary" in text for text in sent))
 
     def test_read_after_lost_progress_matches_staff_number_and_registered_home(self):

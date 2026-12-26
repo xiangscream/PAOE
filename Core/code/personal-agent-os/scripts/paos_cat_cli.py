@@ -137,15 +137,17 @@ def _room_summary(room: dict) -> dict:
 
 def _receipt(result: dict, installation: Path | None, room: str, reader: str | None,
              messages: list[str], spans: list[tuple[int, int]]) -> dict:
-    """Keep the original room response even if the local inbox is unavailable."""
+    """Keep the original room response even if the local wake queue is unavailable."""
     if not (installation and reader and reader != "human" and (messages or spans)):
         return result
-    from paos_agent_activation import dismiss_cat_pointers
-    from paos_attention_service import AttentionServiceProblem
+    from paos_wake_delivery import delivery_data, dismiss_cat_reminders
+    from paos_attention_service import AttentionServiceProblem, resolve_home_by_registry
     from paos_home import HomeProblem
     from sqlite3 import Error as DatabaseError
     try:
-        count = dismiss_cat_pointers(installation, reader, room, messages, spans)
+        home = resolve_home_by_registry(reader, installation_file=str(installation))
+        data = delivery_data(Path(home["home_path"]), installation)
+        count = dismiss_cat_reminders(data, home["home_id"], room, messages, spans)
     except (AttentionServiceProblem, HomeProblem, OSError, DatabaseError) as error:
         return {**result, "pointer_error": str(error)}
     return {**result, "dismissed_pointers": count}
