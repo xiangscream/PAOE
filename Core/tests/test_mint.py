@@ -414,8 +414,8 @@ class MintTests(unittest.TestCase):
         self.point(task='RUN', ident='P2')
         self.point(task='RUN', ident='P3')
         result = self.runner().step(self.now)
-        self.assertEqual([r['status'] for r in result].count('suppressed'), 1)
-        self.assertEqual([r['status'] for r in result].count('submitted'), 2)
+        self.assertEqual([r['status'] for r in result], ['submitted'] * 3)
+        self.assertIn('仅核对等待条件', self.wake.call_args.args[2])
         self.wake.assert_called_once()
 
     def test_cancel_done_and_explicit_pause_suppress(self):
@@ -717,7 +717,10 @@ class MintTests(unittest.TestCase):
         first = datetime.fromisoformat("2026-12-09T14:13:29+08:00")
         due = first.replace(minute=30, second=32)
         self.put([dict(id="MAIN", title="Collect results", state="waiting", waiting="Downstream")])
-        self.point("old", task="MAIN", at=first)
+        self.point("old", task="MAIN", at=first, on="stage")
+        doc = read_todo(self.path / 'TODO.md')
+        doc['tasks'][0]['checkpoints'][0]['armed'] = True
+        write_todo(self.path / 'TODO.md', render(doc))
         blocked, = self.runner().step(first)
         self.assertEqual((blocked["status"], blocked["receipt"]["reason"]),
                          ("suppressed", "no_executable_task"))
@@ -758,9 +761,24 @@ class MintTests(unittest.TestCase):
         self.assertEqual(row["receipt"]["reason"], "stopped")
         self.assertFalse(row["receipt"]["accepted"])
 
+    def test_manual_waiting_review_only_once_without_changing_task(self):
+        self.put([dict(id='RUN', title='等待答复', state='waiting', waiting='Human input', plan='批准后执行')])
+        self.point()
+        path = self.path / 'TODO.md'
+        before = path.read_bytes()
+        self.assertEqual(self.runner().step(self.now)[0]['status'], 'submitted')
+        self.assertEqual(self.runner().step(self.now), [])
+        self.wake.assert_called_once()
+        self.assertIn('仅核对等待条件', self.wake.call_args.args[2])
+        self.assertNotIn('批准后执行', self.wake.call_args.args[2])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_waiting_timer_resumes_on_actual_task_transition_not_ordinary_save(self):
         self.put([dict(id='RUN', title='Wait for decision', state='waiting', waiting='Human input')])
-        self.point()
+        self.point(on='doing')
+        doc = read_todo(self.path / 'TODO.md')
+        doc['tasks'][0]['checkpoints'][0]['armed'] = True
+        write_todo(self.path / 'TODO.md', render(doc))
         self.assertEqual(self.runner().step(self.now)[0]['status'], 'suppressed')
         self.assertEqual(self.runner().step(self.now), [])
         doc = read_todo(self.path / 'TODO.md')

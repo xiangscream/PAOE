@@ -76,7 +76,6 @@ def _selected(home: dict, task_id: str | None) -> dict:
 def start(installation: Path, args: Namespace) -> dict:
     """人选与作品由作者决定。无需先建共用稿、工单或讨论房。"""
     from paos_todo import new_task
-    from paos_guidance import with_guidance_hint
     home = _home(installation, args.home)
     parts = []
     if args.note:
@@ -86,8 +85,7 @@ def start(installation: Path, args: Namespace) -> dict:
         parts.append(f"[意图稿](<{path.as_posix()}>)")
     if args.quote:
         parts.append(quote_lines(_text(args.quote)))
-    result = new_task(home, args.title, args.next, body="\n\n".join(parts), present=args.present)
-    return with_guidance_hint(result, "claim")
+    return new_task(home, args.title, args.next, body="\n\n".join(parts), present=args.present)
 
 
 def resume(installation: Path, args: Namespace) -> dict:

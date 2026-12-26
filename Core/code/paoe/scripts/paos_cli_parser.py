@@ -25,8 +25,9 @@ def _program(*, help_enabled: bool = True) -> argparse.ArgumentParser:
         add_help=help_enabled,
         prog="paos",
         description=(
-            "PAOS local Agent workbench: Home, Mail, Notice, Library and explicit native/CAT actions. Text values accept "
-            "literal text, @FILE, or '-' for UTF-8 stdin (use @@... for a literal leading @)."
+            "PAOE 常用入口：task 管任务，agent 发信，cat 讨论，mint 预约回看，context 读原件，wake 提醒，install 安装。"
+            "旧流程保留 team-plan、stage、data、inbox、mail claim。"
+            "文本可直接输入，或用 @FILE 读文件、- 读 UTF-8 标准输入。字面量 @ 开头写成 @@。"
         ),
     )
     p.add_argument(
@@ -75,7 +76,7 @@ def parse_command(argv: list[str]) -> argparse.Namespace:
 def build_parser(selected: str | None = None) -> argparse.ArgumentParser:
     """不传参数时生成完整命令目录。日常调用只展开所选分支。"""
     p = _program()
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND", title="全部命令")
     if selected in (None, "search", "context", "stage", "content"):
         from paos_phase_cli import add_phase_parsers
         add_phase_parsers(sub)
@@ -699,7 +700,7 @@ def _add_mail(sub: argparse._SubParsersAction) -> None:
 
     x = mails.add_parser(
         "claim",
-        help="Quietly claim one Mail into this Agent's TODO and Notice",
+        help="旧流程认领。已有任务用 task log --mail 把来信要点写进原稿",
         epilog=("Example: paos mail claim 3002 S032 mail-001 --task T-...; "
                 "claim is quiet and idempotent; follow with mail result or a targeted reminder."),
     )

@@ -28,6 +28,32 @@ class Journal(unittest.TestCase):
     def start(self, *more):
         return self.call("new", B, "--title", "整理讲稿", "--next", "读开场", *more)
 
+    def test_new_keeps_both_wait_notes_on_original_task(self):
+        self.assertNotIn('guidance_hint', self.start())
+        doc = read_todo(self.path)
+        doc['tasks'][0].update(state='waiting', waiting='等作者')
+        doc['current']['waiting'] = '等原稿链接'
+        from paos_todo import fingerprint_todo
+        write_todo(self.path, doc, expected_fingerprint=fingerprint_todo(self.path))
+        self.assertEqual(self.start()['task_id'], 'T2')
+        doc = read_todo(self.path)
+        self.assertEqual(doc['tasks'][0]['waiting'], '等作者（切换前补充：等原稿链接）')
+        self.assertEqual(doc['tasks'][0]['state'], 'waiting')
+        self.assertFalse(doc['current']['waiting'])
+        self.assertEqual(doc['current']['context_refs'], ['task:T2'])
+
+    def test_new_cannot_guess_which_task_owns_a_wait(self):
+        from paos_todo import fingerprint_todo
+        self.start()
+        self.start()
+        doc = read_todo(self.path)
+        doc['current'].update(context_refs=['task:T1', 'task:T2'], waiting='等回复')
+        write_todo(self.path, doc, expected_fingerprint=fingerprint_todo(self.path))
+        before = self.path.read_bytes()
+        result = self.call('new', B, '--title', '第三项', '--next', '读信', ok=False)
+        self.assertIn('等待归属不清', str(result))
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_number_survives_retirement_and_handwritten_ids(self):
         self.assertEqual(self.start()["task_id"], "T1")
         raw = self.path.read_text(encoding="utf8")

@@ -595,12 +595,20 @@ class MintRunner:
             eligible = any(t['id'] == task_id for t in available) if task_id else True
             if task_id:
                 p_id = parts[2]
-                live = next((p for t in fresh['tasks'] if t['id'] == task_id
-                             for p in t['checkpoints'] if p['id'] == p_id), None)
+                owner_task = next((t for t in fresh['tasks'] if t['id'] == task_id), None)
+                live = next((p for p in owner_task['checkpoints'] if p['id'] == p_id), None) if owner_task else None
                 cancelled = (cancelled or live is None or live['cancelled'] or not live['armed']
                              or datetime.fromisoformat(live['at']) > now)
                 label = f'本人Task {task_id}，检查点 {p_id}'
                 next_action = task_plan(fresh, task_id)
+                # An explicit appointment permits a review, not execution.
+                # A transition to waiting must not resurrect an old attempt.
+                if (not cancelled and owner_task['state'] == 'waiting' and live['on'] == 'manual'
+                        and not any(r.startswith('wait-for:') for r in owner_task['source_refs'])
+                        and read_checkpoint(self.data, target, key) is None):
+                    eligible = True
+                    label = f'仅核对等待条件，不自动解除等待。{label}'
+                    next_action = '查看回件或原等待依据'
             else:
                 owner, source_task, item, event = parts
                 source_doc, source_error = self._todo_snapshot(self.homes[owner], todos)
@@ -831,7 +839,9 @@ def add_parser(sub):
             cmd.add_argument('--subject', required=True)
             cmd.add_argument('--body', required=True, help='Text, @UTF-8-file or - for stdin')
     for name in ('arm', 'plan', 'cancel'):
-        cmd = commands.add_parser(name)
+        cmd = commands.add_parser(name, description=(
+            '预约一次回看。等待中的任务只提醒核对等待条件，不会自动解除等待。'
+            if name == 'arm' else None))
         cmd.add_argument('home')
         cmd.add_argument('--task', required=True)
         cmd.add_argument('--id', required=True)
