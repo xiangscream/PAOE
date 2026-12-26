@@ -38,6 +38,22 @@ async function exercise(){
   assert.equal((await registeredTools(path.resolve('.paos/installation.json'))).body,'甲库登记')
   write('skill/proof/SKILL.md','---\nid: proof\nstatus: retired\n---\n旧稿')
   await assert.rejects((await methods('skill',installation))[0].original(),/已归档/)
+  if(process.platform==='win32'){
+    // Preserve the short path supplied by runner TEMP. The other catalog can
+    // use the long path to the same library in a different letter case.
+    write('alias.json',JSON.stringify({
+      skill_root:path.resolve('SKILL'),workflow_root:fs.realpathSync.native('workflow')
+    }))
+    write('profile.json',JSON.stringify({library_roots_config:path.resolve('ALIAS.JSON')}))
+    const known=await methods('workflow',path.resolve('PROFILE.JSON'))
+    assert.equal(await known[0].original(),'走查步骤')
+  }
+  // The selected catalog can change after the list opened. A junction to
+  // another category must not make its content part of this one.
+  const previouslyListed=(await methods('workflow',installation))[0]
+  fs.renameSync('workflow/Workflows','outside')
+  fs.symlinkSync(path.resolve('outside'),'workflow/Workflows',process.platform==='win32'?'junction':'dir')
+  await assert.rejects(previouslyListed.original(),/当前分类之外/)
   console.log('PASS plugin-local workflow, skill, tool, local catalog and retirement')
 }
 

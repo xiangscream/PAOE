@@ -4,10 +4,17 @@ import path from 'path'
 
 const menus={workflow:'Workflow流程库.md',skill:'Skill技能库.md',tool:'Tool工具库.md'}
 
-async function text(file){
- const real=await fs.promises.realpath(file)
- if(path.resolve(real)!==path.resolve(file))throw Error('参考原件发生重定向 · '+file)
- return (await fs.promises.readFile(real,'utf8')).replace(/^\uFEFF/,'')
+// A registered path is an address, not an identity string. On Windows an
+// 8.3 alias and its long spelling refer to the same file. For links from a
+// menu, check the current destination against the selected category instead.
+async function text(file,category){
+ const actual=await fs.promises.realpath(file)
+ if(category){
+  const relative=path.relative(category,actual)
+  if(path.isAbsolute(relative)||relative.split(path.sep)[0]==='..')
+   throw Error('参考原件在当前分类之外 · '+file)
+ }
+ return (await fs.promises.readFile(actual,'utf8')).replace(/^\uFEFF/,'')
 }
 
 async function roots(installation){
@@ -48,9 +55,9 @@ function rows(kind,source,base){
   const description=kind==='skill'?id:match[1].replace(/[*`]/g,'')
   const file=base+(kind==='skill'?id+'/SKILL.md':target)
   async function original(){
-   if(kind==='skill'&&!/\((?:\.\/)?SKILL\.md[)#]/.test(await text(base+target)))
+   if(kind==='skill'&&!/\((?:\.\/)?SKILL\.md[)#]/.test(await text(base+target,base)))
     throw Error('具名页未指向当前技能正文 · '+title)
-   const body=await text(file)
+   const body=await text(file,base)
    const header=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1]||''
    if(!body.trim()||/^status:\s*(retired|archived)\s*$/m.test(header))
     throw Error('原件为空或已归档 · '+title)
@@ -72,9 +79,10 @@ export async function methods(kind,installation){
  const config=await roots(installation)
  const {skill_root,workflow_root}=config
  if(!skill_root||!workflow_root)throw Error('方法库未登记')
- const library=path.dirname(path.resolve(skill_root))
- if(path.join(library,'workflow')!==path.resolve(workflow_root)||path.basename(skill_root)!=='skill')
+ const [skill,workflow]=await Promise.all([skill_root,workflow_root].map(p=>fs.promises.realpath(p)))
+ const library=path.dirname(skill)
+ if(path.relative(path.join(library,'workflow'),workflow)||path.relative(path.join(library,'skill'),skill))
   throw Error('登记位置不符合三类目录结构')
  const base=path.join(library,kind).replace(/\\/g,'/')+'/'
- return rows(kind,await text(base+menus[kind]),base)
+ return rows(kind,await text(base+menus[kind],base),base)
 }
