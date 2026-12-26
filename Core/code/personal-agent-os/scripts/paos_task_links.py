@@ -321,7 +321,12 @@ def relations(installation, home, task, *, tracked=False, project=None, issues=N
                 yield (who, ident or ""), "assign" if kind == "assign-mail" else "tracked", mid, proof
 
 
+def _accepted(task):
+    return task["state"] == "done" and "accepted-task:" + task["id"] in task["acceptance_refs"]
+
+
 def incoming(installation, homes, docs, target, problems):
+    member = task_by_id(docs[target[0]], target[1]) if target[0] in docs else None
     for owner, doc in docs.items():
         for task in doc["tasks"]:
             if not any(r.startswith(PROTECTED) for r in task["source_refs"]):
@@ -329,8 +334,12 @@ def incoming(installation, homes, docs, target, problems):
             try:
                 for peer, kind, detail, proof in relations(installation, homes[owner], task):
                     if peer == target:
+                        # An accepted assignment stays visible without pinning a finished member.
+                        # Siblings may already have retired. Each wait and other lead still counts.
+                        historical = (kind == "assign" and _accepted(task)
+                                      and member is not None and member["state"] == "done")
                         yield {"home": owner, "task": task["id"], "kind": kind, "detail": detail,
-                               "project": doc["project_id"], "protected": True, "receipt": proof}
+                               "project": doc["project_id"], "protected": not historical, "receipt": proof}
             except READ_ERRORS as error:
                 problems.append({"home": owner, "task": task["id"], "error": str(error)})
 
@@ -350,6 +359,8 @@ def blockers(installation, home, tasks, *, cleaning_mail=""):
         if not cleaning_mail and any(r.startswith(PROTECTED) for r in task["source_refs"]):
             blocked.append({"task": ident, "reason": "outgoing_dependency"})
         for edge in incoming(installation, homes, docs, (home["home_id"], ident), problems):
+            if not edge["protected"]:
+                continue
             # A direct TODO link survives ordinary handoff cleanup. An explicit
             # assignment by mail still needs that very message until released.
             if cleaning_mail and edge["kind"] == "assign" and edge["detail"] != cleaning_mail:
@@ -427,7 +438,7 @@ def summary(doc, task, allowed, data):
     view["delivery_state"] = "unconfirmed"
     if task["state"] == "cancelled":
         view["delivery_state"] = "cancelled"
-    elif task["state"] == "done" and "accepted-task:" + task["id"] in task["acceptance_refs"]:
+    elif _accepted(task):
         view["delivery_state"] = "accepted"
     elif view["stages"]:
         with read_changes_db(data) as db:
@@ -649,7 +660,7 @@ def view(installation, project, owner, ident):
         elif owner in allowed and incoming_link["home"] == "rooter-001":
             visible.append(public_dependency(incoming_link))
         else:
-            issues.append({"state": "restricted_dependency", "protected": True})
+            issues.append({"state": "restricted_dependency", "protected": incoming_link["protected"]})
     return {"ok": True, "project": project, "owner": owner,
             "owner_project": home["project_id"], "staff": staff_number(owner, installation_path=installation),
             "task": summary(docs[owner], task, allowed, data), "links": list(edges.values()),

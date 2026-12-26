@@ -68,7 +68,7 @@ from paos_workstation import locator_like, posix_windows_drive_locator
 
 # 旧调用方仍从服务入口导入公开操作；各模块只依赖更底层的定位和存储。
 from paos_attention_home import (
-    AttentionServiceProblem, _assert_home_current, _map_problem,
+    AttentionServiceProblem, _map_problem,
     _registry_projects_root, _runtime_root, resolve_home_by_registry,
     resolve_project_home, resolve_rooter_home,
 )
@@ -660,7 +660,7 @@ def read_source_status(
     read/handled sidecars stay authoritative.
     """
     try:
-        ref = _assert_home_current(home_ref)
+        ref = normalize_home_ref(home_ref)
         identity = input_identity(
             home_kind=ref["home_kind"],
             home_id=ref["home_id"],
@@ -732,7 +732,7 @@ def register_direct_input(
     explicit absolute path/UNC path or http(s) URL. Opaque ids must be resolved
     by the caller to their durable carrier before registration.
     """
-    ref = _assert_home_current(home_ref)
+    ref = normalize_home_ref(home_ref)
     source_ref = str(source_ref or "").strip()
     if not locator_like(source_ref):
         raise AttentionServiceProblem(
@@ -770,23 +770,16 @@ def _resolve_target_project_agent_home(
     target_project_lookup: Callable[[str], dict[str, Any]] | None,
     installation_file: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
-    """Resolved Home: invoked-project member first (unchanged strict path);
-    on `home_agent_unknown` with a lookup available, resolve the target's OWN
-    registered project (deterministic `<pid>-sxxx` convention — never a
-    guess) and verify THAT exact Home exists.
+    """Resolve a CAT recipient in this project or their registered home.
 
-    Lookup contract: the callable must already have verified that the target
-    Agent is a registered member of that project and that the registered
-    Home actually exists (the CLI/HTTP lookups both do); paos-todo/v4
-    enforcement happens here via `_assert_home_current`.  Returns the target
-    project dict.  Returns (project, home_ref, cross)."""
+    Routing needs an existing address. A missing or half-edited task note
+    should never prevent the recipient from receiving help.
+    """
     try:
-        home_ref = _assert_home_current(
-            project_agent_home(
-                project=project,
-                agent_id=agent_id,
-                root_override=root_override,
-            )
+        home_ref = project_agent_home(
+            project=project,
+            agent_id=agent_id,
+            root_override=root_override,
         )
     except HomeProblem as direct:
         if direct.code != "home_agent_unknown" or target_project_lookup is None:
@@ -799,7 +792,7 @@ def _resolve_target_project_agent_home(
         if not project_id:
             raise direct
         target_project = target_project_lookup(project_id)
-        home_ref = _assert_home_current(resolved)
+        home_ref = resolved
         return target_project, home_ref, True
     return project, home_ref, False
 
@@ -908,12 +901,10 @@ def request_cat_activation(
             expected_agent_id=expected_agent_id,
         )
         target_agent = str(verified.get("agent_id") or "")
-        home_ref = _assert_home_current(
-            project_agent_home(
-                project=project,
-                agent_id=target_agent,
-                root_override=str(root),
-            )
+        home_ref = project_agent_home(
+            project=project,
+            agent_id=target_agent,
+            root_override=str(root),
         )
         request_id = activation_request_id.strip() or new_activation_request_id()
         registered = register_source_input(
@@ -951,7 +942,7 @@ def organize_input(
 ) -> dict[str, Any]:
     """Edit Notice presentation metadata without changing handling or activation."""
     try:
-        ref = _assert_home_current(home_ref)
+        ref = normalize_home_ref(home_ref)
         item = organize_notice(
             home_path=Path(ref["home_path"]),
             notice_id=notice_id,
@@ -1037,12 +1028,10 @@ def handle_mail_input(
     """
     root = _runtime_root(root)
     try:
-        ref = _assert_home_current(
-            project_agent_home(
-                project=project,
-                agent_id=agent_id,
-                root_override=str(root),
-            )
+        ref = project_agent_home(
+            project=project,
+            agent_id=agent_id,
+            root_override=str(root),
         )
         mail_item = _find_mail_item(root=root, agent_id=agent_id, lookup=message_id)
         source_ref = _mail_item_source_ref(mail_item)
@@ -1080,12 +1069,10 @@ def read_project_mail_input(
     """Read immutable Mail body plus unified Notice handling projection."""
     root = _runtime_root(root)
     try:
-        ref = _assert_home_current(
-            project_agent_home(
-                project=project,
-                agent_id=agent_id,
-                root_override=str(root),
-            )
+        ref = project_agent_home(
+            project=project,
+            agent_id=agent_id,
+            root_override=str(root),
         )
         mail_item = _find_mail_item(root=root, agent_id=agent_id, lookup=message_id)
         source_ref = _mail_item_source_ref(mail_item)
@@ -1125,12 +1112,10 @@ def list_project_mail_inputs(
     """
     root = _runtime_root(root)
     try:
-        ref = _assert_home_current(
-            project_agent_home(
-                project=project,
-                agent_id=agent_id,
-                root_override=str(root),
-            )
+        ref = project_agent_home(
+            project=project,
+            agent_id=agent_id,
+            root_override=str(root),
         )
         mail = list_mail(root, agent_id)
         notices = list_notices(Path(ref["home_path"]))
@@ -1255,7 +1240,7 @@ def send_mail_source(
                 )
             except HomeProblem:
                 home_ref = lookup(agent_text)
-            recipient_homes[agent_text] = _assert_home_current(home_ref)
+            recipient_homes[agent_text] = home_ref
             if not _same_project_home(home_ref, project, root):
                 external_routes.append(
                     _deliver_external_mail_copy(
@@ -1411,18 +1396,16 @@ def request_mail_activation(
     for agent_id in selected:
         if agent_id in same_session_ids:
             try:
-                ref = _assert_home_current(
-                    project_agent_home(
-                        project=project,
-                        agent_id=agent_id,
-                        root_override=str(root),
-                    )
+                ref = project_agent_home(
+                    project=project,
+                    agent_id=agent_id,
+                    root_override=str(root),
                 )
             except HomeProblem as problem:
                 raise _map_problem(problem) from problem
         else:
             try:
-                ref = _assert_home_current(lookup(agent_id))
+                ref = lookup(agent_id)
             except (HomeProblem, AttentionServiceProblem) as problem:
                 raise AttentionServiceProblem(
                     "attention_recipient_home_unresolved",
@@ -1544,7 +1527,7 @@ def register_source_input(
 ) -> dict[str, Any]:
     """Register a verified CAT/direct source after its transport layer persists it."""
     try:
-        ref = _assert_home_current(home_ref)
+        ref = normalize_home_ref(home_ref)
         request_id = activation_request_id.strip()
         if request_activation and not request_id:
             request_id = new_activation_request_id()

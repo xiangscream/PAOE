@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PaosCore } from '../dsh/paos-core.mjs'
@@ -58,6 +59,22 @@ async function readFrame(core, state, signal) {
   const roles = phase.documents.filter(doc => doc.kind === 'active_role')
   const text = phase.documents.map(doc => '## ' + doc.kind + ' · ' + doc.path + '\n' + doc.body).join('\n\n')
   return { task: phase.task_id, locals, roles, text }
+}
+
+// An execution may fail before the first model request. Pair its edges
+// independently of CAT and task status. A fast end must await its own start.
+export function executionPresence(core, state, sessionID, type) {
+  if (type.startsWith('session.compaction.')) return
+  // The server delivers ordered start/end events per session. Keep the
+  // execution key in this plugin instance; model requests can repeat.
+  const start = type === started
+  const key = start ? randomUUID() : state.executionKey
+  if (!key) return state.pendingPresence
+  state.executionKey = start ? key : undefined
+  state.pendingPresence = (state.pendingPresence ?? Promise.resolve())
+    .then(() => core.presence(state.target, sessionID, start ? 'active' : 'sleeping', key, 'opencode'))
+    .catch(error => console.error('PAOE OpenCode presence:', state.target.home, error.message))
+  return state.pendingPresence
 }
 
 async function install(ctx, options) {
@@ -132,6 +149,7 @@ async function install(ctx, options) {
       if (!eventTypes.includes(type)) continue
       const state = selected.get(data.sessionID)
       if (!state) continue
+      executionPresence(core, state, data.sessionID, type)
       if (type === interrupted) state.epoch = (state.epoch ?? 0) + 1
       if (type === 'session.compaction.ended') {
         state.reason = 'compact'

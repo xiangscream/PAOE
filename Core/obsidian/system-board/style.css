@@ -38,11 +38,51 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .work small{font:13px var(--mono);color:#646464}
 .work button{max-width:100%;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:0;text-decoration:underline;text-underline-offset:3px}
 .work .pin{border-color:#171717;background:white}
+/* Node text can be selected and copied; blank areas and the cat stay draggable. */
+.node{user-select:none}
+.node :is(h2,.summary,.identity,.identity *,.detail,.work-head small,.total),.work>button{user-select:text;cursor:text}
+.work>button{appearance:none}
+.node.highlighted{outline:3px solid #d99a00;outline-offset:2px;z-index:4}
+.highlight-note{position:absolute;left:12px;top:12px;z-index:10;max-width:min(680px,calc(100% - 24px));padding:8px 12px;border:1px solid #d0a000;background:#fff8dc;color:#171717;font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 2px 10px #0002;pointer-events:none}
+.highlight-note[hidden]{display:none}
 .panel{position:absolute;right:0;top:0;bottom:0;width:min(510px,100%);border-left:1px solid #222;background:white;z-index:20;display:flex;flex-direction:column;box-shadow:-12px 0 28px #0001}
 .panel.wide{width:min(930px,78%)}
 .panel[hidden]{display:none}
+/* In single view and narrow panes the draft, intent and comment scroll as one column.
+   Wide comparison docks the comment at bottom right beside the full-height draft. */
+.panel .reading{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.panel .reading>details{flex:none;max-height:42%;padding:0;overflow:auto;overscroll-behavior:contain}
+.panel .reading>details>summary{position:sticky;top:0;background:white;z-index:1;padding:10px 20px}
+.panel .reading>details>div{padding:0 20px 16px;overflow-wrap:anywhere;line-height:1.7}
+.panel .reading>article{flex:none;min-height:0;overflow:visible}
+.panel .reading>.comment{flex:none;margin:20px}
+.panel.wide:has(.reading>details[open]){width:min(1580px,96%)}
+@container (min-width:860px){
+ .panel.wide:has(.reading.compare){width:min(1580px,96%)}
+ .panel .reading:is(.compare,:has(>details[open])){
+  display:grid;
+  grid-template-columns:minmax(0,3fr) minmax(0,2fr);
+  grid-template-rows:minmax(0,1fr) min(52%,280px);
+  overflow:hidden;
+  &>details{grid-area:1/2;max-height:none;border:0;border-left:1px solid #ddd}
+  &>article{grid-area:1/1/3/2;min-height:0;overflow:auto}
+  &>.comment{
+   grid-area:2/2;margin:0;padding:12px 20px;border:solid #ddd;border-width:1px 0 0 1px;overflow-wrap:anywhere;
+   display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain;
+  }
+  &>.comment>*{flex:none}
+  &>.comment>h3{margin:0 0 4px;font-size:15px}
+  &>.comment .row{margin:4px 0;gap:4px}
+  &>.comment .audience{margin:4px 0;gap:4px 8px;max-height:68px;overflow:auto}
+  &>.comment .audience span{padding:3px 6px;gap:5px}
+  &>.comment textarea{min-height:82px;margin-top:4px;resize:vertical}
+  &>.comment>.line{font-size:12px;margin:3px 0;max-height:4.8em;overflow:auto}
+
+ }
+}
 .panel>div:first-child{padding:12px;display:flex;align-items:center;gap:6px;border-bottom:1px solid #ddd}
 .panel strong{flex:1}
+.reading>article{user-select:text}
 .panel article{flex:1;overflow:auto;line-height:1.7;padding:20px;overflow-wrap:anywhere}
 .panel article>button,.list button{display:block;text-align:left;width:100%;border-bottom:1px solid #ddd;padding:10px 2px}
 .panel input,.panel textarea{width:100%;cursor:text;border:1px solid #aaa;padding:9px}
@@ -55,12 +95,10 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .line button{text-decoration:underline;padding:0 2px;font-weight:600;text-align:left;min-height:auto}
 .alert{position:absolute;top:70px;left:12px;max-width:85%;background:#fff;border:1px solid;padding:8px 14px;z-index:30}
 .alert:empty{display:none}
-@container (max-width:700px){header,footer{gap:3px;padding:4px 8px}nav{gap:0}button{padding:0 5px}.panel.wide{width:100%}.hint{display:none}.panel article{padding:12px}}
+@container (max-width:700px){header,footer{gap:3px;padding:4px 8px}nav{gap:0}button{padding:0 5px}.panel.wide{width:100%}.hint{display:none}.panel article{padding:12px}.panel .reading>.comment{margin:16px 12px 20px}}
 .comment{margin:20px 0;border-top:2px solid #171717}
 .comment input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
 .comment .row{flex-wrap:wrap;gap:6px;justify-content:flex-end;margin:10px 0}
-.comment .row select{padding:6px;border:1px solid #aaa;max-width:100%}
-.comment .row select:last-child{flex:1;min-width:145px}
 .comment textarea{margin-top:8px}
 .comment .primary{background:#171717;color:white}
 .audience{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
@@ -76,3 +114,31 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel details>section pre{max-height:35vh;overflow:auto}
 .panel button:disabled{opacity:.55;cursor:default}
 .panel .entry button{margin-left:8px;text-decoration:underline}
+
+.work-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.work-head small{flex:1}
+.work-head button{flex:none;font-size:13px;min-height:20px;text-decoration:none}
+.intent{padding:4px 0 18px}
+.intent h3{margin:12px 0 2px}
+.intent small,.intent .quiet{color:#666;font-size:13px}
+.intent details{padding-left:12px;border-left:1px solid #ddd;border-bottom:0}
+.intent summary{font-weight:500}
+.intent .line{white-space:pre-wrap;user-select:text}
+
+.intent{max-width:710px;margin:0 auto 18px;user-select:text}
+.intent .byline{font-size:13px;color:#626262;margin:4px 0 14px}
+.intent h2{font-size:23px;line-height:1.4;margin:0 0 12px;letter-spacing:.01em}
+.intent .story{font-size:15px;line-height:1.75;margin-bottom:24px}
+.intent .story>.line{margin:0 0 22px}
+.intent .turn{margin-left:5px;border-left:1px solid #d2d2d2;padding:0 0 22px 24px}
+.intent .turn:last-child{border-color:transparent;padding-bottom:0}
+.intent .turn h3{position:relative;font-size:16px;margin:0 0 8px}
+.intent .turn h3:first-child:before{content:"";position:absolute;left:-29px;top:.6em;width:7px;height:7px;border:1px solid #333;border-radius:50%;background:white}
+.intent .turn:last-child h3:first-child:before{background:#222}
+.intent blockquote.line{font-weight:550;border:0;border-left:2px solid #444;padding:2px 0 2px 14px;margin:8px 0;white-space:pre-wrap}
+.intent .turn p.line{margin:7px 0 0;color:#454545}
+.intent+.intent{border-top:1px solid #ddd;padding-top:20px}
+.intent .prompt{margin:14px 0 8px}
+.intent .prompt blockquote.line{font-weight:400}
+.intent .prompt+details{padding:0;border:0}
+.intent .prompt+details summary{font-size:12px;color:#666}

@@ -12,6 +12,9 @@ const loop = createRequire(host.resolve('@deepseek-ai/dsh-agent-loop'))
 const sdk = await import(pathToFileURL(loop.resolve('@deepseek-ai/dsh-llm')).href)
 const { compactCheckpointSource } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-compaction/checkpoint')).href)
 const hooks = new Map(), surface = []
+const { PaosCore } = await import('../code/personal-agent-os/adapters/dsh/paos-core.mjs')
+const core = new PaosCore({ installation, python })
+const presence = async () => (await core.cli(['mint', 'presence-status', 'S841'])).presence
 const ctx = {
   get(name) { return this[name] },
   on: (key, fn) => hooks.set(key, fn),
@@ -40,6 +43,7 @@ for (const step of [1, 2, 3, 4]) {
   if (step === 2) assert.deepEqual(decision.messages.map(m => m.source.kind), ['paoe-turn', 'paoe-guidance'])
   if (step === 4) assert.equal(decision.messages.length, 0)
   if (step === 3) assert.deepEqual(decision.messages[0].source.checkpoints, ['fixture-compaction'])
+  if (step === 1) assert.equal((await presence()).state, 'active')
   surface.push(...decision.messages)
   const frame = surface.findLast(m => m.source?.kind === 'paoe-context')
   assert.doesNotMatch(frame.content[0].text, /TASK-ORIGINAL-END|TASK-SWITCHED-END|# Current/)
@@ -63,3 +67,9 @@ for (const step of [1, 2, 3, 4]) {
   const result = hooks.get('llm/stream')(request, async function* () { yield 'verified-without-provider' })
   assert.deepEqual(await Array.fromAsync(result), ['verified-without-provider'])
 }
+
+const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+await hooks.get('session/event')(agent.session, end)
+const last = await presence()
+assert.equal(last.state, 'sleeping')
+assert.equal(last.generation, 1)

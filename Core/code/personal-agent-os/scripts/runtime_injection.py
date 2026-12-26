@@ -467,7 +467,7 @@ def _opencode(target, message, model, *, request_id):
         raise ValueError("OpenCode api_version must be 1 or 2; no automatic API switching")
     if model is not None and (not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k].strip() for k in ("providerID", "modelID"))):
         raise ValueError("OpenCode model requires native providerID and modelID")
-    origin = _origin(target["base_url"])
+    origin = _origin(target.get("base_url", ""))
     session_path = "/session/" + quote(target["session_id"], safe="")
     session_lookup = True
     try:
@@ -527,7 +527,7 @@ def _opencode_v2_connection(target):
     if not isinstance(password, str) or not password:
         raise ValueError("OpenCode auth_file requires a nonempty server password")
     authorization = "Basic " + base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
-    origin = _origin(target["base_url"])
+    origin = _origin(target.get("base_url", ""))
     session_path = "/api/session/" + quote(target["session_id"], safe="")
     return origin, session_path, authorization
 
@@ -887,6 +887,18 @@ def _dsh(target, message, model, *, request_id):
     }
 
 
+def _dot(target, message, model, *, request_id):
+    """Hand one reminder to the user-installed bridge. No cloud secrets in Core."""
+    adapter = Path.home() / ".paos" / "bin" / "paos-dot-wake.py"
+    payload = dict(recipient=target["session_id"], key=target.get("reminder_key", ""),
+                   message=message, request_id=request_id)
+    proc = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(adapter)],
+                          input=json.dumps(payload), capture_output=True, encoding="utf-8")
+    if proc.returncode:
+        raise InjectionError(proc.stderr.strip()[-400:] or "Dot bridge unavailable")
+    return json.loads(proc.stdout)
+
+
 def inject(target, message, *, model=None, request_id=None):
     """Return native acceptance or raise; never persist/observe business status.
 
@@ -904,7 +916,7 @@ def inject(target, message, *, model=None, request_id=None):
         raise ValueError("request_id must be a 32-character lowercase hexadecimal attempt ID")
     runtime = target["runtime"]
     functions = {"codex": _codex, "opencode": _opencode, "workbuddy": _workbuddy,
-                 "antigravity": _antigravity, "dsh": _dsh}
+                 "antigravity": _antigravity, "dsh": _dsh, "dot": _dot}
     if runtime not in functions:
         raise ValueError(f"Unsupported native Runtime: {runtime}")
     extension = target.get("extension") or {}
@@ -925,8 +937,8 @@ def inject(target, message, *, model=None, request_id=None):
         if execution == "windows" and os.name != "nt":
             # The Windows child owns the native lock and STOP gate.
             return _windows_native(target, message, model, request_id=request_id)
-        if runtime == "workbuddy":
-            receipt = _workbuddy(target, message, model, request_id=request_id)
+        if runtime in {"workbuddy", "dot"}:
+            receipt = functions[runtime](target, message, model, request_id=request_id)
         else:
             with _native_lock(target):
                 receipt = functions[runtime](target, message, model, request_id=request_id)

@@ -14,11 +14,16 @@ module.exports=function mount(root,api){
  const foot=el('footer'),panel=el('aside','panel'),alert=el('div','alert'),count=el('span')
  const wire=doc.createElementNS('http://www.w3.org/2000/svg','svg')
  wire.classList.add('wires');scene.append(wire);stage.append(scene)
+ const highlightNote=el('div','highlight-note');highlightNote.hidden=true;highlightNote.setAttribute('role','status');stage.append(highlightNote)
  const brand=el('div','row');brand.append(el('b','','PAOE'),el('span','','／'),el('strong','','System 画板'))
+ brand.title='收起侧栏，返回画板'
+ brand.style.cursor='pointer'
+ brand.onclick=()=>{if(!panel.hidden)close()}
  top.append(brand,nav);panel.hidden=true;alert.onclick=()=>alert.textContent=''
  shell.append(top,stage,foot,panel,alert);root.append(shell)
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
- let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,epoch=0,history=[],dead=false
+ let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,tap,epoch=0,history=[],dead=false
+ let signal={nodes:[],set:new Set(),note:''}
  const zoom=button('100%',()=>magnify(1))
  nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
    button('−',()=>magnify(scale/1.16)),zoom,button('＋',()=>magnify(scale*1.16)),button('全览',fit))
@@ -57,6 +62,23 @@ module.exports=function mount(root,api){
    if(add&&remove)selected.delete(key);else selected.add(key)
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
  }
+ function applyHighlight(){
+   for(const [id,c] of cards)c.node.classList.toggle('highlighted',signal.set.has(id)||(!id.startsWith('work:')&&signal.set.has(c.label)))
+   highlightNote.textContent=signal.note
+   highlightNote.hidden=!signal.note.trim()
+ }
+ function showHighlight(value){
+   const raw=value&&typeof value==='object'?value:{}
+   const nodes=[...new Set(Array.isArray(raw.nodes)?raw.nodes.filter(n=>typeof n==='string'&&n):[])]
+   const note=typeof raw.note==='string'?raw.note:''
+   signal={nodes,set:new Set(nodes),note}
+   applyHighlight()
+ }
+ function clearHighlight(){
+   if(!signal.nodes.length&&!signal.note.trim())return
+   showHighlight({nodes:[],note:''})
+   if(api.highlightClear)Promise.resolve().then(()=>api.highlightClear()).catch(error)
+ }
  const mediaUrls=new Set()
  function releaseMedia(){
    for(const url of mediaUrls)win.URL.revokeObjectURL(url)
@@ -80,11 +102,13 @@ module.exports=function mount(root,api){
  function showDelivery(status,rows,repair){
    const words={delivered:'已入箱',deleted:'已清理',archived:'已归档',missing:'缺件',unknown:'投递待核，不能补发'}
    const alerts={registered:'提醒已登记',missing:'提醒未登记',unknown:'提醒待核',closed:'无需再提醒'}
-   status.textContent=rows.map(r=>[r.home,words[r.state]||r.state,alerts[r.alert],
+   const wakes={submitted:'原生已受理',deferred:'等待休眠',not_submitted:'提醒未提交',uncertain:'提醒结果待核',
+     missing:'提醒已登记，尚未提交',binding_lost:'会话绑定失效',cancelled:'提醒已取消'}
+   status.textContent=rows.map(r=>[r.home,words[r.state]||r.state,r.wake?(wakes[r.wake]||'提醒待核'):alerts[r.alert],
      ['claimed','resolved','transferred'].includes(r.handoff)?'已接手':''].filter(Boolean).join(' · ')).join('\n')
    if(rows.some(r=>r.state==='missing')&&rows.every(r=>['delivered','missing','deleted','archived'].includes(r.state)))
      status.append(button('原号补缺',()=>repair(false)))
-   const missing=rows.filter(r=>r.alert==='missing').map(r=>r.home)
+   const missing=rows.filter(r=>r.alert==='missing'||r.wake==='missing').map(r=>r.home)
    if(missing.length)status.append(button('只补提醒 '+missing.join('、'),()=>repair(true)))
  }
  function references(body,ref){
@@ -169,7 +193,7 @@ module.exports=function mount(root,api){
        }catch(e){lookup(request,e.message)}
      })
      status.append('\n'+request.id)
-     if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)&&!['unknown','missing'].includes(r.alert)))
+     if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)&&!['unknown','missing'].includes(r.alert)&&r.wake!=='missing'))
        api.legacy.removeItem(draftKey)
    }
    input.oninput=ref.oninput=()=>api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value}))
@@ -329,9 +353,139 @@ module.exports=function mount(root,api){
      else body.prepend(el('p','','未找到原章节 · '+d.anchor))
    }
  }
- async function preview(pid,ref,base='',scope=null){
+ // The side panel reads the authors' own sources only when opened.
+ function fold(parent,label,load){
+   const box=el('details'),content=el('div')
+   box.append(el('summary','',label),content);parent.append(box)
+   box.ontoggle=async()=>{
+     if(!box.open)return
+     const part=el('div','', '正在读取…')
+     content.replaceChildren(part)
+     try{await load(part)}catch(e){part.textContent=e.message||String(e)}
+   }
+   return box
+ }
+ // Display the author's own headings and quotes. No inferred decisions or required template.
+ function story(host,d){
+   if(d.kind!=='md'){host.append(el('div','line',d.text));return}
+   let block=host
+   for(const line of d.text.split(/\r?\n/)){
+     if(!line.trim())continue
+     const heading=line.match(/^(#{1,6})\s+(.+)/)
+     if(heading){
+       if(heading[1]==='##'){
+         block=el('section','turn')
+         host.append(block)
+       }
+       block.append(el(heading[1]==='#'?'h2':'h3','',heading[2]))
+       continue
+     }
+     const row=el(line.startsWith('>')?'blockquote':'p','line')
+     const text=line.replace(/^> ?/,'')
+     let end=0
+     for(const m of text.matchAll(/\*\*(.+?)\*\*|\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
+       row.append(text.slice(end,m.index))
+       if(m[1])row.append(el('b','',m[1]))
+       else row.append(button(m[2],()=>preview(d.pid,m[3].replace(/^<|>$/g,''),d.name)))
+       end=m.index+m[0].length
+     }
+     row.append(text.slice(end));block.append(row)
+   }
+ }
+ async function readDraft(host,doc){
+   const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
+   host.replaceChildren()
+   if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
+   story(host,draft)
+ }
+ // Keep the author's order across channels. Expand an explicit board reference
+ // where it was cited. Never infer which response belongs to a prompt by time.
+ function placePrompts(group,author){
+   const remaining=new Map((author.comments||[]).map(c=>[c.id,c]))
+   if(!remaining.size)return
+   function quote(c){
+     const row=el('div','prompt')
+     row.append(el('small','','你 · '+c.at.slice(0,19).replace('T',' ')),el('blockquote','line',c.text))
+     return row
+   }
+   for(const line of group.querySelectorAll('.story .line')){
+     for(const id of line.textContent.match(/board-[a-f0-9]{32}/g)||[]){
+       if(!remaining.has(id))continue
+       const comment=remaining.get(id)
+       const prompt=quote(comment)
+       remaining.delete(id)
+       line.before(prompt)
+       if(/^[-*]?\s*来源[：:]/.test(line.textContent)){
+         // Retain a verbatim duplicate in the source fold. Keep any author additions visible.
+         const next=line.nextElementSibling
+         const same=next?.textContent.match(/^[-*]?\s*[^：:]*原话[：:]\s*“(.*)”[。]?$/)
+         const source=el('details')
+         line.replaceWith(source)
+         source.append(el('summary','','来源'),line)
+         if(same&&same[1]===comment.text)source.append(next)
+         source.after(el('small','response-author',author.staff))
+       }
+     }
+   }
+   // Keep fresh prompts visible before the author has updated the draft.
+   group.firstElementChild.after(...[...remaining.values()].reverse().map(quote))
+ }
+ async function intent(body,source){
+   const authors=await api.ask('intent',source)
+   body.replaceChildren()
+   if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
+   for(const a of authors){
+     const group=el('section','intent')
+     body.append(group)
+     group.append(el('div','byline',a.staff+'　/　'+a.title))
+     if(a.unreadable_projects?.length)
+       group.append(el('p','quiet','以下项目的批注暂时无法读取：'+a.unreadable_projects.join('、')))
+     const current=a.drafts.at(-1)
+     if(current){
+       const main=el('div','story','正在读取原稿…')
+       group.append(main)
+       await readDraft(main,current).catch(e=>{main.textContent=e.message})
+     }else{
+       if(a.body)group.append(el('div','line',a.body))
+       if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
+       group.append(el('p','quiet','作者尚未关联独立稿。'))
+     }
+     placePrompts(group,a)
+     for(const doc of a.drafts){
+       if(doc!==current)fold(group,doc.name.split('/').pop(),part=>readDraft(part,doc))
+     }
+     if(a.stages.length)fold(group,'交付时的原文',part=>{
+       part.replaceChildren()
+       for(const {snapshot,result,file} of a.stages){
+         fold(part,result,async text=>{
+           const saved=await api.ask('intent',{...source,snapshot})
+           text.replaceChildren(el('small','',file),el('div','line',saved.text))
+         })
+       }
+     })
+   }
+ }
+ function showIntent(source,name){
+   const view=overlay('意图稿 · '+name,true)
+   view.body.textContent='正在读取…'
+   return intent(view.body,source)
+ }
+ async function preview(pid,ref,base='',scope=null,compare=false){
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
+   let onRecorded
+   if(scope){
+     // Keep the original preview and comment form mounted while comparing.
+     const reading=el('div',compare?'reading compare':'reading')
+     const source=scope.task?{task:scope.task}:{work:scope.work}
+     const draft=fold(reading,'意图稿',part=>intent(part,source))
+     view.body.replaceWith(reading)
+     reading.append(view.body)
+     draft.open=compare
+     onRecorded=()=>{
+       if(draft.open)draft.ontoggle()
+     }
+   }
    const address=new URL(d.url)
    const positioned=address.protocol==='file:'&&(address.search||address.hash)
    const launch=()=>api.open(d,!!positioned)
@@ -380,7 +534,10 @@ module.exports=function mount(root,api){
      media.onload=media.onloadeddata=()=>hint.remove()
      media.src=url;view.body.append(media)
    }
-   if(scope&&api.annotate)api.annotate({view,d,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
+   if(scope&&api.annotate)api.annotate({view,d,onRecorded,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
+ }
+ function taskIntent(p,t){
+   return button('意图稿',()=>showIntent({task:p.id+'/'+t.id},t.title))
  }
  function detail(c,p){
    const box=el('div','detail')
@@ -401,6 +558,7 @@ module.exports=function mount(root,api){
        if(ids.length<2)throw Error('请按 Ctrl 选中要加入的成员')
        contact(ids,p.id+'/'+task.id,true)
      }))
+     section.append(taskIntent(p,task))
      if(task.present)section.append(button('看成果 ↗',()=>preview(p.pid,task.present,'',{pid:p.pid,work:task.work,task:p.id+'/'+task.id})))
      if(task.artifact_ref)section.append(button('本次交付 ↗',()=>preview(p.pid,task.artifact_ref)))
      box.append(section)
@@ -429,7 +587,10 @@ module.exports=function mount(root,api){
      render()
    })
    expand.setAttribute('aria-expanded',open.has(p.id));expand.append(el('i','chev'));ops.append(expand)
-   if(focus?.present)ops.append(button('成果 ↗',()=>preview(p.pid,focus.present,'',{pid:p.pid,work:focus.work,task:p.id+'/'+focus.id})))
+   const current=focus||(p.tasks.length===1?p.tasks[0]:null)
+   if(current)ops.append(taskIntent(p,current))
+   if(current?.present)ops.append(button('成果 ↗',()=>preview(p.pid,current.present,'',
+     {pid:p.pid,work:current.work,task:p.id+'/'+current.id})))
    else if(p.tasks.some(t=>t.waiting))ops.append(el('span','total','有等待'))
    content.append(identity,title,plan,ops)
    main.oncontextmenu=ev=>{ev.preventDefault();contact([p.id])}
@@ -439,17 +600,80 @@ module.exports=function mount(root,api){
  }
  function paths(){
    wire.replaceChildren()
-   for(const [a,b,dashed] of graph){
-     const l=cards.get(a),r=cards.get(b)
-     if(!l||!r||a===b)continue
-     const from=l.x<r.x?l:r,to=l.x<r.x?r:l
-     const x1=from.x+400,x2=to.x,y1=from.y+from.anchor,y2=to.y+to.anchor
-     const mid=(x1+x2)/2
+   const width=400,groups=new Map(),used=[]
+   const boxes=Array.from(cards.values(),c=>({left:c.x,right:c.x+width,top:c.y,bottom:c.y+c.node.offsetHeight}))
+   const overlap=(a,b,lo,hi)=>Math.max(0,Math.min(Math.max(a,b),hi)-Math.max(Math.min(a,b),lo))
+
+   // Keep the existing right-angle shape. Compare bends by how much line a
+   // card would hide or another wire would cover. A single crossing costs zero.
+   function route(x,y,endX,endY,lane){
+     return [[x,y,lane,y],[lane,y,lane,endY],[lane,endY,endX,endY]]
+   }
+   function covered(segments){
+     let length=0
+     for(const [x,y,X,Y] of segments){
+       const horizontal=y===Y
+       for(const b of boxes){
+         if(horizontal&&b.top<=y&&y<=b.bottom)length+=overlap(x,X,b.left,b.right)
+         if(!horizontal&&b.left<=x&&x<=b.right)length+=overlap(y,Y,b.top,b.bottom)
+       }
+       for(const [u,v,U,V] of used){
+         if(horizontal&&v===V&&Math.abs(y-v)<3)length+=overlap(x,X,Math.min(u,U),Math.max(u,U))
+         if(!horizontal&&u===U&&Math.abs(x-u)<3)length+=overlap(y,Y,Math.min(v,V),Math.max(v,V))
+       }
+     }
+     return length
+   }
+   function draw(segments,weight,dashed){
      const path=doc.createElementNS(wire.namespaceURI,'path')
-     path.setAttribute('d',x2>x1?'M'+x1+' '+y1+'H'+mid+'V'+y2+'H'+x2:
-       'M'+x1+' '+y1+'H'+(Math.max(x1,x2+400)+16)+'V'+y2+'H'+(x2+400))
+     const [x,y,lane]=segments[0],[,,endX,endY]=segments[2]
+     path.setAttribute('d',`M${x} ${y}H${lane}V${endY}H${endX}`)
+     path.setAttribute('stroke-width',weight)
      if(dashed)path.setAttribute('stroke-dasharray','5 4')
-     wire.append(path)
+     wire.append(path);used.push(...segments)
+   }
+   // Member links use the center pins. Work links always start at the author.
+   for(const [a,b,dashed] of graph){
+     const owner=cards.get(a),target=cards.get(b)
+     if(!owner||!target||a===b)continue
+     if(b.startsWith('work:')){
+       const dir=target.x>=owner.x?1:-1,key=a+'|'+dir
+       if(!groups.has(key))groups.set(key,{owner,dir,works:[]})
+       groups.get(key).works.push(target)
+       continue
+     }
+     const [l,r]=owner.x<target.x?[owner,target]:[target,owner]
+     const x=l.x+width,across=x<r.x
+     draw(route(x,l.y+l.anchor,across?r.x:r.x+width,r.y+r.anchor,
+       across?(x+r.x)/2:r.x+width+16),2.4,dashed)
+   }
+   // Spread ports in destination order, leaving the collaboration pin free.
+   // Candidate lanes depend on visible gaps, never on the canvas travel distance.
+   for(const {owner,dir,works} of groups.values()){
+     works.sort((a,b)=>a.y+a.anchor-b.y-b.anchor||a.x-b.x)
+     const x=owner.x+(dir>0?width:0),center=owner.y+owner.anchor
+     const half=Math.ceil(works.length/2),step=Math.min(14,84/half)
+     const above=Math.min(half,Math.max(works.length-half,works.filter(w=>w.y+w.anchor<center).length))
+     works.forEach((work,i)=>{
+       const y=center+(i-above+(i>=above?1:0))*step
+       const across=Math.abs(work.x-owner.x)>=width+16
+       // Face the author across a gap, or use the outer edge in the same column.
+       const useLeft=across?dir>0:dir<0
+       const endX=useLeft?work.x:work.x+width,endY=work.y+work.anchor
+       const lanes=[across?(x+endX)/2:endX+dir*16]
+       for(let k=0;k<=works.length;k++){
+         const inset=12+k*8
+         if(!across)lanes.push(endX+dir*inset)
+         else if(inset<Math.abs(endX-x)-5)lanes.push(x+dir*inset,endX-dir*inset)
+       }
+       let best,cost=Infinity
+       for(const lane of lanes){
+         const path=route(x,y,endX,endY,lane),hidden=covered(path)
+         if(hidden<cost){best=path;cost=hidden}
+         if(!cost)break
+       }
+       draw(best,1.1,false)
+     })
    }
  }
  function position(rows){
@@ -540,10 +764,16 @@ module.exports=function mount(root,api){
    for(const [id,d] of docs){
      const node=el('section','node work')
      const label=[...d.people].join(' · ')
-     node.append(el('small','',label+'　／　'+d.pid),button(d.ref.split('/').pop()+' ↗',()=>preview(d.pid,d.ref,'',{pid:d.pid,work:id.slice(5)})),el('i','pin west'),el('i','pin east'))
+     const work=id.slice(5),name=d.ref.split('/').pop(),pid=d.pid||work.match(/^([0-9]+)\//)?.[1]||''
+     const head=el('div','work-head')
+     head.append(el('small','clip',pid?label+'　／　'+pid:label),
+       button('意图稿',()=>showIntent({work},name)),
+       button('对照',()=>preview(d.pid,d.ref,'',{pid,work},true)))
+     node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
    if(old)for(const [id,c] of old)if(!cards.has(id))c.node.remove()
+   applyHighlight()
    position(data.layout)
    for(const [id,c] of cards){
      const row={id,x:c.x,y:c.baseY,width:c.node.offsetWidth,height:c.node.offsetHeight,label:c.label,
@@ -558,16 +788,26 @@ module.exports=function mount(root,api){
  function update(snapshot){
    data=snapshot;people=data.people
    alert.textContent=Object.entries(data.errors).map(([id,v])=>id+' · '+v).join('　')
+   showHighlight(data.highlight)
    render()
  }
+ // A drag over the file name selects text. Only a click opens the work.
+ stage.addEventListener('click',e=>{
+   const selection=root.getSelection()
+   if(e.detail&&e.target.closest('.work>button')&&!selection.isCollapsed&&e.target.contains(selection.anchorNode))
+     e.stopPropagation()
+ },true)
  stage.onpointerdown=e=>{
+   if(e.button===0)tap={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false}
    if(e.button!==0||e.target.closest('button,details,.detail'))return
    const n=e.target.closest('[data-node]'),key=n?.dataset.node,c=cards.get(key)
+   if(c&&!e.ctrlKey&&!e.metaKey&&win.getComputedStyle(e.target).userSelect==='text')return
    if(c)select(key,e.ctrlKey||e.metaKey)
-   drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y}
+   drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y,multi:e.ctrlKey||e.metaKey}
    stage.setPointerCapture(e.pointerId)
  }
  stage.onpointermove=e=>{
+   if(tap&&tap.id===e.pointerId&&!tap.moved&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=4)tap.moved=true
    if(!drag)return
    const {c,ox,oy}=drag
    const dx=e.clientX-ox,dy=e.clientY-oy
@@ -578,13 +818,22 @@ module.exports=function mount(root,api){
      c.node.style.left=c.x+'px';c.node.style.top=c.y+'px';paths()
    }else{x=drag.x+dx;y=drag.y+dy;transform()}
  }
- stage.onpointerup=async()=>{
+ stage.onpointerup=async e=>{
+   const press=tap;tap=null
+   // A plain click on a card or free canvas dismisses the focus without changing selection or drag behavior.
+   if(press&&press.id===e.pointerId&&!press.moved)clearHighlight()
    const move=drag;drag=null
-   if(!move?.c||!move.moved)return
+   if(!move)return
+   // Pointer capture also sends node drags here. Only a plain tap on free space dismisses the panel.
+   if(!move.c){
+     if(!move.moved&&!move.multi&&!panel.hidden)close()
+     return
+   }
+   if(!move.moved)return
    try{position(await api.ask('place',{id:move.key,x:move.c.x,y:move.c.y}))}
    catch(e){position(data.layout);error(e)}
  }
- stage.onpointercancel=()=>{drag=null;position(data.layout)}
+ stage.onpointercancel=()=>{tap=null;drag=null;position(data.layout)}
  stage.onwheel=e=>{
    if(e.target.closest('.detail')&&!e.ctrlKey)return
    e.preventDefault()
@@ -596,5 +845,5 @@ module.exports=function mount(root,api){
    if(e.key==='Escape')close()
    if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
  }
- return {update,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
 }

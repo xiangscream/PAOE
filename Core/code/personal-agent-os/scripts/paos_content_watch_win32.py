@@ -2,8 +2,11 @@
 
 import ctypes as c
 from ctypes import wintypes as w
+import math
 import os
 import struct
+from threading import Thread
+import time
 
 
 class Overflow(OSError):
@@ -26,7 +29,9 @@ def api():
         "GetOverlappedResult": ([w.HANDLE, c.POINTER(OVERLAPPED), c.POINTER(w.DWORD), w.BOOL], w.BOOL),
         "CancelIoEx": ([w.HANDLE, c.POINTER(OVERLAPPED)], w.BOOL),
         "WaitForSingleObject": ([w.HANDLE, w.DWORD], w.DWORD),
+        "WaitForMultipleObjects": ([w.DWORD, c.POINTER(w.HANDLE), w.BOOL, w.DWORD], w.DWORD),
         "ResetEvent": ([w.HANDLE], w.BOOL),
+        "SetEvent": ([w.HANDLE], w.BOOL),
         "CloseHandle": ([w.HANDLE], w.BOOL),
     }
     for name, (args, result) in signatures.items():
@@ -65,6 +70,16 @@ class DirectorySubscription:
             if error != 997:  # ERROR_IO_PENDING
                 raise c.WinError(error)
         self.pending = True
+
+    def wait(self, timeout):
+        """Wait for this subscription's native event; False means deadline."""
+        milliseconds = max(0, int(timeout * 1000))
+        result = self.dll.WaitForSingleObject(self.event, milliseconds)
+        if result == 258:  # WAIT_TIMEOUT
+            return False
+        if result != 0:
+            raise c.WinError(c.get_last_error())
+        return True
 
     def poll(self):
         wait = self.dll.WaitForSingleObject(self.event, 0)
@@ -112,3 +127,104 @@ class DirectorySubscription:
             self.dll.CloseHandle(self.event)
             self.handle = None
             self.pending = False
+
+
+MAX_WAIT_HANDLES = 64  # Windows WaitForMultipleObjects limit
+INFINITE = 0xFFFFFFFF
+WAIT_TIMEOUT = 258
+WAIT_FAILED = 0xFFFFFFFF
+
+
+def create_manual_event():
+    """Create a manually reset native event used to interrupt the stop wait."""
+    dll = api()
+    handle = dll.CreateEventW(None, True, False, None)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    return handle
+
+
+def set_event(handle):
+    if handle and not api().SetEvent(handle):
+        raise c.WinError(c.get_last_error())
+
+
+def close_event(handle):
+    if handle:
+        api().CloseHandle(handle)
+
+
+def _wait_batch(dll, handles, milliseconds):
+    array = (w.HANDLE * len(handles))(*handles)
+    result = dll.WaitForMultipleObjects(len(handles), array, False, milliseconds)
+    if result == WAIT_TIMEOUT:
+        return False
+    if result == WAIT_FAILED:
+        raise c.WinError(c.get_last_error())
+    return True
+
+
+def wait_any(streams, timeout):
+    """Wait on every subscription event, including handles beyond the first 64.
+
+    Windows WaitForMultipleObjects accepts at most 64 handles. With more, the
+    first 62 stay in the main wait and short-lived helper threads wait on the
+    remaining chunks plus one cancel event; any signal sets a shared wake
+    event, so the last handle still wakes us immediately. No background service
+    is kept: helpers exist only for the duration of one oversized wait.
+    """
+    handles = [getattr(stream, "event", None) for stream in streams]
+    handles = [handle for handle in handles if handle]
+    if not handles:
+        if timeout is not None and timeout > 0:
+            time.sleep(timeout)
+        return False
+    milliseconds = INFINITE if timeout is None else max(0, math.ceil(timeout * 1000))
+    dll = api()
+    if len(handles) <= MAX_WAIT_HANDLES:
+        return _wait_batch(dll, handles, milliseconds)
+    wake = dll.CreateEventW(None, True, False, None)
+    cancel = dll.CreateEventW(None, True, False, None)
+    if not wake or not cancel:
+        error = c.get_last_error()
+        if wake:
+            dll.CloseHandle(wake)
+        if cancel:
+            dll.CloseHandle(cancel)
+        raise c.WinError(error)
+    errors = []
+    threads = []
+
+    def wait_chunk(chunk):
+        try:
+            array = (w.HANDLE * (len(chunk) + 1))(*chunk, cancel)
+            result = dll.WaitForMultipleObjects(len(chunk) + 1, array, False, INFINITE)
+            if result == WAIT_FAILED:
+                raise c.WinError(c.get_last_error())
+            if result < len(chunk):
+                dll.SetEvent(wake)
+        except BaseException as exc:  # Propagate the native error on the waiting thread.
+            errors.append(exc)
+            dll.SetEvent(wake)
+
+    signaled = False
+    try:
+        for offset in range(62, len(handles), 63):
+            chunk = handles[offset:offset + 63]
+            thread = Thread(target=wait_chunk, args=(chunk,), daemon=True)
+            thread.start()
+            threads.append(thread)
+        array = (w.HANDLE * MAX_WAIT_HANDLES)(*handles[:62], wake, cancel)
+        result = dll.WaitForMultipleObjects(MAX_WAIT_HANDLES, array, False, milliseconds)
+        if result == WAIT_FAILED:
+            raise c.WinError(c.get_last_error())
+        signaled = result != WAIT_TIMEOUT
+    finally:
+        dll.SetEvent(cancel)
+        for thread in threads:
+            thread.join(1)
+        dll.CloseHandle(wake)
+        dll.CloseHandle(cancel)
+    if errors:
+        raise errors[0]
+    return signaled

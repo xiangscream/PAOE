@@ -68,11 +68,15 @@ def prior_reminder(db, home, reminder_key):
 
 
 def _submit(target: dict | None, message: str, model: str | None, request_id: str,
-            sender: Callable[..., dict]) -> dict:
+            sender: Callable[..., dict], reminder_key: str) -> dict:
     """只调用一次原生发送。没有明确受理或拒绝时保留未知，不能推断为离线。"""
     if not target or not str(target.get("session_id") or "").strip():
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
     try:
+        # A cloud receiver cannot follow a local mailbox path. Pass the original
+        # key separately so the bridge can carry the letter without parsing prose.
+        if target.get("runtime") == "dot":
+            target = {**target, "reminder_key": reminder_key}
         receipt = sender(target=target, message=message, model=model, request_id=request_id)
     except InjectionError as error:
         return failure_receipt(error)
@@ -103,12 +107,75 @@ def _settle(data: Path, result: dict) -> dict:
     return result
 
 
+def _begin_delivery(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS delivery_ledger (
+        home TEXT NOT NULL, reminder_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
+        receipt TEXT NOT NULL, PRIMARY KEY(home, reminder_key))""")
+    db.execute("BEGIN IMMEDIATE")
+
+
+def location_prompt(location: str) -> str:
+    return f"请读取原件并接续：{location}"
+
+
+def cat_prompt(key: str, seq: int) -> str:
+    room = key.split(":", 2)[1]
+    return f"CAT {room} 第 {seq} 条，请从上次读到的位置接续。"
+
+
+def _read_ranges(previous, spans):
+    """Merge consecutive positions, never an unread gap."""
+    ranges = []
+    for start, end in sorted([*map(tuple, previous), *spans]):
+        if ranges and start <= ranges[-1][1] + 1:
+            ranges[-1][1] = max(end, ranges[-1][1])
+        else:
+            ranges.append([start, end])
+    return ranges
+
+
+def dismiss_cat_reminders(data, home, room, ids, spans):
+    """Keep one read cursor per seat and room in the queue transaction.
+
+    This cursor prevents enqueue after a read. A real pending delivery keeps
+    its original receipt. Never overwrite accepted or uncertain submissions.
+    """
+    cancelled = 0
+    with changes_db(data) as db:
+        _begin_delivery(db)
+        cursor = "cat-read:" + room
+        old = prior_delivery(db, home, cursor) or {}
+        ranges = _read_ranges(old.get("ranges", []), spans)
+        if ranges and ranges != old.get("ranges"):
+            db.execute("""INSERT INTO delivery_ledger VALUES(?,?,?,?)
+                          ON CONFLICT(home,reminder_key) DO UPDATE SET receipt=excluded.receipt""",
+                       (home, cursor, uuid4().hex, pack({"ranges": ranges})))
+        # A repeated progress response has no old mention IDs. Its confirmed
+        # cursor still repairs pending items after a lost first response.
+        keys = {f"cat:{room}:{ident}" for ident in ids}
+        pending = db.execute("""SELECT receipt FROM delivery_ledger WHERE home=?
+                                AND json_extract(receipt,'$.state')='deferred'""", (home,)).fetchall()
+        for (saved,) in pending:
+            row = json.loads(saved)
+            key = row["reminder_key"]
+            if "cat_seq" not in row or not key.startswith(f"cat:{room}:"):
+                continue
+            if key not in keys and not any(start <= row["cat_seq"] <= end for start, end in ranges):
+                continue
+            row.update(state="not_submitted", reason="source_read")
+            db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
+                       (pack(row), row["request_id"]))
+            cancelled += 1
+    return cancelled
+
+
 def deliver(data: Path, home: str, reminder_key: str, target: dict | None, message: str, *,
-            model: str | None = None, source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
-            sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False) -> dict[str, Any]:
+            model: str | None = None, cat_seq: int | None = None, location: str | None = None,
+            source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
+            sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False, immediate: bool = False) -> dict[str, Any]:
     """先记请求号，再调用宿主，最后按原号记受理结果。此回执不证明对方已读。
 
-    已有记录时沿原号查询。只有调用方核实原输入仍待处理、绑定未变且曾因忙或离线
+    已有记录时沿原号查询。只有调用方核实原输入仍待处理、首次绑定云桥或原绑定因忙、离线
     明确拒绝的提醒才可恢复。提交后若进程中断，先核原号，不能直接再发。
     """
     from paos_presence import read_record
@@ -117,24 +184,31 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
                "binding": _binding(target),
                "source_refs": list(source_refs), "source_keys": list(source_keys), "retry": False}
+    if cat_seq is not None:
+        context["cat_seq"] = cat_seq
     reserved = {**context, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None}
     with changes_db(data) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS delivery_ledger (
-            home TEXT NOT NULL, reminder_key TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
-            receipt TEXT NOT NULL, PRIMARY KEY(home, reminder_key))""")
-        db.execute("BEGIN IMMEDIATE")
+        _begin_delivery(db)
         previous = prior_reminder(db, home, reminder_key)
         if previous is not None:
-            # 仅原持久输入可凭原绑定和明确拒绝恢复。
+            # 原来未绑定的云桥从未提交，首次接通时可显式补送指定原信。
             # 不从旧诊断推断资格，也不能拆开 Mint 合并送出的来源。
+            first_binding = (previous.get("reason") == "unbound" and not previous.get("session_id")
+                             and (target or {}).get("runtime") == "dot")
             if (not retry_unsubmitted or not reminder_key.startswith(("mail:", "cat:"))
                     or previous["state"] != "not_submitted" or previous.get("accepted") is not False
-                    or previous.get("reason") not in {"busy", "offline"}):
+                    or (not first_binding and previous.get("reason") not in {"busy", "offline"})):
                 return {**previous, "replayed": True}
             if previous["reminder_key"] != reminder_key:
                 return {**previous, "reason": "source_claimed_by_mint", "replayed": True}
-            if previous.get("binding") != _binding(target):
+            if not first_binding and previous.get("binding") != _binding(target):
                 return {**previous, "state": "binding_lost", "reason": "binding_changed", "replayed": True}
+        if cat_seq is not None:
+            room = reminder_key.split(":", 2)[1]
+            cursor = prior_delivery(db, home, "cat-read:" + room)
+            if cursor and any(start <= cat_seq <= end for start, end in cursor["ranges"]):
+                return {**context, "state": "not_submitted", "reason": "source_read",
+                        "accepted": False, "replayed": True}
         if reminder_key.startswith(("mail:", "cat:")) and _has_table(db, "mint_runs"):
             old = db.execute("SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
                              (home, "source:" + reminder_key)).fetchone()
@@ -144,10 +218,12 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                         "reason": reason, "accepted": False, "replayed": True, "retry": False}
         # A confirmed refusal may reserve another attempt. If the Agent is
         # active, defer mail (including retries) until its reported sleep turn.
-        if reminder_key.startswith("mail:") and model is None and context["session_id"]:
+        if not immediate and reminder_key.startswith(("mail:", "cat:", "direct:", "location:")) and model is None and context["session_id"]:
             presence = read_record(db, home, context["session_id"])
             if presence and presence["state"] == "active":
                 reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
+                if location is not None:
+                    reserved["location"] = location
                 db.execute("""CREATE INDEX IF NOT EXISTS deferred_mail ON delivery_ledger(home)
                               WHERE json_extract(receipt,'$.state')='deferred'""")
         if previous is not None:
@@ -158,9 +234,21 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
             db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
         if reserved["state"] == "deferred":
             return {**reserved, "replayed": False}
-    submitted = _submit(target, message, model, request_id, sender or inject)
+    submitted = _submit(target, message, model, request_id, sender or inject, reminder_key)
     result = {**submitted, **context, "replayed": False}
     return {**_settle(data, result), "replayed": False}
+
+
+def remind_mail(root: Path, *, installation_path: Path | None, agent_id: str,
+                message_id: str, sender_id: str, subject: str, sender=None, immediate=False) -> dict:
+    """已确认入箱的显式提醒。CLI 和画板共用原信号、活跃延后及原生受理回执。"""
+    from paos_contact import load_native_targets
+    targets = load_native_targets(root, installation_path=installation_path) or {}
+    target = target_for_home(targets, agent_id, installation_path)
+    source = "mail:" + message_id
+    message = f"{sender_id} 发来新消息：{subject}\n请读原信，接着处理。\n（原信：{message_id}）"
+    return deliver(delivery_data(root, installation_path), agent_id, source, target,
+                   message, source_refs=(source,), sender=sender, immediate=immediate)
 
 
 def read_deliveries(data, home, *, request_id="", limit=20):
@@ -169,10 +257,10 @@ def read_deliveries(data, home, *, request_id="", limit=20):
         if db is None or not _has_table(db, "delivery_ledger"):
             return []
         if request_id:
-            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? AND request_id=?",
+            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? AND reminder_key NOT GLOB 'cat-read:*' AND request_id=?",
                               (home, request_id))
         else:
-            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? ORDER BY rowid DESC LIMIT ?",
+            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? AND reminder_key NOT GLOB 'cat-read:*' ORDER BY rowid DESC LIMIT ?",
                               (home, limit))
         return [json.loads(row[0]) for row in rows]
 
@@ -188,7 +276,7 @@ def _read_acknowledgements(installation, home_ref, source_refs):
     facts = []
     for locator in source_refs:
         kind, _, ref = locator.partition(":")
-        if kind not in {"mail", "cat"} or not ref:
+        if kind not in {"mail", "cat", "direct"} or not ref:
             continue
         try:
             source = read_source_status(home_ref=home_ref, source_kind=kind,
@@ -246,7 +334,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         reason = ""
         if row["binding"] != _binding(target):
             reason = "binding_changed"
-        else:
+        elif "cat_seq" not in row and "location" not in row:
             fact, = _read_acknowledgements(installation, homes[owner], [key])
             if fact["state"] != "unread":
                 reason = "source_" + fact["state"]
@@ -258,6 +346,8 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
                 presence = read_record(db, owner, row["session_id"])
                 if not presence or presence["state"] != "sleeping":
                     continue
+            # Only a pending wake needs the address. Never retain it in receipt history.
+            location = row.pop("location", None)
             reserved = ({**row, "state": "not_submitted", "reason": reason} if reason else
                         {**row, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None})
             db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
@@ -265,8 +355,16 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         if reason:
             yield reserved
             continue
-        message = f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
-        result = _submit(target, message, None, row["request_id"], inject)
+        if location is not None:
+            message = location_prompt(location)
+        elif "cat_seq" in row:
+            message = cat_prompt(key, row["cat_seq"])
+        elif key.startswith("mail:"):
+            # Codex extracts the original mail ID from this line after sleep.
+            message = f"PAOE 有一封待处理来信，请读原信后接续。\n（原信：{key[5:]}）"
+        else:
+            message = f"请从本人工位读取原件：{key}"
+        result = _submit(target, message, None, row["request_id"], inject, key)
         yield _settle(data, {**row, "reason": "", **result})
 
 

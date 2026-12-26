@@ -56,6 +56,41 @@ class CodexContextHookTests(unittest.TestCase):
         self.environment = {k:v for k,v in os.environ.items() if k not in
             {'CODEX_THREAD_ID','CODEX_APP_TOOLS_PIPE_PATH'}}
 
+    def test_presence_hook_never_runs_stop_actions(self):
+        from paos_native_presence_hook import observe
+        from paos_presence import read
+        def send(name, turn):
+            observe(dict(session_id='own-session', hook_event_name=name, turn_id=turn),
+                    self.install, 'codex')
+        send('SessionStart', 'restore')
+        self.assertIsNone(read(self.data, 'S010', 'own-session'))
+        send('UserPromptSubmit', 'A')
+        send('UserPromptSubmit', 'A')
+        send('UserPromptSubmit', 'B')
+        with self.assertRaises(ValueError):
+            send('Stop', 'A')
+        row = read(self.data, 'S010', 'own-session')
+        self.assertEqual((row['state'], row['generation']), ('active', 2))
+        send('Stop', 'B')
+        self.assertEqual(read(self.data, 'S010', 'own-session')['state'], 'sleeping')
+
+    def test_antigravity_model_steps_and_background_work(self):
+        from paos_native_presence_hook import observe
+        from paos_presence import read
+        target = {'runtime': 'antigravity', 'session_id': 'conversation'}
+        self.contact.write_text(json.dumps({'S010': target}), encoding='utf8')
+        def send(name, **fields):
+            observe(dict(hookEventName=name, conversationId='conversation', **fields),
+                    self.install, 'antigravity')
+        send('Stop', fullyIdle=True)
+        send('PreInvocation', invocationNum=0)
+        send('PreInvocation', invocationNum=1)
+        send('Stop', fullyIdle=False)
+        row = read(self.data, 'S010', 'conversation')
+        self.assertEqual((row['state'], row['generation']), ('active', 1))
+        send('Stop', fullyIdle=True)
+        self.assertEqual(read(self.data, 'S010', 'conversation')['state'], 'sleeping')
+
     def write_todo(self, waiting=''):
         self.todo.write_text(render_todo(home_kind='project_agent',home_id='S010',project_id='3002',
             objective='Work',next_action='Read the next original',waiting=waiting,context_refs=['task:T1'],

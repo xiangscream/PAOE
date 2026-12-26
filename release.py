@@ -35,7 +35,7 @@ def validate_path(name: str) -> None:
             'data.json', 'workspace.json', 'installation.json', 'library-roots.json'}:
         raise ValueError(f'project board settings are local: {name}')
     if name.startswith('Core/obsidian/system-board/') and (
-            path.name in {'layout.json', 'layout.lock', 'legacy-links.json'} or 'legacy-windows' in path.parts):
+            path.name in {'layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json'} or 'legacy-windows' in path.parts):
         raise ValueError(f'System board layout and migration records belong to this machine: {name}')
     if path.name in {'.env', 'native-targets.json', 'runtime.json', 'auth.json', 'id_rsa'}:
         raise ValueError(f'private file is tracked: {name}')
@@ -137,7 +137,7 @@ def collect(ref: str):
     required.add('Core/obsidian/board/methods.mjs')
     required.update('Core/obsidian/system-board/' + filename for filename in (
         'manifest.json', 'main.js', 'worker.js', 'canvas.js', 'opinion.js', 'cat.js', 'open.js',
-        'reader.py', 'feedback.py', 'layout.py', 'style.css', 'card.css', 'README.md'))
+        'reader.py', 'feedback.py', 'board_signals.py', 'layout.py', 'style.css', 'card.css', 'README.md'))
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
     board = json.loads(payload['Core/obsidian/paoe-board-readonly/manifest.json'])

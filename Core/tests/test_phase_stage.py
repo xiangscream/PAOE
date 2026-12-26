@@ -373,6 +373,23 @@ class StageCliTests(unittest.TestCase):
         self.assertEqual(self.todo.read_text(encoding="utf8").count("stage:example"), 1)
         self.assertEqual(len(self.cli("content", "changes")["changes"]), 2)
 
+    def test_resuming_delivery_preserves_submitted_text_but_not_later_drafts(self):
+        from paos_content import list_changes, read_change
+        home, kwargs = self._stage_input()
+        with patch("paos_stage.record_version", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.OperationalError):
+                deliver(self.data, home, **kwargs)
+        artifact = self.project / "out.md"
+        artifact.write_text("later draft", encoding="utf8")
+        deliver(self.data, home, **kwargs)
+        edits = [row for row in list_changes(self.data, 0, 20)["changes"]
+                 if row["locator"] == str(artifact)]
+        self.assertEqual([row["origin"] for row in edits], ["stage", "reconcile"])
+        self.assertEqual(edits[-1]["kind"], "original")
+        last = read_change(self.data, edits[-1]["seq"])
+        self.assertEqual(last["before"]["body"], "Reviewed finding")
+        self.assertEqual(last["after"]["state"], "not_captured")
+
     def test_failure_after_todo_publishes_each_original_once_on_resume(self):
         home, kwargs = self._stage_input()
         with patch("paos_stage.record_version", side_effect=sqlite3.OperationalError("interrupted")):

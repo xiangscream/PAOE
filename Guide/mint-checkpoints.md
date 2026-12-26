@@ -6,7 +6,7 @@
 
 例如，负责人想让同事下次开工时看到修改意见。用 `paos mint sleep-mail 3002 rooter-001 note-001 --to S001 --subject "供下次阅读" --body "请查看已确认的修改。"` 登记一次。反向联系时交换两个工位。消息号由发件人指定，不复用旧消息号。
 
-如果项目成员现在就需要查信，可用 `agent send` 直接入箱，省略 `--remind`。以后确需提醒时，对支持原信提醒的目标沿原消息号用 `agent notify --mail`。安装级 Rooter 不套用这一步。
+如果项目成员现在就需要查信，可用 `agent send` 直接入箱，加 `--silent`。以后确需提醒时，对支持原信提醒的目标沿原消息号用 `agent notify --mail`。安装级 Rooter 不套用这一步。
 
 同一轮休眠也可触发本人已有 TODO 的续工提醒。静默入箱不会新增提醒，也不会压住原任务。
 
@@ -14,7 +14,7 @@
 
 ## 会话状态与休眠接续
 
-本人开工时登记原Contact绑定的会话，保留回执的generation；正常结束前先保存成果和TODO，再用同一generation登记休眠：
+先保存成果和下一步。已接入原生回合事件的工位由宿主登记活跃和休眠，Agent 无需再报。尚未接入的工位沿用下方命令，开工时保留序号，停轮时用同一序号。
 
 ```text
 paos mint presence S034 --session 原会话ID --state active
@@ -101,3 +101,17 @@ paos mint resume S034
 `content watch --mint-paused-home HOME` 可附加本次托管的明确暂停；常规持久暂停使用上面的mint pause。采用前先登记仍暂停的同事，不能用新程序恢复他们。
 
 真实验收须由允许工作的原Owner完成：检查点命中→原生受理→本人实读TODO和来源→实际业务接续。仅单测、ready或accepted都不代替这条回证。既有上下文/接收器准备Hook保持，未因本程序存在而删除。
+
+
+## 接入原生回合事件
+
+DSH 和 OpenCode 使用已有上下文插件中选定的会话。更新 Core 和插件后，在宿主空闲时重载。DSH 在第一步登记，收到同轮 completed 后登记休眠。OpenCode 按执行开始和结束事件配对。会话状态与 CAT 席位分别维护。
+
+Codex 和 Antigravity 按需在宿主中成对配置以下事件。命令使用本机 Python、当前安装目录下的脚本和安装描述的绝对路径。保留原有上下文钩子。登记脚本只更新 Mint，不作续工决定。
+
+| 宿主 | 开始 | 结束 | 命令 |
+| --- | --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/hooks/) | UserPromptSubmit | 同一 turn_id 的 Stop | `python -B scripts/paos_native_presence_hook.py --installation-file 安装描述 --runtime codex` |
+| [Antigravity](https://antigravity.google/docs/hooks/) | PreInvocation 的 invocationNum 为 0 | 同一会话同步 Stop 且 fullyIdle 为真 | `python -B scripts/paos_native_presence_hook.py --installation-file 安装描述 --runtime antigravity` |
+
+先在一个工位用实际回合核对开工与停轮，确认忙时排队的信只提醒一次，再扩到其他工位。Antigravity 没有两端共用的回合号，只在能保证同一会话按顺序同步执行回调时启用。缺失结束事件时核原会话，禁止按持续时长推断休眠。

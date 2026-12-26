@@ -109,7 +109,8 @@ def check(path, commit):
         subprocess.run(["node", "--check", "Core/obsidian/system-board/main.js"], cwd=root, check=True)
         subprocess.run(["node", "-e", "const {methods} = require('./Core/obsidian/board/methods.mjs');"
                         "require('node:assert/strict').equal(typeof methods,'function')"], cwd=root, check=True)
-        subprocess.run([*python, "Core/tests/system-board/test_system.py", "-v"], cwd=root, check=True)
+        for suite in ("test_system.py", "test_highlight.py", "test_signals.py"):
+            subprocess.run([*python, "Core/tests/system-board/" + suite, "-v"], cwd=root, check=True)
         subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
         subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, check=True)
         subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],

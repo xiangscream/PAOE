@@ -59,6 +59,17 @@ export class PaosCore {
     return { stopped: row.stop_present, stopFile: row.stop_file }
   }
 
+  // Mint allocates the generation. Never substitute the host turn number.
+  async presence(target, session, state, turnId, runtime = 'dsh') {
+    const args = ['mint', 'presence', target.home, '--runtime', runtime, '--session', session,
+      '--state', state, '--turn-id', turnId]
+    const row = await this.cli(args)
+    if (row.session !== session || row.state !== state || !Number.isInteger(row.generation)) {
+      throw new Error('Invalid Mint presence receipt')
+    }
+    return row.generation
+  }
+
   async stopped(path) {
     try { await stat(path); return true }
     catch (error) { if (error.code === 'ENOENT') return false; throw error }

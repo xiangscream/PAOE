@@ -1,4 +1,4 @@
-"""Local view geometry only. CLI and pointer drags patch the same file, never a TODO."""
+"""Local view geometry and highlight only. CLI and pointer drags patch files, never a TODO."""
 import argparse
 import json
 import math
@@ -8,6 +8,7 @@ import tempfile
 from contextlib import contextmanager
 
 FILE = Path(__file__).with_name('layout.json')
+HIGHLIGHT = Path(__file__).with_name('highlight.json')
 
 
 @contextmanager
@@ -49,6 +50,32 @@ def patch(measured=None, move=None, path=FILE):
         return nodes
 
 
+def highlight(nodes=(), note='', clear=False, path=None):
+    """Write or clear the local highlight signal without touching layout or tasks."""
+    path = HIGHLIGHT if path is None else Path(path)
+    if clear:
+        if nodes or note:
+            raise ValueError('highlight --clear 不能同时指定节点或备注')
+        state = dict(nodes=[], note='')
+    else:
+        if not isinstance(note, str):
+            raise ValueError('备注须为文字')
+        picked = []
+        for node in nodes:
+            if not isinstance(node, str) or not node.strip():
+                raise ValueError('节点名不能为空')
+            if node not in picked:
+                picked.append(node)
+        if not picked:
+            raise ValueError('至少指定一个节点，或使用 highlight --clear')
+        state = dict(nodes=picked, note=note)
+    # Each suggestion replaces the last one. Readers only see complete files.
+    with tempfile.NamedTemporaryFile('w', encoding='utf8', dir=path.parent, delete=False) as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.replace(f.name, path)
+    return state
+
+
 def near(nodes, key):
     if key not in nodes:
         raise ValueError('未找到该节点')
@@ -67,10 +94,19 @@ if __name__ == '__main__':
     move.add_argument('node')
     for opt in ('--x','--y'):
         move.add_argument(opt, type=float, required=True)
+    mark=commands.add_parser('highlight')
+    mark.add_argument('nodes', nargs='*')
+    mark.add_argument('--note', default='')
+    mark.add_argument('--clear', action='store_true')
     args=parser.parse_args()
     if args.action=='layout':
         rows=layout()
         result=near(rows,args.near) if args.near else rows
-    else:
+    elif args.action=='place':
         result=patch(move=(args.node,args.x,args.y))[args.node]
+    else:
+        try:
+            result=highlight(args.nodes,args.note,args.clear)
+        except ValueError as e:
+            parser.error(str(e))
     print(json.dumps(result,ensure_ascii=False))

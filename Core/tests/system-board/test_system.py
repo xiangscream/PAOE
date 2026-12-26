@@ -27,6 +27,30 @@ class SystemBoard(unittest.TestCase):
         self.b=self.root/'项目 2102'
         self.c=self.root/'项目 2103'
 
+    def test_partial_refresh_reads_only_changed_home_and_changed_binding(self):
+        from unittest.mock import patch
+        import reader
+        from paos_presence import report
+        r=self.reader
+        targets={who:dict(session_id=who) for who in ('S901','S902','S911')}
+        for who in targets:
+            report(r.data,who,who,who,'active')
+        with patch.object(reader,'load_native_targets',return_value=targets), \
+             patch.object(reader,'read_record',wraps=reader.read_record) as read:
+            r.snapshot()
+            read.reset_mock()
+            r.snapshot(['S901','S901'])
+            self.assertEqual([c.args[1] for c in read.call_args_list],['S901'])
+            self.assertEqual(r.people['S911']['presence'],'active')
+            targets['S902']['session_id']='replacement'
+            del targets['S911']
+            read.reset_mock()
+            r.snapshot(['S901'])
+            self.assertCountEqual([c.args[1] for c in read.call_args_list],['S901','S902'])
+            self.assertEqual(r.reads,['S901'])
+            self.assertEqual(r.people['S902']['presence'],'unknown')
+            self.assertEqual(r.people['S911']['presence'],'unknown')
+
     def test_disabled_vault_and_incremental(self):
         path=self.a/'Workstations/S901/TODO.md'
         path.write_text(path.read_text('utf8').replace('assign:S902/copy','assign:S911/copy'),encoding='utf8')
@@ -48,6 +72,140 @@ class SystemBoard(unittest.TestCase):
         reader.snapshot(['S921'])
         self.assertTrue(reader.people['S921']['error'])
         self.assertFalse(reader.people['S922']['error'])
+
+    def test_intent_versions_belong_to_one_author_task_and_work(self):
+        from paos_todo import update_task
+        from paos_stage import deliver
+        r=self.reader
+        home=dict(home_id="S901",home_kind="project_agent",project_id="2101",
+                  project_root=str(self.a),home_path=str(self.a/"Workstations/S901"))
+        update_task(home,'copy',present='Works/topic.md')
+        draft=self.a/"Works/intent.md"
+        for i in [1,2]:
+            draft.write_text("原话"+str(i),encoding="utf8")
+            deliver(r.data,home,task_id="copy",operation=f"review-{i}",artifacts=["Works/topic.md"],
+                    intents=["Works/intent.md"],result=f"第{i}轮",next_action="继续",waiting="",current=False)
+        draft.write_text("最新稿",encoding="utf8")
+        r.snapshot()
+        work="2101/Works/topic.md"
+        authors=r.request("intent",dict(work=work))
+        a=next(x for x in authors if x["staff"]=="S901")
+        self.assertEqual([e["result"] for e in a["stages"]],["第1轮","第2轮"])
+        self.assertEqual(len(a["drafts"]),1)
+        self.assertEqual(r.preview(dict(pid="2101",ref=a["drafts"][0]["url"]))["text"],"最新稿")
+        for i,item in enumerate(a["stages"],1):
+            key=item["snapshot"]
+            self.assertEqual(r.intent(dict(work=work,snapshot=key))["text"],"原话"+str(i))
+            with self.assertRaises(ValueError):
+                r.intent(dict(work="2102/Works/topic.md",snapshot=key))
+        update_task(home,'copy',present="Works/elsewhere.md")
+        self.assertEqual(r.intent(dict(task="S901/copy",snapshot=key))["text"],"原话2")
+        self.assertEqual(len(r.intent(dict(task="S901/copy"))[0]["stages"]),2)
+        with self.assertRaises(ValueError):
+            r.intent(dict(work=work,snapshot=key))
+
+    def test_intent_without_present_or_stage(self):
+        path=self.a/'Workstations/S901/TODO.md'
+        draft=self.a/'Works/first.md'
+        draft.write_text("修改以前的原话",encoding="utf8")
+        lines=path.read_text(encoding="utf8").splitlines()
+        index=next(i for i,line in enumerate(lines) if '**copy**' in line)
+        lines.insert(index+1,'[意图稿](Works/first.md)')
+        lines=[line for line in lines if '**Present:**' not in line]
+        path.write_text(chr(10).join(lines)+chr(10),encoding="utf8")
+        r=self.reader
+        r.snapshot()
+        result,=r.intent(dict(task='S901/copy'))
+        self.assertEqual(result['drafts'][0]['name'],'Works/first.md')
+        self.assertEqual(result['staff'],'S901')
+        self.assertEqual(r.intent(dict(work=None)),[])
+        self.assertEqual(r.intent(dict(task='S901/other'))[0]['drafts'],[])
+        self.assertEqual(r.intent(dict(task='S901/missing')),[])
+        path.write_text(path.read_text(encoding="utf8").replace('Works/first.md','../../Works/first.md'),encoding="utf8")
+        self.assertEqual(r.intent(dict(task='S901/copy'))[0]['drafts'],result['drafts'])
+        path.write_text(path.read_text(encoding="utf8").replace('Works/first.md','../TEAM.md'),encoding="utf8")
+        self.assertFalse(r.intent(dict(task='S901/copy'))[0]['drafts'])
+
+    def test_installed_author_intent_uses_work_library(self):
+        from feedback import append
+        from paos_todo import render_todo
+        r = self.reader
+        draft = self.a / 'Works' / 'draft.md'
+        draft.write_text('安装级作者当前原稿', encoding='utf8')
+        plain = self.a / 'Works' / 'plain-intent.md'
+        plain.write_text('无作品任务原稿', encoding='utf8')
+        gone = self.a / 'Works' / 'gone-intent.md'
+        gone.write_text('旧项目缺失仍读原稿', encoding='utf8')
+        work = '2101/Works/topic.md'
+        tasks = [
+            dict(id='R-copy', title='本周小修', state='doing',
+                 body=f'原意图：[意图稿]({draft.as_posix()})',
+                 present='project:' + work),
+            dict(id='plain', title='普通任务', state='doing',
+                 body=f'普通：[意图稿]({plain.as_posix()})'),
+            dict(id='gone', title='缺旧项目', state='doing',
+                 body=f'旧项：[意图稿]({gone.as_posix()})',
+                 present='project:3103/Works/gone.md'),
+        ]
+        rooter_home = self.root / 'operator'
+        rooter_home.mkdir()
+        (rooter_home / 'TODO.md').write_text(render_todo(
+            home_kind='rooter', home_id='rooter-001', objective='当前目标',
+            next_action='推进意图稿', tasks=tasks), encoding='utf8')
+        append(self.a / 'Works' / '作品意图.md', dict(
+            id='old-note', work=work, anchor='', tasks=['rooter-001/R-copy'],
+            kind='意见', to=[], notify=[], text='旧批注原话', version='v1',
+            target={'ref': 'Works/topic.md'}, at='2026-12-20T10:00:00+00:00', previous=''))
+        append(self.a / 'Works' / '作品批注.md', dict(
+            id='work-note', work=work, anchor='', tasks=[],
+            kind='意见', to=[], notify=[], text='按作品匹配的批注', version='v1',
+            target={'ref': 'Works/topic.md'}, at='2026-12-21T10:00:00+00:00', previous=''))
+        r.snapshot()
+        authored = next(t for t in r.people['rooter-001']['tasks'] if t['id'] == 'R-copy')
+        self.assertEqual(authored['work'], work)
+        for req in ({'work': work}, {'task': 'rooter-001/R-copy'}):
+            authors = r.intent(req)
+            owner = next(a for a in authors if a['staff'] == 'rooter-001')
+            self.assertEqual([d['name'] for d in owner['drafts']], ['Works/draft.md'])
+            self.assertEqual([c['text'] for c in owner['comments']], ['旧批注原话', '按作品匹配的批注'])
+        from unittest.mock import patch
+        with patch.object(r.feedback, 'records', side_effect=PermissionError('access denied')):
+            owner, = r.intent({'task': 'rooter-001/R-copy'})
+            self.assertEqual([d['name'] for d in owner['drafts']], ['Works/draft.md'])
+            self.assertEqual(owner['unreadable_projects'], ['2101'])
+        plain_authors = r.intent({'task': 'rooter-001/plain'})
+        self.assertEqual([d['name'] for d in plain_authors[0]['drafts']], ['Works/plain-intent.md'])
+        self.assertEqual(plain_authors[0]['comments'], [])
+        gone_authors = r.intent({'task': 'rooter-001/gone'})
+        self.assertEqual([d['name'] for d in gone_authors[0]['drafts']], ['Works/gone-intent.md'])
+        self.assertEqual(gone_authors[0]['comments'], [])
+
+    def test_shared_work_reads_work_and_old_project_notes(self):
+        from feedback import append
+        from paos_todo import update_task
+        for pid, who in [('2101', 'S902'), ('2102', 'S911')]:
+            home = dict(home_id=who, home_kind='project_agent', project_id=pid,
+                        home_path=str(self.root / ('项目 ' + pid) / 'Workstations' / who))
+            update_task(home, 'copy', present='project:2101/Works/topic.md')
+        work = '2101/Works/topic.md'
+        append(self.a / 'Works' / '作品批注.md', dict(
+            id='a-note', work=work, anchor='', tasks=['S901/copy'], kind='意见', to=[], notify=[],
+            text='作品库给发起人', version='v1', target={'ref': 'Works/topic.md'},
+            at='2026-12-20T10:00:00+00:00', previous=''))
+        append(self.a / 'Works' / '作品批注.md', dict(
+            id='b-note', work=work, anchor='', tasks=['S911/copy'], kind='意见', to=[], notify=[],
+            text='作品库给跨库作者', version='v1', target={'ref': 'Works/topic.md'},
+            at='2026-12-20T11:00:00+00:00', previous=''))
+        append(self.b / 'Works' / '作品意图.md', dict(
+            id='old-b-note', work=work, anchor='', tasks=['S911/copy'], kind='意见', to=[], notify=[],
+            text='旧项目旧批注', version='v1', target={'ref': 'Works/topic.md'},
+            at='2026-12-19T10:00:00+00:00', previous=''))
+        r = self.reader
+        r.snapshot()
+        authors = {a['staff']: a for a in r.intent({'work': work})}
+        self.assertEqual([c['text'] for c in authors['S901']['comments']], ['作品库给发起人'])
+        self.assertEqual([c['text'] for c in authors['S911']['comments']], ['旧项目旧批注', '作品库给跨库作者'])
+        self.assertEqual(authors['S902']['comments'], [])
 
     def test_documents(self):
         r=self.reader
@@ -114,6 +272,10 @@ class SystemBoard(unittest.TestCase):
                 text='保留转弯\n不要提前切镜',to=[],notify=[],target=target)
         with patch.object(layout,'FILE',self.root/'layout.json'):
             kept=r.request('feedback',op)
+            author,=r.intent(dict(task='S901/copy'))
+            self.assertEqual([c['text'] for c in author['comments']],[op['text']])
+            other,=r.intent(dict(task='S911/copy'))
+            self.assertEqual(other['comments'],[])
             self.assertFalse(kept['deliveries'])
             self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
             sent=dict(op,id='board-'+'2'*32,to=['S902','S911'],notify=['S911'])
@@ -157,8 +319,14 @@ class SystemBoard(unittest.TestCase):
         r.snapshot(['S911'])
         self.assertNotEqual(r.people['S911']['tasks'][0]['work'],op['work'])
         self.assertEqual(len(r.request('history',op)),4)
-        with self.assertRaisesRegex(ValueError,'参与人'):
-            r.request('feedback',dict(sent,id='board-'+'7'*32))
+        # A recipient who moved on to another task can still receive a correction.
+        with patch.object(layout,'FILE',self.root/'layout.json'):
+            corrected=dict(sent,id='board-'+'7'*32,kind='请修改',to=['S911'],tasks=[],
+                           note='专项内容稿.md',text='原话，只改开头')
+            self.assertEqual(r.request('feedback',corrected)['deliveries'][0]['state'],'delivered')
+            self.assertIn('专项内容稿.md',r.request('history',op)[-1]['anchor'])
+            self.assertFalse((self.a/'专项内容稿.md').exists())
+            self.assertFalse((self.a/'Works/作品意图.md').exists())
 
     def test_contact(self):
         r=self.reader
@@ -193,8 +361,8 @@ class SystemBoard(unittest.TestCase):
                 target=dict(pid='2101',ref='Works/chapter.md%23part.md'),text='first',
                 anchor='start',version='v1',tasks=['S902/copy'],to=['S911'],notify=[])
         with patch.object(layout,'FILE',self.root/'layout.json'):
-            with self.assertRaisesRegex(ValueError,'参与人'):
-                r.request('feedback',op)
+            with self.assertRaisesRegex(ValueError,'收件人'):
+                r.request('feedback',dict(op,to=['unknown']))
             self.assertFalse(list(self.root.glob('项目 */Workstations/*/mailbox/*.md')))
             append(self.a/op['note'],dict(op,at='before',work=b,to=[]))
             self.assertEqual(r.request('history',op)[0]['text'],'first')
@@ -227,6 +395,62 @@ class SystemBoard(unittest.TestCase):
                 for command in ['resend','remind']:
                     with self.assertRaises(ValueError):r.request(command,op)
             self.assertEqual(len(r.request('history',op)),2)
+
+    def test_selected_opinion_wakes_once_and_unknown_never_replays(self):
+        from unittest.mock import patch
+        import layout
+        from paos_todo import update_task
+        update_task(dict(home_id='S902',home_kind='project_agent',project_id='2101',
+                         home_path=str(self.a/'Workstations/S902')),'copy',present='project:2101/Works/topic.md')
+        r=self.reader
+        r.snapshot()
+        for name in ('S901','S902'):
+            (self.a/'Workstations'/name/'mailbox').mkdir()
+        op=dict(pid='2101',id='board-'+'7'*32,work='2101/Works/topic.md',kind='意见',
+                note='Works/作品意图.md',target=dict(pid='2101',ref='Works/topic.md'),
+                text='first',anchor='01',version='v1',tasks=['S901/copy'],to=['S901','S902'],notify=['S901'])
+        target={'runtime':'codex','session_id':'fixture'}
+        with (patch.object(layout,'FILE',self.root/'layout.json'),
+              patch('paos_contact.load_native_targets',return_value={'S901':target,'S902':target}),
+              patch('paos_wake_delivery.inject',side_effect=[{'accepted':True},TimeoutError()]) as send):
+            rows=r.request('feedback',op)['deliveries']
+            self.assertEqual([x.get('wake') for x in rows],['submitted',None])
+            send.assert_called_once()
+            self.assertIn(op['id'],send.call_args.kwargs['message'])
+            op.update(id='board-'+'8'*32,previous=op['id'],kind='撤回意见')
+            self.assertEqual(r.request('feedback',op)['deliveries'][0]['wake'],'uncertain')
+            self.assertEqual(r.request('receipt',op)['deliveries'][0]['wake'],'uncertain')
+            with self.assertRaises(ValueError):r.request('remind',op)
+            self.assertEqual(send.call_count,2)
+
+    def test_registered_only_repair_then_sleep(self):
+        from unittest.mock import patch
+        from paos_presence import report
+        from paos_wake_delivery import deferred_mail
+        from paos_attention_service import resolve_home_by_registry
+        r=self.reader
+        r.snapshot()
+        (self.a/'Workstations/S901/mailbox').mkdir()
+        op=dict(pid='2101',id='board-'+'9'*32,kind='留言',lead='S901',
+                to=['S901'],notify=['S901'],anchor='',text='请核对')
+        target={'runtime':'codex','session_id':'fixture'}
+        homes={'S901':resolve_home_by_registry('S901',installation_file=str(r.install))}
+        with patch('feedback.remind_mail',side_effect=OSError('after registration')):
+            with self.assertRaises(OSError):r.request('contact',op)
+        with (patch('paos_contact.load_native_targets',return_value={'S901':target}),
+              patch('paos_presence.bound_target',return_value=target),
+              patch('paos_wake_delivery.inject',return_value={'accepted':True}) as send):
+            self.assertEqual(r.request('contact_status',op)[0]['wake'],'missing')
+            turn=report(r.data,'S901','fixture','fixture','active')
+            with patch('feedback.send_mail_source',side_effect=AssertionError('duplicate')):
+                self.assertEqual(r.request('contact_remind',op)['deliveries'][0]['wake'],'deferred')
+            self.assertFalse(list(deferred_mail(r.data,r.install,homes,set())))
+            send.assert_not_called()
+            report(r.data,'S901','fixture','fixture','sleeping',generation=turn['generation'])
+            self.assertEqual(len(list(deferred_mail(r.data,r.install,homes,set()))),1)
+            self.assertEqual(r.request('contact_status',op)[0]['wake'],'submitted')
+            with self.assertRaises(ValueError):r.request('contact_remind',op)
+            send.assert_called_once()
 
     def test_invitation_repair(self):
         r=self.reader

@@ -67,6 +67,15 @@ class MailClaimTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_first_claim_shows_start_before_notice_without_scheduling_a_wake(self):
+        args = ("mail", "claim", "1001", "S032", "claim-source-001")
+        first = self._cli(*args)
+        self.assertLess(list(first).index("guidance_hint"), list(first).index("notice"))
+        self.assertIn("Libraries", first["guidance_hint"]["next_action"])
+        self.assertEqual(first["checkpoint_schedule"]["state"], "schedule_missing")
+        self.assertIn("未预约", first["checkpoint_schedule"]["summary"])
+        self.assertNotIn("guidance_hint", self._cli(*args))
+
     def test_claim_links_existing_task_reads_and_is_quiet_idempotent(self):
         before = len(list((self.project_root / "Workstations/S032/mailbox").glob("*.md")))
         claimed = self._cli("mail", "claim", "1001", "S032",

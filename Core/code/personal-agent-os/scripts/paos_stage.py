@@ -169,8 +169,10 @@ def deliver(
         for source, info in sources.items():
             record_version(db, source, info["version"], info["kind"], "stage")
             if not fresh:
-                current_version, body = snapshot_original(Path(source)) if Path(source).is_file() else ("removed", None)
+                # Someone may have kept editing while the handoff was interrupted.
+                # Keep the submitted bytes above. This later edit is an ordinary save.
+                current_version = original_version(Path(source)) if Path(source).is_file() else "removed"
                 if current_version != info["version"]:
-                    record_version(db, source, current_version, info["kind"], "reconcile", body=body)
+                    record_version(db, source, current_version, "original", "reconcile")
         db.execute("UPDATE stages SET finished=1 WHERE home=? AND operation=?", ident)
     return receipt(sources, False)

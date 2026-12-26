@@ -742,6 +742,7 @@ def arm_checkpoints(task, entry):
 def checkpoint_schedule(task, entry):
     points = [p['id'] for p in task.get('checkpoints', []) if p['on'] == entry and not p['cancelled']]
     return {'task_id': task['id'], 'entry': entry, 'state': 'arranged' if points else 'schedule_missing',
+            'summary': '已预约定时复核' if points else '未预约定时复核。开工提示另见首次开工回执的 guidance_hint。',
             'checkpoint_ids': points}
 
 

@@ -45,6 +45,17 @@ class JournalBusy(sqlite3.OperationalError):
 
 
 _mint_wait = ContextVar("mint_journal_wait", default=None)
+_observer_notify = ContextVar("paos_observer_notify", default=True)
+
+
+@contextmanager
+def observer_notifications(enabled: bool):
+    """Let the resident observer's own writes omit its external-change signal."""
+    token = _observer_notify.set(enabled)
+    try:
+        yield
+    finally:
+        _observer_notify.reset(token)
 
 
 @contextmanager
@@ -101,7 +112,7 @@ def read_changes_db(data: Path):
 
 
 @contextmanager
-def changes_db(data: Path):
+def changes_db(data: Path, *, notify: bool = True):
     path = db_path(data)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=5, factory=_JournalConnection)) as db:
@@ -125,6 +136,9 @@ def changes_db(data: Path):
         CREATE TABLE IF NOT EXISTS consumers (
           home TEXT PRIMARY KEY, through_seq INTEGER NOT NULL, result_ref TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS observer_signal (
+          id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL
+        );
         """)
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -141,6 +155,23 @@ def changes_db(data: Path):
             db.execute("CREATE INDEX IF NOT EXISTS changes_locator_seq ON changes(locator,seq)")
         with db:
             yield db
+            if notify and _observer_notify.get():
+                # Same transaction as the caller's final commit: the observer
+                # can compare this counter without guessing from file mtimes.
+                db.execute("INSERT INTO observer_signal(id,seq) VALUES(1,1) "
+                           "ON CONFLICT(id) DO UPDATE SET seq=seq+1")
+
+
+def observer_seq(data: Path) -> int:
+    """Read the external-write counter; missing/legacy stores start at zero."""
+    with read_changes_db(data) as db:
+        if db is None:
+            return 0
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='observer_signal'").fetchone():
+            return 0
+        row = db.execute('SELECT seq FROM observer_signal WHERE id=1').fetchone()
+        return int(row[0]) if row else 0
 
 
 def save_snapshot(db, version, body):

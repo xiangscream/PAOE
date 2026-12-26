@@ -76,6 +76,13 @@ def mail_dispatch_dir(scope: str,
     return data_root(installation_path) / "mail" / scope / "dispatch"
 
 
+def mail_dispatch_db_path(scope: str,
+                          installation_path: str | Path | None = None) -> Path:
+    if not SCOPE_RE.fullmatch(str(scope or "")):
+        raise ValueError("invalid mail scope")
+    return data_root(installation_path) / "mail" / scope / "dispatch.sqlite3"
+
+
 def ui_board_path(scope: str,
                   installation_path: str | Path | None = None) -> Path:
     if not SCOPE_RE.fullmatch(str(scope or "")):

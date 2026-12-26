@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 function originalFrame(phase, target, checkpoints, create) {
@@ -121,7 +122,9 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     const guidance = phase.documents.filter(doc => doc.kind === 'work_guidance')
     const facts = phase.documents.filter(doc => doc.kind !== 'work_guidance')
     s.work = { full: s.frame, path: current.path, version: current.version, task: phase.task_id, frames: [
-      turnFrame(facts, 'paoe-turn', s.target, createUserMessage, { authority: phase.authority }),
+      turnFrame(facts, 'paoe-turn', s.target, createUserMessage, {
+        authority: [phase.authority, 'DSH 已自动登记本轮活跃，正常结束时自动登记休眠。请勿重复手动登记。'].filter(Boolean).join('\n'),
+      }),
       ...guidance.map(doc => turnFrame([doc], 'paoe-guidance', s.target, createUserMessage, {
         locator: doc.section ? doc.path + '#' + doc.section : doc.path,
       })),
@@ -159,6 +162,14 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
       if (messages.length && messages.every(automatic)) return { ...decision, messages: [] }
       return decision.messages.some(automatic)
         ? { ...decision, messages: decision.messages.filter(m => !automatic(m)) } : decision
+    }
+    // One registration per entered turn. Tool steps and compaction stay in it.
+    if (newTurn) {
+      // DSH turn numbers are local to a driver. Mint needs a distinct key after restart.
+      s.turnId = undefined
+      const turnId = randomUUID()
+      await core.presence(s.target, agent.session.id, 'active', turnId)
+      s.turnId = turnId
     }
     if (newTurn || s.reason || !s.compactionReady) {
       const { scope, engine } = nativeCompaction(ctx, agent)
@@ -319,10 +330,25 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     }
   })
 
-  ctx.on('session/event', (session, event) => {
+  ctx.on('session/event', async (session, event) => {
     const s = states.get(session.id)
-    if (!s || s.agent.session !== session) return
-    if (event.type === 'turn/end' && ['aborted', 'interrupted'].includes(event.data.reason.kind)) {
+    if (!s || s.agent.session !== session || event.type !== 'turn/end' || event.data.turn !== s.turn) return
+    // turn-stopping can still steer another step. Only the final completed
+    // event releases delayed mail. Capture the original turn ID before I/O.
+    const turnId = s.turnId
+    s.turnId = undefined
+    const reason = event.data.reason?.kind
+    if (reason === 'completed' && turnId !== undefined && !s.muted && !s.blocked) {
+      try {
+        if (!await core.stopped(s.contact.stopFile) && states.get(session.id) === s && s.turn === event.data.turn) {
+          await core.presence(s.target, session.id, 'sleeping', turnId)
+        }
+      } catch (error) {
+        ctx.logger.warn('PAOE sleep failed for %s turn %s turnId %s: %s',
+          s.target.home, event.data.turn, turnId, error.message)
+      }
+    }
+    if (['aborted', 'interrupted'].includes(reason)) {
       s.pending = undefined
       s.recovery?.abort()
       if (s.contact) {

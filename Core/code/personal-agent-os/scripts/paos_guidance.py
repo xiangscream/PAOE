@@ -15,7 +15,7 @@ RESUME_GUIDE = "mint-checkpoints.md#会话状态与休眠接续"
 DELIVERY_GUIDE = "mint-checkpoints.md#交付和CAT条件"
 START_GUIDE = "TODO-AND-MINT.md#开工对齐"
 _HINTS = {
-    "claim": ("开工对齐", "核对原输入、成果和交付要求。小事直接办，需要方法时按 Libraries 索引选读相应小节。",
+    "claim": ("开工对齐", "对齐目标。按需查 Libraries 的 Workflow、Skill 或 Tool，把打算和下一步写进 TODO。",
               START_GUIDE),
     "stage": ("阶段交付", "从业务入口回读成果，保全独有原话，清理本段已办且无依赖的输入。",
               "input-cleanup.md#阶段交付与回信收尾"),

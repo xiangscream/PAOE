@@ -115,6 +115,9 @@ def run_hook(event, installation, cat_url=None):
            for k in ('kind', 'path', 'body', 'version')) for d in docs):
         raise HookProblem('必读原件内容或版本不完整')
     text = '\n\n'.join(f"[{d['kind']}] {d['path']}\n{d['body']}" for d in docs)
+    for item in result.get('omitted', []):
+        if item['reason'] == 'mail_already_handled':
+            text += f"\n\n[PAOE] {Path(item['path']).stem} 已读、已办并清理，无需再取原信。"
     if os.name == 'nt' and message == 'receiver_prepare_skipped: original_desktop_environment_missing':
         command = ('attention rooter-show --resume' if home['home_kind'] == 'rooter'
                    else f"orient {home['project_id']} {home['home_id']} --resume")

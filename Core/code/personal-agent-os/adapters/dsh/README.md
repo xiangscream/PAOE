@@ -20,6 +20,14 @@ sessions:
 
 Windows 默认从 PATH 调用 `python`，也可在同一配置中填写 `python` 的绝对路径。已有专用房角色的工位需要 `catUrl`，试用用指定的隔离 CAT。会话选择以本机 Contact 为准，两个 ID 必须对应。插件从当前 DSH 安装或实际启动入口解析 AgentLoop，再加载该循环使用的同一份消息 SDK。
 
+## 原生回合登记（0.1.6）
+
+安装负责人先更新同一套 Core 的 `paos_presence.py`、`paos_mint.py`，核对 `paos mint presence --help` 有 `--runtime` 和 `--turn-id`。待选定会话空闲后更新插件包，保留已有 sessions 和 installation 配置，正常重载。不要改原生绑定、模型或 STOP。
+
+首次进入业务步骤时插件核对 Contact，登记一次 active。同一轮的后续步骤和压缩沿用原号。`agent/turn-stopping` 之后仍可继续执行。只有同一轮的 `turn/end` 确认 completed 且没有 STOP 或上下文阻断时，才按原号登记 sleeping。新回合优先，旧结束无权覆盖。中断、错误和进程消失不等于正常结束。休眠失败查宿主日志中的 PAOE sleep failed，核原号，不按时长推定休眠。
+
+在一次正常业务中用 `paos --json mint presence-status <员工号>` 核对开始和结束的状态、原会话及同一个 generation。Agent 无需手报。旧手报在原生回合内只返回当前 active 和 managed=native。若要回退，先让已开始的原生回合正常结束，再撤换插件，最后回退 Core。异常中断后先核原会话，下一次真实开工可建立新一轮。
+
 ## 运行与检查
 
 Web 会话使用自己已加载预设中的原生压缩服务。无预设的 headless 会话使用宿主提供的服务。首次业务输入会核对该服务；若选定预设缺少它，工位事件会记录 `compaction_unavailable` 和预设名。
@@ -37,6 +45,6 @@ Web 会话使用自己已加载预设中的原生压缩服务。无预设的 hea
 每个正常 AgentLoop 请求在 `llm/stream` 对照实际消息和输入来源。缺失必读原件会报告路径，仍可在本机补读。容量依据宿主当前窗口和当前请求的计量，未知窗口记为未知。
 容量拒绝后的恢复和正常停轮经 `paos context current-task` 读取 TODO 当前任务 ID，普通模型步骤不因此重读整包。
 
-历史挤占窗口时，原请求先退出；回到空闲状态后用宿主的正式压缩入口，核对同一 Task 后至多接续一次。选定原件本身过大时交给负责人调整范围。Human 中断或工位 STOP 取消待执行的自动接续。普通停止按同一原生回合至多纠偏一次。
+历史挤占窗口时，原请求先退出；回到空闲状态后用宿主的正式压缩入口，核对同一 Task 后至多接续一次。选定原件本身过大时交给负责人调整范围。Human 中断或工位 STOP 取消待执行的自动接续。休眠只登记状态，后续投递由现有 Mint 检查。
 
 本机证据在 `Data/runtime/dsh-context/<员工号>/events.jsonl`，只记录工位、回合、检查位置、原件版本和计量。实际业务消费仍以原会话回复、工位处理记录和成果为准。移除本会话的配置即可撤回试用，经 DSH 正常重载后回读生效状态。

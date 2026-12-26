@@ -7,12 +7,13 @@ before native submission; an abandoned reservation stays uncertain.
 from argparse import Namespace
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import wraps
 import hashlib
 import json
 from pathlib import Path
 from typing import Any, Iterator
 
-from paos_content import changes_db, pack, read_changes_db, record_version
+from paos_content import changes_db, observer_notifications, pack, read_changes_db, record_version
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_attention_service import resolve_home_by_registry, AttentionServiceProblem
 from paos_home import HomeProblem
@@ -27,6 +28,15 @@ from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
 from paos_wake_delivery import deferred_mail, deliver, prior_reminder, target_for_home
 from paos_wake_receipt import legacy_wake_receipt, rejection_kind
 from paos_contact import load_native_targets
+
+
+def _quiet_observer(method):
+    """Suppress the observer's own signal for Mint's internal journal writes."""
+    @wraps(method)
+    def wrapped(*args, **kwargs):
+        with observer_notifications(False):
+            return method(*args, **kwargs)
+    return wrapped
 
 
 def event_fields(item):
@@ -315,7 +325,7 @@ class MintRunner:
         self.changed_homes = set()
         self.dirty = True
         self.todo_owners = {}
-        self.next_tick = 0
+        self.next_tick: float | None = 0
         self.observed = set()
 
     def invalidate(self):
@@ -335,6 +345,14 @@ class MintRunner:
     def directories(self):
         return {Path(h['home_path']) for h in self.homes.values()} | {self.data / 'project-registry/projects'}
 
+    def event_directories(self):
+        """Runtime locations whose commits can change pending Mint work."""
+        directories = {self.data / 'content', self.data / 'contact', self.data / 'mint-paused'}
+        if (self.data / 'mail').is_dir():
+            directories.add(self.data / 'mail')
+        return {directory for directory in directories if directory.is_dir()}
+
+    @_quiet_observer
     def refresh(self):
         from paos_mint_closeout import observer_snapshot
 
@@ -356,6 +374,9 @@ class MintRunner:
             self.docs[ident] = doc
         self.changed_homes.clear()
         self.dirty = False
+        # A refreshed document may have a new timer; ask the resident observer
+        # to evaluate it once. step() replaces this with the actual deadline.
+        self.next_tick = 0
 
     def candidates(self, now: datetime) -> Iterator[tuple[str, str, str, str, bool, str]]:
         """列出已到点或有交付事件的候选。此处不登记尝试，也不调用唤醒器。"""
@@ -409,6 +430,45 @@ class MintRunner:
                 except ValueError as error:
                     self.emit({'home': recipient, 'status': 'invalid_wait', 'error': str(error)})
 
+    def next_deadline(self, now: datetime) -> float | None:
+        """Seconds until the nearest future checkpoint or time gate, else None.
+
+        Event-shaped work (mail, sleep, TODO/registry/contact edits, CAT, stage
+        delivery) wakes the observer directly. Only real timers become waits.
+        """
+        if not self.docs:
+            return None
+        gates = {}
+        with read_changes_db(self.data) as db:
+            if db is not None and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_time_gates'").fetchone():
+                for row in db.execute('SELECT home,task,earliest FROM mint_time_gates'):
+                    try:
+                        gates[(row['home'], row['task'])] = datetime.fromisoformat(row['earliest'])
+                    except (TypeError, ValueError):
+                        continue
+        nearest = None
+        for owner, doc in self.docs.items():
+            for task in doc['tasks']:
+                if task['state'] in {'done', 'cancelled'}:
+                    continue
+                gate = gates.get((owner, task['id']))
+                if gate is not None and gate > now:
+                    nearest = gate if nearest is None or gate < nearest else nearest
+                for point in task.get('checkpoints', []):
+                    if not point.get('armed') or point.get('cancelled'):
+                        continue
+                    try:
+                        due = datetime.fromisoformat(point['at'])
+                    except (TypeError, ValueError):
+                        continue
+                    if gate is not None and gate > due:
+                        due = gate
+                    if due > now:
+                        nearest = due if nearest is None or due < nearest else nearest
+        return None if nearest is None else (nearest - now).total_seconds()
+
+    @_quiet_observer
     def step(self, now: datetime | None = None, monotonic: float | None = None, *,
              request_id: str = '', only_home: str | None = None) -> list[dict]:
         """检查最新责任和会话状态，按收件工位合并提醒，返回本次处理的回执。
@@ -417,9 +477,6 @@ class MintRunner:
         投递前先占用本次尝试，中断后不能把结果未知当成未发送。
         """
         now = now or datetime.now(timezone.utc)
-        if monotonic is not None and monotonic < self.next_tick and not self.dirty:
-            return []
-        self.next_tick = (monotonic or 0) + 1
         if self.dirty:
             self.refresh()
         groups, rows, targets = {}, [], {}
@@ -645,6 +702,11 @@ class MintRunner:
             if row is not None:
                 self.emit(row)
                 rows.append(row)
+        wait = self.next_deadline(now)
+        if monotonic is not None:
+            self.next_tick = None if wait is None else monotonic + wait
+        else:
+            self.next_tick = 0 if wait is not None else None
         return rows
 
 
@@ -686,6 +748,8 @@ def add_parser(sub):
     presence.add_argument('--session', required=True)
     presence.add_argument('--state', choices=['active', 'sleeping'], required=True)
     presence.add_argument('--generation', type=int)
+    presence.add_argument('--turn-id', help='Stable native turn ID shared by start and end hooks')
+    presence.add_argument('--runtime', help='Native hook runtime, checked against the current Contact')
     earliest = commands.add_parser('earliest', help='Set an explicit earliest executable time')
     earliest.add_argument('home')
     earliest.add_argument('--task', required=True)
@@ -780,7 +844,8 @@ def execute(args: Namespace, installation: Path) -> dict[str, Any]:
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         data = effective_data_root(load_installation_descriptor(installation))
         return {'ok': True, **report_bound(installation, data, home, args.session,
-                                           args.state, generation=args.generation)}
+                                           args.state, generation=args.generation, runtime=args.runtime,
+                                           turn_id=args.turn_id)}
     if args.mint_command in {'pause', 'resume'}:
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         data = effective_data_root(load_installation_descriptor(installation))

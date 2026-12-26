@@ -22,7 +22,7 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NON_GUIDANCE_PAGES = {"readme.md", "system-overview.md", "migration-map.md", "extensions.md"}
 
 
-def guidance_text(text, section="", *, ssot_only=False, original=False):
+def guidance_text(text, section="", *, ssot_only=False, original=False, journal=False):
     """Select an original section and, in marked documents, its rule blocks."""
     headings, blocks = [], []
     fence = None
@@ -52,6 +52,12 @@ def guidance_text(text, section="", *, ssot_only=False, original=False):
     else:
         start, end = 0, len(lines)
     if original:
+        if journal and not section:
+            # An unanchored journal has a lead and appended level-two entries.
+            # Never promote an entire change history into recovery contacts.
+            entries = [i for i, level, _ in headings if level == 2]
+            if len(entries) > 2:
+                return "".join(lines[:entries[0]] + lines[entries[-2]:]).rstrip()
         return "".join(lines[start:end]).rstrip()
     if not blocks and not (fence and fence[2]):
         if ssot_only:
@@ -97,6 +103,278 @@ def local_source(root, locator):
         return None
     raw = unquote(locator.split("#", 1)[0])
     return (root / posix_windows_drive_locator(raw)).resolve()
+
+
+_STAFF_REF = re.compile(r"(?<![A-Za-z0-9])S\d{2,}(?![A-Za-z0-9])")
+
+
+def _staff_in_heading(heading):
+    match = re.search(r"(?i)(?<![A-Za-z0-9])s(\d{2,})(?![A-Za-z0-9])", heading)
+    return "S" + match.group(1) if match else ""
+
+
+def _staff_line_refs(line):
+    """Find staff IDs in prose, not in link destinations or file paths."""
+    line = re.sub(r"\]\((?:<[^>]+>|[^)]*)\)", "]", line)
+    refs = []
+    for token in line.split():
+        clean = token.strip("[](){}<>.,;:，。；：、")
+        if "/" in clean or "\\" in clean or clean.lower().endswith((".md", ".txt")):
+            if not re.match(r"^(?:assign|wait-for|mail|task|team|stage|fact):", clean, re.I):
+                continue
+        refs.extend(_STAFF_REF.findall(clean))
+    return refs
+
+
+def _team_entries(text):
+    """Read active named sections from a project TEAM.md without guessing names."""
+    lines = text.splitlines()
+    entries, index = [], 0
+    while index < len(lines):
+        heading = re.match(r"^###\s+(.+?)\s*$", lines[index])
+        if not heading:
+            index += 1
+            continue
+        start = index
+        index += 1
+        while index < len(lines) and not re.match(r"^#{1,3}\s", lines[index]):
+            index += 1
+        staff = _staff_in_heading(heading.group(1))
+        if not staff:
+            continue
+        fields = {}
+        for raw in lines[start + 1:index]:
+            field = re.match(r"^\s*-\s*([^：:]+?)\s*[：:]\s*(.+?)\s*$", raw)
+            if field:
+                fields.setdefault(field.group(1).strip(), field.group(2).strip())
+        status = fields.get("成员状态", "").rstrip("。")
+        active = not status or bool(re.search(r"(?<![不未非])在队", status))
+        duty = fields.get("职责/专长") or fields.get("职责") or ""
+        if not duty:
+            duty = next(
+                (raw.strip() for raw in lines[start + 1:index]
+                 if raw.strip() and not raw.lstrip().startswith("-")),
+                "",
+            )
+        entries.append({
+            "staff": staff,
+            "active": active,
+            "status": status or ("在队" if active else "非在队"),
+            "duty": duty.rstrip("。"),
+            "harness": (fields.get("Harness") or fields.get("运行端") or "").rstrip("。"),
+            "contact": (fields.get("工位与联系") or fields.get("工位") or "").rstrip("。"),
+        })
+    return entries
+
+
+def _project_profiles(text):
+    """Read the generated PROJECTS.md roster when it is present; never infer staff IDs."""
+    profiles, project = {}, ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            project = ""
+        project_match = re.search(r"项目\s*(\d+)", line)
+        if project_match:
+            project = project_match.group(1)
+        if not line.strip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        staff = _STAFF_REF.search(cells[0])
+        if not staff:
+            continue
+        def plain(cell):
+            return re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cell).strip()
+        entry = re.search(r"\]\(<?([^)>]+)>?\)", cells[0])
+        todo = re.search(r"\]\(<?([^)>]+)>?\)", cells[-1]) if len(cells) > 3 else None
+        contact = " · ".join(
+            value for value in (
+                cells[0],
+                cells[-1] if len(cells) > 3 else "",
+            ) if value
+        )
+        profiles[staff.group(0)] = {
+            "staff": staff.group(0),
+            "project": project or "未注明",
+            "status": "名册未注明",
+            "duty": plain(cells[1]) if len(cells) > 1 else "",
+            "harness": plain(cells[2]) if len(cells) > 2 else "",
+            "contact": contact,
+            "entry": entry.group(1) if entry else "",
+            "todo": todo.group(1) if todo else "",
+        }
+    return profiles
+
+
+def _roster_path(project, guide_root):
+    candidates = [project / "PROJECTS.md"]
+    if guide_root is not None:
+        candidates.append(Path(guide_root).resolve().parent / "PROJECTS.md")
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
+def _linked_task_texts(text, home_path, project=None):
+    """Read explicit project-local links from the focused Task, keeping their sections.
+
+    Ordinary prose links are relative to the Home TODO first and may also use
+    the project root. Explicit cross-project sources stay on the original
+    source-ref read path; a prose link may never escape the project root.
+    """
+    home_path = Path(home_path).resolve()
+    project = Path(project or home_path).resolve()
+    texts, missing = [], []
+    for match in re.finditer(r"\[[^\]]*\]\((?:<([^>]+)>|([^)]+))\)", text):
+        raw = (match.group(1) or match.group(2) or "").strip()
+        if not raw or raw.startswith(("#", "//")):
+            continue
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw) and not re.match(r"^[A-Za-z]:[/\\]", raw):
+            continue
+        filename, _, anchor = raw.partition("#")
+        paths = [local_source(base, filename) for base in (home_path, project)]
+        path = next(
+            (
+                candidate for candidate in paths
+                if candidate is not None
+                and candidate.resolve().is_relative_to(project)
+                and candidate.is_file()
+            ),
+            None,
+        )
+        if path is None:
+            if filename.lower().endswith((".md", ".txt")):
+                missing.append(raw)
+            continue
+        try:
+            if path.suffix.lower() not in {".md", ".txt"} or path.stat().st_size > 2_000_000:
+                continue
+            body = path.read_text(encoding="utf-8-sig")
+            try:
+                texts.append(guidance_text(body, unquote(anchor), original=True, journal=True))
+            except ValueError:
+                missing.append(raw)
+        except (OSError, UnicodeError):
+            missing.append(raw)
+    return texts, missing
+
+
+def _structured_refs(refs):
+    """Split explicit assignment refs from ordinary prose references."""
+    contracts, raw = [], []
+    for ref in refs:
+        if ref.startswith(("assign:", "team-member:")):
+            # Only the assignee segment names a person. A legacy Home suffix
+            # and the task title are not staff numbers.
+            staff = ref.split(":", 1)[1].partition("/")[0]
+            if _STAFF_REF.fullmatch(staff):
+                contracts.append((staff, ref))
+            else:
+                raw.append(ref)
+        elif ref.startswith("assign-mail:"):
+            raw.append(ref)
+    return contracts, raw
+
+
+def _team_context(home, staff_number, project, guide_root, task_texts, invalid_literals=(),
+                  project_fallback="", structured_refs=()):
+    """Expose current assignments, prose mentions and the project team for recovery.
+
+    Only structured assignment refs are agreements; prose mentions are
+    reference-only. The current project TEAM.md overrides the generated
+    PROJECTS roster, and inactive TEAM entries stay visible as inactive.
+    """
+    team_path = project / "TEAM.md"
+    try:
+        team_text = team_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return ""
+    project_id = str(home.get("project_id") or project_fallback or "")
+    roster_path = _roster_path(project, guide_root)
+    try:
+        roster_text = roster_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        roster_text = ""
+    team = _team_entries(team_text)
+    profiles = _project_profiles(roster_text)
+    profiles.update({entry["staff"]: {**entry, "project": project_id} for entry in team})
+    contracts, raw_contracts = _structured_refs(structured_refs)
+    contract_staff = {}
+    for staff, ref in contracts:
+        contract_staff.setdefault(staff, []).append(ref)
+    contract_names = set(contract_staff)
+
+    def profile_line(staff, *, label, reference):
+        profile = profiles.get(staff)
+        if not profile:
+            return f"- [地址/工号待核实: {staff}]｜{label}：{reference}｜名册入口：{roster_path}"
+        project_label = profile.get("project") or project_id or "项目未注明"
+        runtime = profile.get("harness") or "运行端未注明"
+        duty = profile.get("duty") or "职责见 TEAM"
+        status = profile.get("status") or "名册未注明"
+        contact = profile.get("contact") or profile.get("entry") or str(team_path)
+        return (
+            f"- {staff}（{project_label} · {runtime}）｜状态：{status}｜{label}：{reference}｜"
+            f"TEAM 实职：{duty}｜原件/联系：{contact}"
+        )
+
+    lines = ["项目团队与具名分工（恢复参考）", ""]
+    lines.append("本次约定（仅结构化分工）：")
+    if contract_staff or raw_contracts:
+        for staff, refs in contract_staff.items():
+            lines.append(profile_line(staff, label="约定依据", reference="；".join(refs)))
+        for ref in raw_contracts:
+            lines.append(f"- 结构化约定原文：{ref}（未展开为个人分工）")
+    else:
+        lines.append("（本任务无结构化分工记录）")
+
+    mentions = {}
+    for text in task_texts:
+        for raw in text.splitlines():
+            for staff in _staff_line_refs(raw):
+                if staff == staff_number or staff in contract_names:
+                    continue
+                contexts = mentions.setdefault(staff, [])
+                context = " ".join(raw.split())[:300]
+                if len(contexts) < 2 and context not in contexts:
+                    contexts.append(context)
+    lines.append("普通提及（仅实职、状态与出处，不作派工）：")
+    if mentions:
+        for staff in mentions:
+            lines.append(profile_line(staff, label="提及出处", reference="；".join(mentions[staff])))
+    else:
+        lines.append("（无）")
+
+    inactive = [
+        entry for entry in team
+        if not entry["active"] and entry["staff"] != staff_number
+    ]
+    if inactive:
+        lines.append("本项目 TEAM 非在队成员（按原态列出）：")
+        for entry in inactive:
+            lines.append(
+                f"- {entry['staff']}（{project_id or '项目未注明'} · "
+                f"{entry['harness'] or '运行端未注明'}）｜状态：{entry['status']}｜"
+                f"TEAM 实职：{entry['duty'] or '职责见 TEAM'}｜原件/联系：{entry['contact'] or team_path}"
+            )
+
+    colleagues = [
+        f"- {entry['staff']} · {entry['harness'] or '运行端未注明'} · {entry['duty'] or '职责见 TEAM'}"
+        for entry in team if entry["active"] and entry["staff"] != staff_number
+    ]
+    lines.append("本项目在队成员：")
+    lines.extend(colleagues or ["（未发现其他在队成员）"])
+    for literal in dict.fromkeys(invalid_literals):
+        if literal and not any(f"[地址/工号待核实: {literal}]" in line for line in lines):
+            lines.append(f"- [地址/工号待核实: {literal}]｜名册入口：{roster_path}")
+    lines.append(f"团队原件：{team_path}")
+    if project_id and staff_number:
+        lines.append(
+            f"名册入口：{roster_path}｜查找项目团队：`paos team {project_id} {staff_number}` "
+            f"或 `paos peers {project_id} {staff_number}`"
+        )
+    else:
+        lines.append(f"名册入口：{roster_path}")
+    return "\n".join(lines)
 
 
 def _current_task(todo):
@@ -148,6 +426,10 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             "旧上下文中的 Current、Task、动作和角色仅用于追溯，后续工作以本段为准。"
         )
     seen = set()
+    task_body = ""
+    task_source_refs = []
+    task_input_texts = []
+    todo_project_id = ""
 
     def read(kind, path, *, transform=None, optional=False, section=""):
         path = Path(path)
@@ -163,6 +445,15 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     stat = os.fstat(f.fileno())
                     version = f"{stat.st_mtime_ns}:{stat.st_size}"
         except FileNotFoundError:
+            # A queued reminder can arrive after the recipient has filed the mail.
+            # Only a request may use that receipt. Explicit recovery still needs the original.
+            if reason == "request" and kind == "input" and path.parent == home_path / "mailbox":
+                from paos_input_cleanup import read_deleted
+
+                receipt = read_deleted(home_path, "mail", path.stem, home["home_id"])
+                if receipt and receipt["was_read"] and receipt["was_handled"]:
+                    omitted.append({"kind": kind, "path": str(path), "reason": "mail_already_handled"})
+                    return ""
             issues.append({"kind": kind, "path": str(path), "reason": "missing"})
             return ""
         except (OSError, UnicodeError) as exc:
@@ -219,6 +510,7 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
         except TodoProblem as exc:
             missing.append({"kind": "current", "path": str(todo_path), "reason": exc.code})
         else:
+            todo_project_id = str(todo.get("project_id") or "")
             related = list(todo["current"].get("context_refs", []))
             if not task_id:
                 task_id, anchors = _current_task(todo)
@@ -242,17 +534,19 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                 if not task:
                     missing.append({"kind": "task", "path": str(todo_path), "reason": "task_missing"})
                 else:
+                    task_source_refs = list(task["source_refs"])
                     if not stable:
                         rows = _section(todo_text, "# Tasks").splitlines(keepends=True)[1:]
                         start = next(i for i, row in enumerate(rows) if task_header_id(row) == task_id)
                         end = next((i for i in range(start + 1, len(rows)) if task_header_id(rows[i])),
                                    len(rows))
+                        task_body = "".join(rows[start:end]).strip()
                         documents.append(
                             {
                                 "kind": "task",
                                 "path": str(todo_path),
                                 "version": next(d["version"] for d in documents if d["kind"] == "current"),
-                                "body": "".join(rows[start:end]).strip(),
+                                "body": task_body,
                             }
                         )
                     related += task["source_refs"]
@@ -339,6 +633,37 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                 {"kind": "input", "path": locator, "reason": "text_original_required"}
             )
             continue
+        before = len(documents)
         read("input", path, optional=locator not in sources, section=unquote(anchor))
+        if locator in task_source_refs and len(documents) > before:
+            document = documents[-1]
+            if document["kind"] == "input":
+                task_input_texts.append(guidance_text(document["body"], original=True, journal=not anchor))
+
+    if not turn and not rooter:
+        linked_texts, linked_missing = (
+            _linked_task_texts(task_body, home_path, project) if task_body else ([], [])
+        )
+        task_texts = ([task_body] if task_body else []) + task_input_texts + linked_texts
+        invalid_literals = [
+            issue["path"] for issue in [*missing, *omitted]
+            if issue.get("kind") in {"input", "work_guidance"}
+            and issue.get("reason") in {"missing", "requires_original_reader", "text_original_required"}
+            and (
+                re.match(r"^[A-Za-z]:[/\\]", issue["path"])
+                or not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", issue["path"])
+            )
+        ] + linked_missing
+        team_body = _team_context(
+            home, staff_number, project, guide_root, task_texts, invalid_literals,
+            project_fallback=todo_project_id, structured_refs=task_source_refs,
+        )
+        if team_body:
+            documents.append({
+                "kind": "team",
+                "path": str(project / "TEAM.md"),
+                "version": "1",
+                "body": team_body,
+            })
     result["ok"] = not missing
     return result
