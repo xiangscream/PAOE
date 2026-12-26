@@ -314,6 +314,10 @@ def home_todo(home):
     return doc
 
 
+PromptPoint = tuple[str, str, str, tuple[str, Any]]
+PointGroups = dict[str, list[PromptPoint]]
+
+
 class MintRunner:
     def __init__(self, installation, *, wake=None, paused=(), emit=lambda event: None):
         self.installation = Path(installation)
@@ -468,40 +472,59 @@ class MintRunner:
                         nearest = due if nearest is None or due < nearest else nearest
         return None if nearest is None else (nearest - now).total_seconds()
 
-    @_quiet_observer
-    def step(self, now: datetime | None = None, monotonic: float | None = None, *,
-             request_id: str = '', only_home: str | None = None) -> list[dict]:
-        """检查最新责任和会话状态，按收件工位合并提醒，返回本次处理的回执。
+    def _is_paused(self, target: str, cache: dict[str, bool] | None = None) -> bool:
+        if cache is not None:
+            if target not in cache:
+                cache[target] = self._is_paused(target)
+            return cache[target]
+        return target in self.paused or (self.data / 'mint-paused' / target).is_file()
 
-        活跃时正常预约留待后续扫描。暂停或任务不可执行时记录抑制原因。
-        投递前先占用本次尝试，中断后不能把结果未知当成未发送。
-        """
-        now = now or datetime.now(timezone.utc)
-        if self.dirty:
-            self.refresh()
-        groups, rows, targets = {}, [], {}
-        from paos_sleep_mail import run_pending
-        for item in run_pending(self.installation, self.data, self.paused, only_home):
-            self.emit(item)
-            rows.append(item)
-        if self.wake is None:
-            for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
-                self.emit(item)
-                rows.append(item)
+    def _todo_snapshot(
+        self, home: dict[str, Any],
+        cache: dict[str, tuple[dict[str, Any] | None, Exception | None]],
+    ) -> tuple[dict[str, Any] | None, Exception | None]:
+        path = str(Path(home['home_path']) / 'TODO.md')
+        if path not in cache:
+            try:
+                cache[path] = (home_todo(home), None)
+            except (OSError, ValueError, TodoProblem) as error:
+                cache[path] = (None, error)
+        return cache[path]
 
-        from paos_presence import bound_target, read as read_presence
-        # 本人报活跃时尚未发送，检查点留待休眠。宿主实际拒绝 busy 才会留下拒绝回执。
-        active_homes = set()
+    def _record_without_submit(self, rows: list[dict[str, Any]], target: str, key: str,
+                               trigger: str, observed: tuple[str, str, str],
+                               receipt: dict[str, Any]) -> None:
+        # An automation pause/ineligible point is not a transport attempt and
+        # must not claim the shared explicit-contact slot.
+        if reserve(self.data, target, key, request_id=trigger):
+            row = finish(self.data, target, key, receipt)
+            rows.append(row)
+            self.emit(row)
+        self.observed.add(observed)
+
+    def _collect_due(self, now: datetime, request_id: str, only_home: str | None,
+                     groups: PointGroups, targets: dict[str, dict[str, Any]],
+                     rows: list[dict[str, Any]]) -> None:
+        from paos_presence import bound_target, read as read_presence, time_eligible
+
+        # One synchronous pass only writes receipts; cache these source reads
+        # so multiple due points for one Home do not hit disk again.
+        homes: dict[str, dict[str, Any]] = {}
+        todos: dict[str, tuple[dict[str, Any] | None, Exception | None]] = {}
+        presences: dict[str, tuple[dict[str, Any] | None, dict[str, Any] | None]] = {}
+        paused: dict[str, bool] = {}
+        active_homes: set[str] = set()
         for target, key, source, task_id, cancelled, request_source in self.candidates(now):
             if only_home is not None and target != only_home:
                 continue
+            parts = json.loads(key)
             # A Mail event's original reminder shares this exact source lock.
             shared = request_source if request_source.startswith(('mail:', 'cat:')) else ''
             trigger = request_id
             if task_id:
                 doc = self.docs[target]
                 task = next(t for t in doc['tasks'] if t['id'] == task_id)
-                point = next(p for p in task['checkpoints'] if p['id'] == json.loads(key)[2])
+                point = next(p for p in task['checkpoints'] if p['id'] == parts[2])
                 # Only an actual responsibility/arrangement transition or a
                 # new formal stage is a new trigger, never an arbitrary save.
                 signature = pack(['todo', task_id, task['state'], task['waiting'], event_fields(point),
@@ -514,44 +537,41 @@ class MintRunner:
             observed = (target, key, trigger)
             if not request_id and observed in self.observed:
                 continue
-
-            def record_without_submit(receipt):
-                # An automation pause/ineligible point is not a transport
-                # attempt and must not claim the shared explicit-contact slot.
-                if reserve(self.data, target, key, request_id=trigger):
-                    row = finish(self.data, target, key, receipt)
-                    rows.append(row)
-                    self.emit(row)
-                self.observed.add(observed)
-
-            home = resolve_home_by_registry(target, installation_file=str(self.installation))
-            paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
-            if not (paused or cancelled):
+            home = homes.get(target)
+            if home is None:
+                home = resolve_home_by_registry(target, installation_file=str(self.installation))
+                homes[target] = home
+            is_paused = self._is_paused(target, paused)
+            # 本人报活跃时尚未发送，检查点留待休眠。宿主实际拒绝 busy 才会留下拒绝回执。
+            if not (is_paused or cancelled):
                 if target in active_homes:
                     continue
-                try:
-                    binding = bound_target(self.installation, home)
-                except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
-                    binding = None  # The existing delivery path reports unbound targets.
-                presence = read_presence(self.data, target, binding['session_id']) if binding else None
+                if target not in presences:
+                    try:
+                        binding = bound_target(self.installation, home)
+                    except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                        binding = None  # The existing delivery path reports unbound targets.
+                    presence = read_presence(self.data, target, binding['session_id']) if binding else None
+                    presences[target] = (binding, presence)
+                _, presence = presences[target]
                 if presence and presence['state'] == 'active':
                     active_homes.add(target)
                     continue
             targets[target] = home
-            try:
-                fresh = home_todo(home)
-            except (OSError, ValueError, TodoProblem) as error:
-                record_without_submit(dict(accepted=False, state='home_unavailable', error=str(error)))
+            fresh, error = self._todo_snapshot(home, todos)
+            if error is not None:
+                self._record_without_submit(rows, target, key, trigger, observed,
+                    dict(accepted=False, state='home_unavailable', error=str(error)))
                 continue
+            assert fresh is not None
             available = executable_tasks(fresh)
             # A timer resumes an executable responsibility. A new explicit
             # delivery is input even when its recipient is waiting for it.
-            from paos_presence import time_eligible
             if task_id and not time_eligible(self.data, target, task_id, now):
                 continue
             eligible = any(t['id'] == task_id for t in available) if task_id else True
             if task_id:
-                p_id = json.loads(key)[2]
+                p_id = parts[2]
                 live = next((p for t in fresh['tasks'] if t['id'] == task_id
                              for p in t['checkpoints'] if p['id'] == p_id), None)
                 cancelled = (cancelled or live is None or live['cancelled'] or not live['armed']
@@ -559,12 +579,13 @@ class MintRunner:
                 label = f'本人Task {task_id}，检查点 {p_id}'
                 next_action = task_plan(fresh, task_id)
             else:
-                owner, source_task, item, event = json.loads(key)
-                try:
-                    source_doc = home_todo(self.homes[owner])
-                except (OSError, ValueError, TodoProblem) as error:
-                    record_without_submit(dict(accepted=False, state='source_unavailable', error=str(error)))
+                owner, source_task, item, event = parts
+                source_doc, source_error = self._todo_snapshot(self.homes[owner], todos)
+                if source_error is not None:
+                    self._record_without_submit(rows, target, key, trigger, observed,
+                        dict(accepted=False, state='source_unavailable', error=str(source_error)))
                     continue
+                assert source_doc is not None
                 live_source = next((t for t in source_doc['tasks'] if t['id'] == source_task), None)
                 if 'wait_task' in item:
                     from paos_task_links import wait_event, task_by_id
@@ -589,10 +610,11 @@ class MintRunner:
                 if item['when'] == 'task_cancelled':
                     label = '等待的上游已取消'
                     next_action = '核对取消原因，调整等待或改派'
-            paused = target in self.paused or (self.data / 'mint-paused' / target).is_file()
-            if cancelled or paused or not eligible:
-                record_without_submit(dict(suppressed=True, accepted=False,
-                    reason='cancelled' if cancelled else 'paused' if paused else 'no_executable_task'))
+            is_paused = self._is_paused(target, paused)
+            if cancelled or is_paused or not eligible:
+                self._record_without_submit(rows, target, key, trigger, observed,
+                    dict(suppressed=True, accepted=False,
+                         reason='cancelled' if cancelled else 'paused' if is_paused else 'no_executable_task'))
                 continue
             guidance = live if task_id else {'guide_ref': DELIVERY_GUIDE, **live}
             if not task_id and 'wait_task' in item:
@@ -606,14 +628,19 @@ class MintRunner:
                 continue
             self.observed.add(observed)
             groups.setdefault(target, []).append((key, source, shared, rendered))
+
+    def _collect_sleep(self, now: datetime, request_id: str, only_home: str | None,
+                       groups: PointGroups, targets: dict[str, dict[str, Any]]
+                       ) -> dict[str, tuple[dict[str, Any], str]]:
+        from paos_presence import bound_target, runnable_nodes
+
+        sleep_nodes: dict[str, tuple[dict[str, Any], str]] = {}
         # Sleeping opens eligibility; it does not itself constitute progress.
-        from paos_presence import runnable_nodes
-        sleep_nodes = {}
         for target, doc in self.docs.items():
             if only_home is not None and target != only_home:
                 continue
             home = self.homes[target]
-            if target in self.paused or (self.data / 'mint-paused' / target).is_file():
+            if self._is_paused(target):
                 continue
             try:
                 binding = bound_target(self.installation, home)
@@ -637,54 +664,72 @@ class MintRunner:
                 sleep_nodes[target] = (node, turn)
                 groups.setdefault(target, []).append((node['key'], node['task_id'], node['source'], rendered))
                 break
+        return sleep_nodes
+
+    def _prompt_for(self, home: dict[str, Any], points: list[PromptPoint]) -> tuple[str, dict[str, bool]]:
+        prompt = prompt_prefix(home) + '\n'.join(rendered[0] for _, _, _, rendered in points)
+        excerpts: dict[str, bool] = {}
+        included: set[str] = set()
+        for key, _, _, (_, reference) in points:
+            if reference and reference not in included:
+                snippet = whole_sentences(guide_excerpt(reference), PROMPT_BUDGET - byte_count(prompt) - 1)
+                if snippet:
+                    prompt += '\n' + snippet
+                    included.add(reference)
+            excerpts[key] = reference in included
+        return prompt, excerpts
+
+    def _deliver_prompt(self, home: dict[str, Any], target: str, prompt: str,
+                        points: list[PromptPoint]) -> dict[str, Any]:
+        try:
+            if self.wake is None:
+                root = Path(home['project_root'] or home['home_path'])
+                bindings = load_native_targets(root, installation_path=self.installation) or {}
+                bound = target_for_home(bindings, target, self.installation)
+                reminder_key = 'mint:' + pack(sorted(p[0] for p in points))
+                refs = dict.fromkeys(p[2] or p[1] for p in points if p[2] or p[1])
+                source_keys = dict.fromkeys(p[2] for p in points if p[2])
+                receipt = deliver(self.data, target, reminder_key, bound, prompt,
+                                  source_refs=refs, source_keys=source_keys)
+            else:
+                receipt = self.wake(self.installation, home, prompt)
+        except (OSError, ValueError) as error:
+            receipt = {'accepted': None, 'state': 'uncertain', 'error': str(error), 'retry': False}
+        return legacy_wake_receipt(receipt)
+
+    def _deliver_groups(self, now: datetime, groups: PointGroups,
+                        targets: dict[str, dict[str, Any]],
+                        sleep_nodes: dict[str, tuple[dict[str, Any], str]],
+                        rows: list[dict[str, Any]]) -> None:
+        from paos_presence import bound_target, runnable_nodes
+
         for target, points in groups.items():
             home = targets[target]
             if target in sleep_nodes:
                 node, turn = sleep_nodes[target]
+                # Recheck responsibility and pause immediately before submit;
+                # a sleeping reservation must not outlive a changed Home.
                 try:
                     binding = bound_target(self.installation, home)
                     fresh = home_todo(home)
                     eligible = node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
                 except (OSError, ValueError, TodoProblem, HomeProblem, AttentionServiceProblem, RegistryProblem):
                     eligible = False
-                if (target in self.paused or (self.data / 'mint-paused' / target).is_file()
-                        or not eligible):
+                if self._is_paused(target) or not eligible:
                     release = [(turn, 'claimed')]
                     if node['source']:
                         release.append(('source:' + node['source'], 'uncertain'))
-                    row = finish(self.data, target, node['key'], {'accepted': False, 'suppressed': True,
-                                                                 'reason': 'responsibility_changed_before_submit'},
+                    row = finish(self.data, target, node['key'],
+                                 {'accepted': False, 'suppressed': True,
+                                  'reason': 'responsibility_changed_before_submit'},
                                  release=release)
                     self.emit(row)
                     rows.append(row)
                     points = [p for p in points if p[0] != node['key']]
                     if not points:
                         continue
-            prompt = prompt_prefix(home) + '\n'.join(rendered[0] for _, _, _, rendered in points)
-            excerpts = {}
-            included = set()
-            for key, _, _, (_, reference) in points:
-                if reference and reference not in included:
-                    snippet = whole_sentences(guide_excerpt(reference), PROMPT_BUDGET - byte_count(prompt) - 1)
-                    if snippet:
-                        prompt += '\n' + snippet
-                        included.add(reference)
-                excerpts[key] = reference in included
-            try:
-                if self.wake is None:
-                    root = Path(home['project_root'] or home['home_path'])
-                    bindings = load_native_targets(root, installation_path=self.installation) or {}
-                    bound = target_for_home(bindings, target, self.installation)
-                    reminder_key = 'mint:' + pack(sorted(p[0] for p in points))
-                    refs = dict.fromkeys(p[2] or p[1] for p in points if p[2] or p[1])
-                    source_keys = dict.fromkeys(p[2] for p in points if p[2])
-                    receipt = deliver(self.data, target, reminder_key, bound, prompt,
-                                      source_refs=refs, source_keys=source_keys)
-                else:
-                    receipt = self.wake(self.installation, home, prompt)
-            except (OSError, ValueError) as error:
-                receipt = {'accepted': None, 'state': 'uncertain', 'error': str(error), 'retry': False}
-            receipt = legacy_wake_receipt(receipt)
+            prompt, excerpts = self._prompt_for(home, points)
+            receipt = self._deliver_prompt(home, target, prompt, points)
             for key, _, shared, _ in points:
                 row = finish(self.data, target, key, {**receipt, 'prompt_bytes': byte_count(prompt),
                                                        'guidance_expanded': excerpts[key]})
@@ -692,16 +737,46 @@ class MintRunner:
                     finish(self.data, target, 'source:' + shared, receipt)
                 self.emit(row)
                 rows.append(row)
-        from paos_mint_closeout import pending_homes, wake_pending
 
+    def _wake_closeouts(self, only_home: str | None,
+                        groups: PointGroups,
+                        rows: list[dict[str, Any]]) -> None:
+        from paos_mint_closeout import pending_homes, wake_pending
         for target in pending_homes(self.data):
             if ((only_home is not None and target != only_home) or target not in self.docs
-                    or target in groups or target in self.paused or (self.data / 'mint-paused' / target).is_file()):
+                    or target in groups or self._is_paused(target)):
                 continue
             row = wake_pending(self.data, self.installation, self.homes[target], self.wake)
             if row is not None:
                 self.emit(row)
                 rows.append(row)
+
+    @_quiet_observer
+    def step(self, now: datetime | None = None, monotonic: float | None = None, *,
+             request_id: str = '', only_home: str | None = None) -> list[dict]:
+        """检查最新责任和会话状态，按收件工位合并提醒，返回本次处理的回执。
+
+        活跃时正常预约留待后续扫描。暂停或任务不可执行时记录抑制原因。
+        投递前先占用本次尝试，中断后不能把结果未知当成未发送。
+        """
+        now = now or datetime.now(timezone.utc)
+        if self.dirty:
+            self.refresh()
+        rows: list[dict[str, Any]] = []
+        from paos_sleep_mail import run_pending
+        for item in run_pending(self.installation, self.data, self.paused, only_home):
+            self.emit(item)
+            rows.append(item)
+        if self.wake is None:
+            for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
+                self.emit(item)
+                rows.append(item)
+        groups: PointGroups = {}
+        targets: dict[str, dict[str, Any]] = {}
+        self._collect_due(now, request_id, only_home, groups, targets, rows)
+        sleep_nodes = self._collect_sleep(now, request_id, only_home, groups, targets)
+        self._deliver_groups(now, groups, targets, sleep_nodes, rows)
+        self._wake_closeouts(only_home, groups, rows)
         wait = self.next_deadline(now)
         if monotonic is not None:
             self.next_tick = None if wait is None else monotonic + wait
