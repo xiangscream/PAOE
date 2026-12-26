@@ -2,10 +2,11 @@
 
 import ctypes as c
 from ctypes import wintypes as w
+from contextlib import contextmanager
 import math
 import os
 import struct
-from threading import Thread
+from threading import Event, Thread
 import time
 
 
@@ -32,12 +33,39 @@ def api():
         "WaitForMultipleObjects": ([w.DWORD, c.POINTER(w.HANDLE), w.BOOL, w.DWORD], w.DWORD),
         "ResetEvent": ([w.HANDLE], w.BOOL),
         "SetEvent": ([w.HANDLE], w.BOOL),
+        "SetConsoleCtrlHandler": ([c.c_void_p, w.BOOL], w.BOOL),
         "CloseHandle": ([w.HANDLE], w.BOOL),
     }
     for name, (args, result) in signatures.items():
         fn = getattr(dll, name)
         fn.argtypes, fn.restype = args, result
     return dll
+
+
+@contextmanager
+def console_stop(stop: Event):
+    """Let Ctrl+C and Ctrl+Break end a CLI watch even when no files change.
+
+    Python runs signal handlers on the main thread, which may be waiting
+    indefinitely. Windows calls this handler on its own thread. Setting the
+    existing stop event wakes ContentWatcher and preserves its final drain.
+    """
+    kernel = api()
+
+    @c.WINFUNCTYPE(w.BOOL, w.DWORD)
+    def handle(code: int) -> bool:
+        if code not in (0, 1):  # Other console events belong to their original handlers.
+            return False
+        stop.set()
+        return True
+
+    if not kernel.SetConsoleCtrlHandler(handle, True):
+        raise c.WinError(c.get_last_error())
+    try:
+        yield
+    finally:
+        if not kernel.SetConsoleCtrlHandler(handle, False):
+            raise c.WinError(c.get_last_error())
 
 
 class DirectorySubscription:

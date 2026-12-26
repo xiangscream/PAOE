@@ -257,6 +257,25 @@ class IdleWatchTests(TestCase):
             close.assert_called_once()
             self.assertIsNone(self.watcher._stop_proxy)
 
+    @unittest.skipUnless(os.name == "nt", "Windows console")
+    def test_cli_console_signals_release_the_existing_stop_event(self):
+        from paos_content_watch_win32 import console_stop
+
+        stop = Event()
+        with patch("paos_content_watch_win32.api") as api:
+            register = api.return_value.SetConsoleCtrlHandler
+            with console_stop(stop):
+                handle, enabled = register.call_args.args
+                self.assertTrue(enabled)
+                for code in (2, 5, 6):  # window close, logoff, shutdown
+                    self.assertFalse(handle(code))
+                    self.assertFalse(stop.is_set())
+                for code in (0, 1):
+                    self.assertTrue(handle(code))
+                    self.assertTrue(stop.is_set())
+                    stop.clear()
+            register.assert_called_with(handle, False)
+
     def test_stop_interrupts_indefinite_wait(self):
         self.make_mint_watch()
         # Create an observer with no content roots or timers; only the native stop signal can wake it.

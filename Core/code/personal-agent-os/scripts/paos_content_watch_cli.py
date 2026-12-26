@@ -1,6 +1,7 @@
 """Run one scoped observer and drain pending events on a normal stop."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import signal
 import sys
@@ -25,6 +26,7 @@ def execute_watch(args, installation, *, stop=None, emit=None):
     if emit is None:
         emit = lambda event: print(json.dumps(event, ensure_ascii=False), file=sys.stderr, flush=True)
     previous = {}
+    controls = nullcontext()
     try:
         rules = RulesSync(installation)
         if args.rules_status:
@@ -33,13 +35,15 @@ def execute_watch(args, installation, *, stop=None, emit=None):
         if stop is None:
             stop = Event()
             signals = [signal.SIGINT, signal.SIGTERM]
-            if hasattr(signal, "SIGBREAK"):
-                signals.append(signal.SIGBREAK)
+            if sys.platform == "win32":
+                from paos_content_watch_win32 import console_stop
+                controls = console_stop(stop)
             for sig in signals:
                 previous[sig] = signal.signal(sig, lambda *_: stop.set())
         from paos_mint import MintRunner
         mint = MintRunner(installation, paused=getattr(args, 'mint_paused_home', []), emit=emit)
-        return ContentWatcher(ContentScope(installation), emit=emit, rules=rules, mint=mint).run(stop)
+        with controls:
+            return ContentWatcher(ContentScope(installation), emit=emit, rules=rules, mint=mint).run(stop)
     except WatcherAlreadyRunning as error:
         return {"ok": False, "error_code": "content_watch_already_running", "error": str(error)}
     finally:
