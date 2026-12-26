@@ -492,6 +492,16 @@ def _dsh_receiver_view(target: dict[str, Any]) -> dict[str, Any]:
         if os.name == "nt":
             alive, _ = _local_pid_alive(pid)
             view["pid_alive"] = alive
+        else:
+            try:
+                os.kill(pid, 0)
+                view["pid_alive"] = True
+            except ProcessLookupError:
+                view["pid_alive"] = False
+            except PermissionError:
+                view["pid_alive"] = True
+            except OSError:
+                view["pid_alive"] = None
     heartbeat = record.get("heartbeatAt")
     if isinstance(heartbeat, str) and heartbeat.strip():
         view["heartbeat_at"] = heartbeat
@@ -501,12 +511,20 @@ def _dsh_receiver_view(target: dict[str, Any]) -> dict[str, Any]:
                 observed = observed.replace(tzinfo=timezone.utc)
             age = max(0.0, (datetime.now(timezone.utc) - observed).total_seconds())
             view["heartbeat_age_seconds"] = round(age, 1)
-            view["record_fresh"] = age <= 90
-            if age > 90:
-                view["state"] = "receiver_record_stale"
-                view["prepared"] = False
-                view["reason"] = "heartbeat_stale"
-                view["next_action"] = "确认 DSH receiver 仍在运行或等待 heartbeat 刷新；保留原绑定。"
+            # New receivers write receiver.json once (zero idle disk writes) and rely
+            # on live PID / on-demand /health instead of rewriting heartbeatAt every 15s.
+            # When the recorded PID is demonstrably alive, an older initial heartbeatAt
+            # is healthy; fall back to the 90s staleness window only when PID liveness
+            # is unavailable (e.g. legacy records without PID).
+            if view.get("pid_alive") is True:
+                view["record_fresh"] = True
+            else:
+                view["record_fresh"] = age <= 90
+                if age > 90:
+                    view["state"] = "receiver_record_stale"
+                    view["prepared"] = False
+                    view["reason"] = "heartbeat_stale"
+                    view["next_action"] = "确认 DSH receiver 仍在运行或等待 heartbeat 刷新；保留原绑定。"
         except (TypeError, ValueError):
             view["record_fresh"] = None
             view.update(state="receiver_heartbeat_unknown", prepared=False,

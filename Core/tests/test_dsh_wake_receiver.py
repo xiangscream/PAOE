@@ -28,6 +28,7 @@ ADAPTER_INDEX = REPO_ROOT / "Core" / "code" / "paoe" / "adapters" / "dsh-wake" /
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import paos_contact  # noqa: E402
 import runtime_injection  # noqa: E402
 
 
@@ -61,6 +62,7 @@ const port = Number(process.argv[2])
 const allowedSessions = new Set(JSON.parse(process.argv[3]))
 const busySessions = new Set(JSON.parse(process.argv[4]))
 const hostOverride = process.argv[5] || '127.0.0.1'
+const extraConfig = JSON.parse(process.argv[6] || '{}')
 
 const mod = await import(pathToFileURL(adapterPath).href)
 const calls = []
@@ -87,7 +89,7 @@ const ctx = {
   }
 }
 
-mod.apply(ctx, { host: hostOverride, port, heartbeatMs: 60000 })
+mod.apply(ctx, { host: hostOverride, port, ...extraConfig })
 
 const rl = createInterface({ input: process.stdin })
 rl.on('line', (line) => {
@@ -108,12 +110,14 @@ class DshWakeHostProcess:
     """Manage a simulated DSH host running the real bundled wake receiver."""
 
     def __init__(self, dsh_home: Path, *, port: int = 0, allowed: list[str] | None = None,
-                 busy: list[str] | None = None, host: str = "127.0.0.1"):
+                 busy: list[str] | None = None, host: str = "127.0.0.1",
+                 extra_config: dict | None = None):
         self.dsh_home = dsh_home
         self.port = port
         self.allowed = allowed or []
         self.busy = busy or []
         self.host = host
+        self.extra_config = extra_config or {}
         self.proc: subprocess.Popen[str] | None = None
         self.receiver_file = dsh_home / "wake-receiver" / "receiver.json"
 
@@ -125,6 +129,7 @@ class DshWakeHostProcess:
                 NODE_BIN, "--input-type=module", "-e", HARNESS_RUNNER_JS,
                 str(ADAPTER_INDEX), str(self.port),
                 json.dumps(self.allowed), json.dumps(self.busy), self.host,
+                json.dumps(self.extra_config),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -335,6 +340,88 @@ class DshWakeReceiverTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     host.start()
                 self.assertIn("loopback 127.0.0.1", str(ctx.exception))
+            finally:
+                host.close()
+
+    def test_idle_zero_writes_and_contact_view_live_pid_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "空闲 零写入 测试"
+            dsh_home = base / "dsh home"
+            stop_file = base / "STOP"
+
+            # Even if a legacy config passes heartbeatMs=50, receiver writes once and stays silent.
+            host = DshWakeHostProcess(
+                dsh_home, port=0, allowed=["sess-idle"], extra_config={"heartbeatMs": 50}
+            )
+            try:
+                record = host.start()
+                self.assertEqual(record["liveness"], "pid-and-health")
+                self.assertEqual(record["heartbeatAt"], record["startedAt"])
+                before_stat = host.receiver_file.stat()
+                before_bytes = host.receiver_file.read_bytes()
+
+                time.sleep(0.25)
+                after_stat = host.receiver_file.stat()
+                after_bytes = host.receiver_file.read_bytes()
+                self.assertEqual(after_stat.st_mtime_ns, before_stat.st_mtime_ns)
+                self.assertEqual(after_bytes, before_bytes)
+
+                # On-demand /health still reports live status without touching receiver.json.
+                secret = Path(record["secretFile"]).read_text(encoding="utf-8").strip()
+                health_req = Request(
+                    f"{record['url']}/health",
+                    headers={"Authorization": f"Bearer {secret}"},
+                    method="GET",
+                )
+                with urlopen(health_req, timeout=5) as resp:
+                    health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health["ok"])
+                self.assertEqual(host.receiver_file.stat().st_mtime_ns, before_stat.st_mtime_ns)
+
+                # Backdate heartbeatAt by >1h while PID is alive: _dsh_receiver_view stays prepared.
+                aged = {**record, "heartbeatAt": "2020-01-01T00:00:00.000Z"}
+                host.receiver_file.write_text(json.dumps(aged), encoding="utf-8")
+                target = self._target(host.receiver_file, "sess-idle", stop_file)
+                view = paos_contact._dsh_receiver_view(target)
+                self.assertTrue(view["prepared"])
+                self.assertEqual(view["state"], "receiver_record_present")
+                self.assertTrue(view["pid_alive"])
+
+                # Legacy record without PID and >90s heartbeatAt still flags stale.
+                no_pid = {k: v for k, v in aged.items() if k != "pid"}
+                host.receiver_file.write_text(json.dumps(no_pid), encoding="utf-8")
+                stale_view = paos_contact._dsh_receiver_view(target)
+                self.assertFalse(stale_view["prepared"])
+                self.assertEqual(stale_view["state"], "receiver_record_stale")
+                self.assertEqual(stale_view["reason"], "heartbeat_stale")
+
+                # Restore live PID record so clean unload removes receiver.json.
+                host.receiver_file.write_text(json.dumps(record), encoding="utf-8")
+            finally:
+                host.close()
+
+    def test_idempotency_cache_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "bounded-cache"
+            dsh_home = base / "dsh home"
+            stop_file = base / "STOP"
+            host = DshWakeHostProcess(
+                dsh_home, port=0, allowed=["sess-cap"],
+                extra_config={"maxIdempotencyEntries": 2},
+            )
+            try:
+                host.start()
+                target = self._target(host.receiver_file, "sess-cap", stop_file)
+                r1, r2, r3 = "1" * 32, "2" * 32, "3" * 32
+                runtime_injection.inject(target, "m1", request_id=r1)
+                runtime_injection.inject(target, "m2", request_id=r2)
+                runtime_injection.inject(target, "m3", request_id=r3)
+                # Cache cap is 2: r2 and r3 remain deduplicated, r1 was evicted.
+                runtime_injection.inject(target, "m2-dup", request_id=r2)
+                runtime_injection.inject(target, "m3-dup", request_id=r3)
+                self.assertEqual(len(host.calls()), 3)
+                runtime_injection.inject(target, "m1-after-evict", request_id=r1)
+                self.assertEqual(len(host.calls()), 4)
             finally:
                 host.close()
 

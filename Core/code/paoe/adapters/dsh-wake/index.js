@@ -14,10 +14,14 @@
  * accepted admission returns an idempotent receipt without submitting a second
  * prompt to `sessionController`.
  *
- * Discovery: `<DSH_HOME>/wake-receiver/receiver.json` names the loopback URL,
- * owner-only secret file, process PID, and heartbeat timestamp. On clean unload,
- * idle keep-alive sockets are closed immediately so the listening port is
- * reclaimed promptly, and `receiver.json` is removed if owned by this PID.
+ * Discovery: `<DSH_HOME>/wake-receiver/receiver.json` is written once on startup
+ * (zero periodic disk writes while idle) with the loopback URL, owner-only
+ * secret file, process PID, `startedAt`, `heartbeatAt` (initial timestamp for
+ * backward compatibility with older readers), and `liveness: "pid-and-health"`.
+ * Liveness is checked on demand via local PID existence or `GET /health`. On
+ * clean unload, idle keep-alive sockets are closed immediately so the listening
+ * port is reclaimed promptly, and `receiver.json` is removed if owned by this
+ * PID.
  *
  * Semantics: `accepted` means the prompt entered the Session inbox. It does not
  * mean the model consumed it or finished work. STOP enforcement remains on the
@@ -43,8 +47,8 @@ const inject = ['sessionController']
 /** Accepted values for the delivery mode. */
 const MODES = new Set(['queue', 'steer'])
 
-/** Upper bound on remembered accepted `(sessionId, requestId)` receipts. */
-const MAX_IDEMPOTENCY_ENTRIES = 512
+/** Default upper bound on remembered accepted `(sessionId, requestId)` receipts. */
+const DEFAULT_MAX_IDEMPOTENCY_ENTRIES = 512
 
 const DEFAULTS = {
   /** Loopback address; a wake receiver never binds a public interface. */
@@ -57,8 +61,8 @@ const DEFAULTS = {
   maxTextChars: 32768,
   /** How long one admission may take before the caller gives up. */
   admissionTimeoutMs: 30000,
-  /** How often the receiver record refreshes its heartbeat. */
-  heartbeatMs: 15000
+  /** Maximum remembered accepted `(sessionId, requestId)` receipts (bounded FIFO). */
+  maxIdempotencyEntries: DEFAULT_MAX_IDEMPOTENCY_ENTRIES
 }
 
 /**
@@ -219,17 +223,17 @@ function failureOf(error) {
  * @param {string} key
  * @param {object} receipt
  */
-function rememberReceipt(cache, key, receipt) {
+function rememberReceipt(cache, key, receipt, limit) {
   if (cache.has(key)) cache.delete(key)
   cache.set(key, receipt)
-  while (cache.size > MAX_IDEMPOTENCY_ENTRIES) {
+  while (cache.size > limit) {
     const oldest = cache.keys().next().value
     cache.delete(oldest)
   }
 }
 
 /**
- * Start the loopback receiver, publish `receiver.json`, and keep its heartbeat fresh.
+ * Start the loopback receiver and publish `receiver.json` once (no idle writes).
  * @param {object} ctx - composed Host context (`ctx.effect`, `ctx.get('sessionController')`).
  * @param {Partial<typeof DEFAULTS>} config - plugin row configuration.
  */
@@ -242,7 +246,7 @@ function apply(ctx, config = {}) {
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
     throw new Error('wake-receiver: port must be an integer between 0 and 65535')
   }
-  for (const key of ['maxBodyBytes', 'maxTextChars', 'admissionTimeoutMs', 'heartbeatMs']) {
+  for (const key of ['maxBodyBytes', 'maxTextChars', 'admissionTimeoutMs', 'maxIdempotencyEntries']) {
     if (!Number.isInteger(options[key]) || options[key] <= 0) {
       throw new Error(`wake-receiver: ${key} must be a positive integer`)
     }
@@ -256,8 +260,6 @@ function apply(ctx, config = {}) {
     const record = join(directory, 'receiver.json')
     const admitted = new Map()
     const inFlight = new Map()
-    let published = null
-    let heartbeat = null
 
     const handler = async (request, response) => {
       try {
@@ -311,7 +313,7 @@ function apply(ctx, config = {}) {
               mode: admission.mode,
               note: 'accepted means admitted to the Session inbox, not consumed or completed'
             }
-            if (receipt.accepted) rememberReceipt(admitted, idempotencyKey, receipt)
+            if (receipt.accepted) rememberReceipt(admitted, idempotencyKey, receipt, options.maxIdempotencyEntries)
             return receipt
           })()
           inFlight.set(idempotencyKey, work)
@@ -337,7 +339,10 @@ function apply(ctx, config = {}) {
     server.listen(options.port, options.host, () => {
       const address = server.address()
       const port = typeof address === 'object' && address !== null ? address.port : options.port
-      published = {
+      // Write receiver.json once on startup (no periodic heartbeat timer).
+      // Keep `heartbeatAt: startedAt` for backward compatibility with older readers;
+      // callers check local PID liveness or probe `GET /health` on demand.
+      const published = {
         schema: SCHEMA,
         url: `http://${options.host}:${port}`,
         host: options.host,
@@ -345,22 +350,16 @@ function apply(ctx, config = {}) {
         secretFile,
         pid: process.pid,
         startedAt,
-        heartbeatAt: startedAt
+        heartbeatAt: startedAt,
+        liveness: 'pid-and-health'
       }
-      const write = () => {
-        const next = { ...published, heartbeatAt: new Date().toISOString() }
-        const temporary = `${record}.${process.pid}.tmp`
-        writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-        renameSync(temporary, record)
-      }
-      write()
-      heartbeat = setInterval(write, options.heartbeatMs)
-      heartbeat.unref?.()
+      const temporary = `${record}.${process.pid}.tmp`
+      writeFileSync(temporary, `${JSON.stringify(published, null, 2)}\n`, { mode: 0o600 })
+      renameSync(temporary, record)
       console.log(`[dsh-wake-receiver] listening on ${published.url}`)
     })
 
     return () => {
-      if (heartbeat !== null) clearInterval(heartbeat)
       server.close()
       server.closeIdleConnections?.()
       try {
