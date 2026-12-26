@@ -97,6 +97,66 @@ def required_checks(root):
         raise SystemExit("Required distribution checks missing, skipped or failed")
 
 
+def check_reconnect(plugins, env):
+    """Move only the disposable plugin tree. Execute the original Home command unchanged."""
+    import json
+    import re
+    import shutil
+
+    vault = plugins.parent.parent
+    root = vault.parent
+    install = root / '个人 设置/installation.json'
+    project = root / '临时 项目'
+    project.mkdir()
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('Node required on the build host for the two host adapters')
+    system = Path(env['SystemRoot']) / 'System32'
+    # The Windows launcher uses chcp. Keep OS utilities, not the build host's Python.
+    env = dict(env, PATH=str(system))
+
+    def cli(*args):
+        result = subprocess.run(
+            [core / 'python/python.exe', '-B', '-X', 'utf8', core / 'Core/code/paoe/scripts/paos.py',
+             '--installation-file', install, '--json', *args],
+            env=env, cwd=root, capture_output=True, encoding='utf8', timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    core = plugins / 'paoe-core'
+    launcher = cli('install', 'connect', vault)['cli']
+    cli('project', 'register', '3003', '--root', project, '--coordinator', 'S842')
+    cli('workstation', 'init', '3003', 'S842')
+    home = project / 'Workstations/S842'
+    entry = (home / 'ENTRY.md').read_text('utf8')
+    command = re.search(r'```powershell\n([^\n]+)', entry)
+    if not command or launcher not in command[1]:
+        raise ValueError('ENTRY must use the installation launcher')
+    moved = vault / '.alternate settings/plugins'
+    moved.parent.mkdir()
+    plugins.rename(moved)
+    core = moved / 'paoe-core'
+    cli('install', 'connect', vault)
+    # The step runs in a read-only CI job against a newly generated fixture.
+    ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
+    subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command',
+                    "$ErrorActionPreference='Stop'; " + command[1] + " --json project show 3003; exit $LASTEXITCODE"],
+                   env=env, cwd=home, check=True, stdout=subprocess.DEVNULL, timeout=30)
+    adapter = core / 'Core/code/paoe/adapters/dsh/paos-core.mjs'
+    subprocess.run([node, '--input-type=module', '-e', """
+        import {pathToFileURL} from 'node:url'
+        const [file, installation] = process.argv.slice(1)
+        const {PaosCore} = await import(pathToFileURL(file))
+        await new PaosCore({installation}).cli(['project', 'show', '3003'])
+        // A bad explicit choice must fail, not silently switch interpreters.
+        const explicit = new PaosCore({installation, python: 'missing-explicit-python.exe'})
+        await explicit.cli(['install', 'show']).then(
+          () => { throw Error('ignored explicit Python') },
+          error => { if (error.code !== 'ENOENT') throw error })
+    """, adapter, install], env=env, cwd=root, check=True, timeout=30)
+
+
 def check_plugins(path: Path, version: str):
     """Exercise only shipped files, with no Python or Git on the child PATH."""
     import json
@@ -160,6 +220,7 @@ def check_plugins(path: Path, version: str):
             for name in archive.namelist():
                 if (plugins / name).read_bytes() != archive.read(name):
                     raise ValueError('Installation modified ' + name)
+        check_reconnect(plugins, env)
         print('Five plugins verified, embedded CLI created and reopened workspace', version)
 
 

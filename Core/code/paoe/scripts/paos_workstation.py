@@ -343,8 +343,16 @@ def render_fixed_entry(
     skill_index = skill_index_ref or under(skill_root, "CATALOG.md")
     cli_block = "（未登记）"
     if installed_path and source_root:
-        cli = Path(posix_windows_drive_locator(str(source_root))) / "scripts" / "paos.py"
-        argv = [sys.executable, "-B", "-X", "utf8", str(cli), "--installation-file", installed_path]
+        source = Path(posix_windows_drive_locator(str(source_root)))
+        launcher = Path(installed_path).parent / "bin" / "paos.cmd"
+        # The plugin rewrites this launcher on reconnect. A Home should not
+        # pin either the old interpreter or the old plugin directory.
+        if os.name == "nt" and source.parent.parent.parent.name == "paoe-core" and launcher.is_file():
+            cli = launcher
+            argv = [str(cli)]
+        else:
+            cli = source / "scripts" / "paos.py"
+            argv = [sys.executable, "-B", "-X", "utf8", str(cli), "--installation-file", installed_path]
         if library_config_path:
             argv.extend(["--library-roots-config", library_config_path])
         if os.name == "nt":

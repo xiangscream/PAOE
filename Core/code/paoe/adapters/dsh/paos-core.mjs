@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 
 // Invoke Python directly on Windows as well. All CLI parameters remain separate arguments.
 function callPython(executable, args, signal) {
@@ -44,7 +44,12 @@ export class PaosCore {
 
   async cli(args, signal) {
     const { source_root } = await this.descriptor()
-    return callPython(this.config.python ?? 'python', [
+    // Both DSH and OpenCode use the selected installation on every call.
+    // Only a source checkout needs a Python from PATH.
+    const plugin = join(source_root, '..', '..', '..')
+    const python = this.config.python ?? (basename(plugin) === 'paoe-core'
+      ? join(plugin, 'python', 'python.exe') : 'python')
+    return callPython(python, [
       '-X', 'utf8', '-B', join(source_root, 'scripts', 'paos.py'),
       '--installation-file', this.config.installation, '--json', ...args,
     ], signal)
