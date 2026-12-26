@@ -45,9 +45,6 @@ def validate_path(name: str) -> None:
 # Exact, reviewed examples only; no directory-wide Core exception.
 # Split drive literals keep this table from being mistaken for deployed paths.
 EXAMPLE_PATHS = {
-    'Core/code/paoe/adapters/opencode/README.md': {
-        'D:' + '/path/to/paired/Core/code/paoe/adapters/opencode',
-        'D:' + '/path/to/installation.selected.json'},
     'Core/code/paoe/docs/CODEX-SELECTED-HOOK.md': {
         'C:' + '/Users/' + 'USER/.codex/hooks.json',
         'D:' + '/review/codex-selected', 'D:' + '/review/installation.selected.json',

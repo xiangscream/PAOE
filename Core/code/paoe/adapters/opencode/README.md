@@ -1,4 +1,13 @@
-# PAOE context for OpenCode V2
+# 在 OpenCode 接收工位提醒
+
+## 第一次连接已有会话
+
+1. 先在本机启动 OpenCode V2。若使用命令行，可执行 `opencode service start`，用 `opencode service status` 查看是否已启动。已有服务沿用原地址。
+2. 在项目目录执行 `opencode session list --format json`，找到自己已在使用的那一条 `ses_…` 编号。
+3. 在 Obsidian 的「PAOE 主体 → OpenCode → 绑定或唤醒」中，选工位，展开「登记新的会话地址」。服务信息优先沿用已登记的配置。普通环境可从 OpenCode 本机状态目录的 `opencode/service.json` 取得服务地址，并以该文件作为凭据文件。若个人配置单列凭据，选择包含服务密码的实际文件。这里填的是文件路径，密码留在原处。
+4. 点「只提醒这个工位」。回到原会话看是否真的接到。下文的上下文扩展用于每轮读原件，独立于本次提醒。
+
+## 可选的上下文扩展
 
 The server plugin loads the current PAOE originals for each configured OpenCode session. It verifies the session against PAOE Contact. The plugin reuses the same original text while the phase inputs stay current and reads them again when a source changes or after native compaction. The OpenCode request keeps its native user input.
 
@@ -10,9 +19,9 @@ Use the OpenCode server configuration for the selected Windows process. Add an e
 {
   "plugins": [
     {
-      "package": "D:/path/to/paired/Core/code/paoe/adapters/opencode",
+      "package": "<PAOE_CORE_DIR>/Core/code/paoe/adapters/opencode",
       "options": {
-        "installation": "D:/path/to/installation.selected.json",
+        "installation": "<PAOE_INSTALLATION>",
         "catUrl": "http://127.0.0.1:18871",
         "sessions": {
           "ses_REPLACE_WITH_EXISTING_ID": {

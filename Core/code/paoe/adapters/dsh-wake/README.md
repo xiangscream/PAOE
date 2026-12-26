@@ -1,36 +1,22 @@
-# PAOE DSH Wake Receiver (`dsh-wake-receiver/v1`)
+# 在 DeepSeek Harness 接收工位提醒
 
-可随 PAOE 正式发行包分发的 DeepSeek Harness（DSH）本地唤醒接收端插件。来源为本机 PAOE 自研 `dsh-wake-receiver/v1`，已剥离全部私人路径、账号、密钥与本地实验外挂，仅依赖 Node.js 标准库（零第三方依赖）。
+1. 在正在用的 DSH 配置中安装本地插件 `@local/dsh-wake-receiver`。上方按钮可复制目录。在支持本地插件的 DSH 插件管理界面选择这个目录，确认 DSH 显示的包名。用原有配置文件管理插件时，沿下方的路径接入。
+2. 重载所用 DSH 配置，等原会话恢复。接收器就绪时会在本机的 `wake-receiver/receiver.json` 留下地址。
+3. 在「PAOE 主体 → DeepSeek Harness → 绑定或唤醒」选工位，展开「登记新的会话地址」。填已有会话的 ID 和接收器文件位置。默认在用户目录的 `.dsh` 下。改过 `DSH_HOME` 时沿用实际目录。
+4. 点「只提醒这个工位」。请对方沿原会话读一条实际的信，回告正文中的要点。
 
-## 协议与安全边界
+## 用现有配置文件管理插件
 
-| 路由 | 作用 |
-| --- | --- |
-| `GET /health` | 返回 `{ ok, schema, pid, startedAt, heartbeatAt, service }` |
-| `POST /wake` | `{ sessionId, text, mode?, requestId? }` → 投递至已有 DSH Session |
+如果所用配置是 `~/.dsh/profiles/web/package.json`，在已有的 `dependencies` 增加下列条目，在 `dsh.profile.bundles` 的原列表加入 `@local/dsh-wake-receiver`。保留其他项。示例路径按主体实际位置填写。
 
-- **仅绑定回环地址**：严格限制 `host = 127.0.0.1`，拒绝非回环配置。
-- **鉴权与防浏览器跨站**：全部路由必须携带 `Authorization: Bearer <secret>`（常量时间比对），且拒绝任何带 `Origin` 头的请求（返回 `403`）。
-- **发现文件（空闲零写入）**：激活时一次性写入 `<DSH_HOME>/wake-receiver/receiver.json`（默认 `<USER_HOME>/.dsh/wake-receiver/receiver.json`，支持含中文与空格的 `DSH_HOME` 路径）与仅属主可读的 `secret` 文件，**不再定时每 15 秒重复写盘**；保留初始 `heartbeatAt` 字段兼容旧读口，并写明 `liveness: "pid-and-health"`，由调用侧按本机 PID 存活或按需 `GET /health` 判活。正常卸载时立即释放空闲连接与监听端口，并清理本 PID 写入的 `receiver.json`。
-- **同号幂等（有界缓存）**：同一 `(sessionId, requestId)` 受理成功后再次投递直接返回幂等回执，不重复向 `sessionController` 提交第二条用户消息；缓存按 `maxIdempotencyEntries`（默认 `512`）FIFO 淘汰，长跑无界增长为零；失败（如 `404 session/not-found`、`409 session/agent-busy`）不缓存，允许后续按需重试。
-- **语义与 `STOP`**：HTTP `200 accepted` 仅表示进入 Session 收件箱，不代表模型已消费或任务已完成；`STOP` 文件闸门由 PAOE 调用侧（`_dsh`）在发起 HTTP 请求前先检查并阻断。
+```json
+"@local/dsh-wake-receiver": "link:<PAOE_CORE_DIR>/Core/code/paoe/adapters/dsh-wake"
+```
 
-## 在 DSH 中接入（新机与旧机迁移）
+用该配置原来的依赖管理工具连接目录，在 DSH 空闲时重载。另一个目录 `adapters/dsh` 中是可选的上下文扩展，能在指定会话恢复时读回工位原件。
 
-1. 在 DSH 的 profile 配置（如 `~/.dsh/profiles/web/package.json`）的 `dependencies` 中添加本地链接，并在 `dsh.profile.bundles` 列出 `@local/dsh-wake-receiver`：
-   ```json
-   {
-     "dependencies": {
-       "@local/dsh-wake-receiver": "link:<PAOE_CORE_DIR>/Core/code/paoe/adapters/dsh-wake",
-       "dsh-paoe-context": "link:<PAOE_CORE_DIR>/Core/code/paoe/adapters/dsh"
-     }
-   }
-   ```
-   > 提示：若 `<PAOE_CORE_DIR>` 所在 Vault 路径包含空格或中文，建议通过无空格目录联结或遵循 `pnpm` 路径转义规则后再重联；在 DSH 空闲时重载插件，不改变已有 Session ID。
-2. 在 PAOE 工位唤醒配置中，将 `receiver_file` 指向 `<DSH_HOME>/wake-receiver/receiver.json`、填好已有 `session_id` 与 `mode`（`queue` 或 `steer`，默认 `queue`）。
-3. 首次启用后，请由目标 DSH 真实会话亲读并回复一条一次性验证消息，切勿把驱动返回 `accepted: true` 当作真实收到。
+## 接收器如何工作
 
-## 验证边界说明
+接收器用 Node.js 标准库，监听本机回环地址。启动时写一次发现文件和本地访问凭据。空闲时不重复写心跳。客户端通过本机健康检查判断是否还在监听。收到请求后，默认排队投给已经存在的会话。手动暂停、未绑定或目标不可用时会报告原因。
 
-- 本仓库 `Core/tests/test_dsh_wake_receiver.py` 使用**真实的 `adapters/dsh-wake/index.js`（运行在独立 Node.js 进程）+ 真实的 PAOE `runtime_injection.inject()`（`_dsh` 驱动）+ 模拟的 DSH `sessionController`（宿主模拟）**，覆盖中文空格路径、授权与 `STOP`、两次同号提醒幂等、未绑定会话 `404/binding_lost` 及卸载后端口回收。
-- **实机验证**（与真实 DSH 桌面/Web 进程及真实模型会话联动）需在目标机空闲窗口单独执行并由真实会话回执确认。
+`GET /health` 返回接收器状态，`POST /wake` 接受 `sessionId`、`text` 和可选的 `mode`、`requestId`。接收器只接受经过本机认证的请求，拒绝携带浏览器 Origin 的调用。

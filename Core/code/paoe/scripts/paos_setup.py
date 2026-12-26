@@ -26,7 +26,7 @@ HOSTS = {
     "codex": ("codex", "docs/CODEX-SELF-REMINDER.md"),
     "antigravity": ("agy", "docs/ANTIGRAVITY-HOOK.md"),
     "opencode": ("opencode", "adapters/opencode/README.md"),
-    "dsh": ("dsh", "adapters/dsh/README.md"),
+    "dsh": ("dsh", "adapters/dsh-wake/README.md"),
 }
 
 
@@ -66,6 +66,36 @@ def host_program(command: str) -> str | None:
     return None
 
 
+def opencode_service(installation: Path) -> dict[str, str]:
+    """Report the local V2 server and its credential file, never the password.
+
+    A managed setup has an explicit profile. A regular OpenCode desktop writes
+    its own service.json, which already carries the URL and authentication.
+    """
+    import json
+    from urllib.parse import urlsplit
+
+    profile = installation.parent / "runtimes/opencode/RUNTIME.json"
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    location = profile if profile.is_file() else state / "opencode/service.json"
+    if not location.is_file():
+        return {}
+    try:
+        metadata = json.loads(location.read_text("utf-8-sig"))
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("url"), str):
+            return {}
+        url = urlsplit(metadata["url"])
+        if url.scheme not in {"http", "https"} or url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            return {}
+        if url.username or url.password or url.query or url.fragment:
+            return {}
+        credential = metadata.get("auth_file") if location == profile else str(location)
+        return {"url": url.geturl(), "auth_file": credential or ""}
+    except (OSError, ValueError) as exc:
+        # Optional client configuration cannot block another host's enrollment.
+        return {"problem": f"无法读取 OpenCode 服务地址，请在客户端确认后填写。{type(exc).__name__}"}
+
+
 def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
     """Read Contact once. Do not return credentials, native conversation IDs or prompts."""
     from paos_contact import load_native_targets
@@ -75,13 +105,7 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
     targets = {}
     if descriptor["configured"]:
         targets = load_native_targets(PROGRAM, installation_path=installation) or {}
-    server = installation.parent / "runtimes/opencode/RUNTIME.json"
-    server_hint = {}
-    if server.is_file():
-        import json
-
-        meta = json.loads(server.read_text("utf-8-sig"))
-        server_hint = {key: meta[key] for key in ("url", "auth_file") if key in meta}
+    server_hint = opencode_service(installation) if not selected or "opencode" in selected else {}
     hosts = {}
     for runtime in selected or HOSTS:
         command, docs = HOSTS[runtime]

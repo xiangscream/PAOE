@@ -1,7 +1,12 @@
-# Antigravity 原会话接入
+# 在 Antigravity 接收工位提醒
 
-旧 PAOE 工作区上下文钩子已退役。开工或恢复时使用工位 ENTRY 的 `paos orient <项目ID> <本人S号> --read`。当轮短读面用 `paos context read <本人Home ID> --reason turn`。
+1. 在本机 App 打开已经在工作的会话，取得它的会话编号。一个工位沿用一个原会话。
+2. 在 Obsidian 的 PAOE 主体设置，选择「Antigravity → 绑定或唤醒」，选中工位，展开「登记新的会话地址」，填编号并登记。
+3. 让 Antigravity 加载这条会话的本地接收器。如果 App 提示需要启用或重载，按提示处理后再回本页。已暂停的工位保留原设置。
+4. 选「只提醒这个工位」，确认原会话收到并读到工作原件。在工位里运行 `paos orient 项目号 工号 --read`，可以接回本人任务与最近分工。
 
-原生提醒仍由已登记的 Antigravity Sidecar 投递到原会话。工位绑定、恢复和实读验法见 [工位接入指南](../../../../Project-Template/Workstations/_workstation/notices/README.md#antigravity-app)。停轮沿 [TODO 与铸币](../../../../Guide/TODO-AND-MINT.md) 自报休眠。
+## 切换版本
 
-从旧安装升级时，安装负责人先核工作区或已采用插件的配置，备份后移除仍指向旧脚本的 PAOE 上下文条目。核对原会话能显式读到当前 TODO，并用真实原信验证 Sidecar 接收与本人签收。
+保留原会话、接收地址和停止标记。接收器由原来的 Sidecar 运行。若插件位置改变，先备份该工位的 Sidecar 配置，更新执行程序与脚本的路径，待当前工作结束再从原宿主重载。不要为升级新建用户会话。
+
+开工和停轮状态可以通过原生事件接入。没有原生登记的工位按工位指南登记一次，避免休眠时仍被标成工作中。

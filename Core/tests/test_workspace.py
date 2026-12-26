@@ -106,6 +106,24 @@ class Workspace(unittest.TestCase):
         )
         self.assertIn("沿原件接回", self.cli("task", "resume", "S001", "T1")["text"])
 
+    def test_opencode_first_run_uses_native_service_location_without_secrets(self):
+        from paos_setup import opencode_service
+
+        state = self.root / "native state"
+        native = state / "opencode/service.json"
+        native.parent.mkdir(parents=True)
+        url = "http://127.0.0.1:43026"
+        with patch.dict(os.environ, XDG_STATE_HOME=str(state)):
+            native.write_text(json.dumps({"url": url, "password": "not-visible"}), "utf8")
+            self.assertEqual(opencode_service(self.install), {"url": url, "auth_file": str(native)})
+            native.write_text("{}", "utf8")
+            self.assertEqual(opencode_service(self.install), {})
+            profile = self.install.parent / "runtimes/opencode/RUNTIME.json"
+            profile.parent.mkdir(parents=True)
+            selected = {"url": url, "auth_file": str(self.root / "user chosen.json")}
+            profile.write_text(json.dumps(selected), "utf8")
+            self.assertEqual(opencode_service(self.install), selected)
+
     def test_report_does_not_publish_contact_secrets_or_change_a_stop(self):
         self.cli("install", "workspace", self.workspace)
         stop = self.root / "STOP"

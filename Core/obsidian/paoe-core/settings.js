@@ -1,7 +1,11 @@
 // Native Obsidian controls keep keyboard navigation, theme and font choices.
 const path = require('node:path')
+const fs = require('node:fs/promises')
 
-module.exports = function settings({ PluginSettingTab, Setting, Modal, Notice }, shell) {
+module.exports = function settings(
+  { PluginSettingTab, Setting, Modal, Notice, Component, MarkdownRenderer },
+  shell,
+) {
   const labels = {
     codex: 'Codex',
     antigravity: 'Antigravity',
@@ -53,6 +57,35 @@ module.exports = function settings({ PluginSettingTab, Setting, Modal, Notice },
     view.open()
     return view
   }
+  const launcher = (client) => path.join(path.dirname(client.installation), 'bin', 'paos.cmd')
+  const prepareCommand = (client) =>
+    "& '" + launcher(client).replaceAll("'", "''") + "' wake prepare-current"
+
+  // Render the shipped manual inside Obsidian. A new PC may not have a default
+  // Windows application for Markdown. Only the selected client's guide is read.
+  async function manual(owner, key, file) {
+    const client = owner.client
+    const markdown = (await fs.readFile(file, 'utf8'))
+      .replaceAll('<PAOE_CORE_DIR>', client.dir.replaceAll('\\', '/'))
+      .replaceAll('<PAOE_INSTALLATION>', client.installation.replaceAll('\\', '/'))
+    const view = dialog(owner, labels[key] + ' · 接入说明')
+    const pane = view.contentEl
+    const component = owner.addChild(new Component())
+    view.onClose = () => owner.removeChild(component)
+    if (key === 'codex') {
+      pane.createEl('p', { text: '绑定工位后，在对应的 Codex Desktop 会话里运行。' })
+      pane.createEl('pre').createEl('code', { text: prepareCommand(client) })
+    }
+    if (key === 'dsh' || key === 'opencode') {
+      const folder = path.join(client.source, 'adapters', key === 'dsh' ? 'dsh-wake' : key)
+      action(new Setting(pane).setName('随包接入目录').setDesc(folder), '复制目录', async () => {
+        await navigator.clipboard.writeText(folder)
+        new Notice('已复制本机接入目录')
+      })
+    }
+    pane.addClass('markdown-rendered')
+    await MarkdownRenderer.render(owner.app, markdown, pane, '', component)
+  }
   async function openFile(file) {
     const problem = await shell.openPath(file)
     if (problem) throw Error(problem)
@@ -101,7 +134,7 @@ module.exports = function settings({ PluginSettingTab, Setting, Modal, Notice },
     action(home, '登记工位', () => newHome(owner, () => display(owner, el)))
     action(home, '发消息', () => write(owner))
     // The terminal works from the same registration when this vault is closed.
-    const cli = path.join(path.dirname(client.installation), 'bin', 'paos.cmd')
+    const cli = launcher(client)
     action(new Setting(el).setName('给本地 Agent 的命令入口').setDesc(cli), '复制路径', async () => {
       await navigator.clipboard.writeText(cli)
       new Notice('已复制本机命令入口')
@@ -123,7 +156,7 @@ module.exports = function settings({ PluginSettingTab, Setting, Modal, Notice },
         .setDesc(
           [item.command ? '找到本机入口' : '未找到命令行入口', text || '尚未登记工位'].join(' · '),
         )
-      action(row, '接入说明', () => openFile(item.guide))
+      action(row, '接入说明', () => manual(owner, key, item.guide))
       action(row, '绑定或唤醒', () => bind(owner, key))
     }
     el.createEl('h3', { text: '后台服务' })
@@ -293,10 +326,13 @@ module.exports = function settings({ PluginSettingTab, Setting, Modal, Notice },
       let config = () => ({})
       const draw = () => {
         fields.empty()
+        action(new Setting(fields), '接入说明', () => manual(owner, host, data.hosts[host].guide))
         if (host === 'dsh') {
           const receiver = line(fields, '接收器位置', 'receiver.json', data.dsh_receiver)
           config = () => ({ receiver_file: receiver(), mode: 'queue' })
         } else if (host === 'opencode') {
+          if (data.opencode_server?.problem)
+            fields.createEl('p', { text: data.opencode_server.problem })
           const address = line(
             fields,
             '本机服务地址',
@@ -318,6 +354,7 @@ module.exports = function settings({ PluginSettingTab, Setting, Modal, Notice },
                 ? '绑定后在对应的 Codex 原会话准备接收器。只有会话本人能完成这一步。'
                 : '沿用现有的 Antigravity 会话，登记与它配对的接收器。',
           })
+          if (host === 'codex') fields.createEl('pre').createEl('code', { text: prepareCommand(api) })
           config = () => ({})
         }
       }
