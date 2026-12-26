@@ -78,7 +78,7 @@ class HeadlessTests(unittest.TestCase):
         self.env.start(); self.addCleanup(self.env.stop)
         self.net = patch('socket.create_connection',side_effect=AssertionError('network forbidden'))
         self.net.start();self.addCleanup(self.net.stop)
-        self.http = patch("paos_cli_io.urlopen",side_effect=AssertionError('Core HTTP forbidden'))
+        self.http = patch("urllib.request.urlopen",side_effect=AssertionError('Core HTTP forbidden'))
         self.http.start();self.addCleanup(self.http.stop)
 
     def make_home(self,path,sid,pid):

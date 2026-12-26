@@ -13,10 +13,9 @@ if TYPE_CHECKING:
     from paos import RestClient
 
 
-from paos_attention_service import resolve_home_by_registry
+from paos_attention_home import resolve_home_by_registry
 from paos_content import original_version
 from paos_installation import effective_data_root, load_installation_descriptor
-from paos_phase_cli import _project_roots
 from paos_todo import TodoProblem, write_todo
 
 
@@ -240,6 +239,7 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
         from paos_task_links import change_link
         return change_link(installation, args)
     # Local task edits returned above; only team operations need the room protocol.
+    from paos_phase_cli import _project_roots
     from paos_team import enroll, plan_view, propose, role_projection, team_path
 
     client = cat_client(args.cat_url, service="CAT")

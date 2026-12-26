@@ -8,12 +8,6 @@ from __future__ import annotations
 
 import argparse
 
-from paos_cat_cli import add_cat_parser
-from paos_data_cli import add_data_parsers
-from paos_input_cleanup import add_cleanup_parser
-from paos_phase_cli import add_phase_parsers
-from paos_team_plan_cli import add_team_parsers
-
 
 BODY_HELP = (
     "Markdown body, @FILE, or '-' for stdin. Windows .cmd: use a UTF-8 "
@@ -25,9 +19,10 @@ CAT_BODY_HELP = (
     "the Python entry directly, not the batch file.")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """组装命令树，供 main 解析输入和生成帮助。定义命令本身不会执行操作。"""
+def _program(*, help_enabled: bool = True) -> argparse.ArgumentParser:
+    """全局选项只有这一份，选中命令之前不用导入插件。"""
     p = argparse.ArgumentParser(
+        add_help=help_enabled,
         prog="paos",
         description=(
             "PAOS local Agent workbench: Home, Mail, Notice, Library and explicit native/CAT actions. Text values accept "
@@ -63,25 +58,59 @@ def build_parser() -> argparse.ArgumentParser:
             "Show the full Mail/CAT result instead of the compact default."
         ),
     )
-    sub = p.add_subparsers(dest="command", required=True)
-    add_phase_parsers(sub)
-    add_data_parsers(sub)
-    add_team_parsers(sub)
-    add_cleanup_parser(sub)
-    add_cat_parser(sub)
-    from paos_mint import add_parser as add_mint_parser
-    add_mint_parser(sub)
+    return p
 
-    _add_entry(sub)
-    _add_attention(sub)
-    _add_roster(sub)
-    _add_agent(sub)
-    _add_wake(sub)
-    _add_mail(sub)
-    _add_library(sub)
-    _add_install(sub)
-    _add_project(sub)
-    _add_workstation(sub)
+
+def parse_command(argv: list[str]) -> argparse.Namespace:
+    """Let argparse identify the verb. Option values may themselves be command names."""
+    prefix = _program(help_enabled=False)
+    prefix.add_argument("tail", nargs=argparse.REMAINDER)
+    preview, unknown = prefix.parse_known_args(argv)
+    # Root help and diagnostics show the full tree. The selected parser still
+    # processes the original arguments once, including all required fields.
+    selected = preview.tail[0] if preview.tail and not unknown else None
+    return build_parser(selected).parse_args(argv)
+
+
+def build_parser(selected: str | None = None) -> argparse.ArgumentParser:
+    """不传参数时生成完整命令目录。日常调用只展开所选分支。"""
+    p = _program()
+    sub = p.add_subparsers(dest="command", required=True)
+    if selected in (None, "search", "context", "stage", "content"):
+        from paos_phase_cli import add_phase_parsers
+        add_phase_parsers(sub)
+    if selected in (None, "data"):
+        from paos_data_cli import add_data_parsers
+        add_data_parsers(sub)
+    if selected in (None, "task", "team-plan"):
+        from paos_team_plan_cli import add_team_parsers
+        add_team_parsers(sub)
+    if selected in (None, "input-cleanup"):
+        from paos_input_cleanup import add_cleanup_parser
+        add_cleanup_parser(sub)
+    if selected in (None, "cat"):
+        from paos_cat_cli import add_cat_parser
+        add_cat_parser(sub)
+    if selected in (None, "mint"):
+        from paos_mint import add_parser as add_mint_parser
+        add_mint_parser(sub)
+
+    for names, register in (
+        (("health", "orient", "status", "inbox"), _add_entry),
+        (("attention",), _add_attention),
+        (("team", "peers"), _add_roster),
+        (("agent",), _add_agent),
+        (("wake",), _add_wake),
+        (("mail",), _add_mail),
+        (("library",), _add_library),
+        (("install",), _add_install),
+        (("project",), _add_project),
+        (("workstation",), _add_workstation),
+    ):
+        if selected is None or selected in names:
+            register(sub)
+    if selected and selected not in sub.choices:
+        return build_parser()
     return p
 
 

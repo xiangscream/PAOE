@@ -6,14 +6,13 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from paos_agent_activation import AgentActivationProblem
 from paos_agent_numbers import (
     NumbersProblem,
     agent_id_for_staff_number,
     load_numbers,
     resolve_numbers_path,
 )
-from paos_attention_service import (
+from paos_attention_home import (
     AttentionServiceProblem,
     resolve_rooter_home as attention_resolve_rooter_home,
     resolve_home_by_registry,
@@ -235,6 +234,7 @@ def _cross_project_target_lookup(
     target_agent_id: str,
 ) -> Callable[[str], dict[str, Any]] | None:
     """Find the target in its own project without reading either task file."""
+    from paos_agent_activation import AgentActivationProblem
     try:
         home_ref = resolve_home_by_registry(
             target_agent_id, installation_file=str(registry.installation_path))

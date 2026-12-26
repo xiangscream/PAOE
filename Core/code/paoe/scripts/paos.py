@@ -14,49 +14,34 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from paos_agent_numbers import NumbersProblem
-from paos_attention_service import AttentionServiceProblem
-from paos_cat_cli import execute_cat
-from paos_cli_agent import execute_agent
-from paos_cli_attention import execute_attention
-from paos_cli_entry import _prepare_resume_receiver, execute_orient, execute_status
 from paos_cli_identity import (
-    _resolve_agent_identity,
-    _resolve_staff_number_recipients,
-    _session_detail,
-    _validate_resolved_identity_subject,
+    _resolve_agent_identity, _resolve_staff_number_recipients,
+    _session_detail, _validate_resolved_identity_subject,
 )
 from paos_cli_io import CliError, RestClient, text_arg
-from paos_cli_mail import execute_mail
-from paos_cli_parser import build_parser
-from paos_cli_setup import (
-    _allocate_staff_number,
-    execute_health,
-    execute_install,
-    execute_project,
-    execute_workstation,
-)
-from paos_cli_wake import _inject_from_contact_store, _remind_via_native, execute_wake
-from paos_data_cli import execute_data
-from paos_home import HomeProblem
-from paos_inbox_cli import execute_inbox
-from paos_input_cleanup import execute_cleanup
+from paos_cli_parser import build_parser, parse_command
 from paos_installation import (
-    InstallationProblem,
-    effective_data_root,
-    load_installation_descriptor,
-    resolve_installation_path,
+    effective_data_root, load_installation_descriptor, resolve_installation_path,
 )
-from paos_library import LibraryProblem
-from paos_library_cli import execute_library
-from paos_mail import MailProblem
-from paos_notice import NoticeProblem
-from paos_phase_cli import execute_phase
-from paos_registry import ProjectRegistry, RegistryProblem
-from paos_roster_cli import execute_roster
-from paos_team_plan_cli import execute_team_actions
-from paos_todo import TodoProblem
-from paos_workstation import WorkstationProblem, posix_windows_drive_locator
+from paos_registry import ProjectRegistry
+from paos_workstation import posix_windows_drive_locator
+
+
+def _user_errors() -> tuple[type[Exception], ...]:
+    """Only materialize errors from other command families on the error path."""
+    from paos_agent_numbers import NumbersProblem
+    from paos_attention_home import AttentionServiceProblem
+    from paos_home import HomeProblem
+    from paos_installation import InstallationProblem
+    from paos_library import LibraryProblem
+    from paos_mail import MailProblem
+    from paos_notice import NoticeProblem
+    from paos_registry import RegistryProblem
+    from paos_todo import TodoProblem
+    from paos_workstation import WorkstationProblem
+    return (CliError, RegistryProblem, InstallationProblem, LibraryProblem, NumbersProblem,
+            WorkstationProblem, HomeProblem, MailProblem, NoticeProblem, AttentionServiceProblem,
+            TodoProblem, SqliteError, OSError, ValueError)
 
 
 def _installed_cat(args: argparse.Namespace, installation: Path) -> None:
@@ -67,9 +52,12 @@ def _installed_cat(args: argparse.Namespace, installation: Path) -> None:
     request to another profile's room at a guessed default port.
     """
     field = "url" if args.command == "cat" else "cat_url"
-    if not hasattr(args, field) or Path(__file__).resolve().parents[4].name != "paoe-core":
+    if not hasattr(args, field):
         return
     if getattr(args, field) not in (None, "", "http://127.0.0.1:8870"):
+        return
+    profile = load_installation_descriptor(installation)
+    if not profile["configured"] or Path(profile["source_root"]).parent.parent.parent.name != "paoe-core":
         return
     from paos_plugin_worker import Worker
     status = Worker(installation, "cat").status()
@@ -99,6 +87,7 @@ def execute(
     _installed_cat(args, resolved_installation_path)
     if args.command == "cat":
         from paos_mint import cat_event
+        from paos_cat_cli import execute_cat
         return execute_cat(
             args, RestClient(args.url, service="CAT"), text_arg,
             installation=resolved_installation_path,
@@ -113,24 +102,32 @@ def execute(
         return execute_mint(args, resolved_installation_path)
 
     if args.command == "install":
+        from paos_cli_setup import execute_install
         return execute_install(args, resolved_installation_path)
 
     if args.command == "workstation":
+        from paos_cli_setup import execute_workstation
         return execute_workstation(args, registry, resolved_installation_path)
     if args.command == "data":
+        from paos_data_cli import execute_data
         return execute_data(args, resolved_installation_path)
 
     if args.command == "orient":
+        from paos_cli_entry import execute_orient
         return execute_orient(args, registry, resolved_installation_path)
 
     if args.command in {"context", "stage", "content", "search"}:
+        from paos_phase_cli import execute_phase
         return execute_phase(args, resolved_installation_path, _resolve_agent_identity, RestClient)
     if args.command in {"team-plan", "task"}:
+        from paos_team_plan_cli import execute_team_actions
         return execute_team_actions(args, resolved_installation_path, _resolve_agent_identity, RestClient, text_arg)
     if args.command == "input-cleanup":
+        from paos_input_cleanup import execute_cleanup
         return execute_cleanup(args, resolved_installation_path)
 
     if args.command == "status":
+        from paos_cli_entry import execute_status
         return execute_status(args, registry, resolved_installation_path)
 
     if args.command == "inbox":
@@ -138,30 +135,39 @@ def execute(
         if not isinstance(project, dict):
             raise CliError("Project response is missing project", error_code="invalid_response")
         _session_detail(project, args.agent_id)
+        from paos_inbox_cli import execute_inbox
         return execute_inbox(args, project)
 
     if args.command in {"team", "peers"}:
+        from paos_roster_cli import execute_roster
         return execute_roster(args, registry)
 
     if args.command == "library":
+        from paos_library_cli import execute_library
         return execute_library(args, resolved_installation_path)
 
     if args.command == "attention":
+        from paos_cli_attention import execute_attention
         return execute_attention(args, registry, resolved_installation_path)
 
     if args.command == "mail":
+        from paos_cli_mail import execute_mail
         return execute_mail(args, registry, resolved_installation_path)
 
     if args.command == "agent":
+        from paos_cli_agent import execute_agent
         return execute_agent(args, registry, resolved_installation_path)
 
     if args.command == "wake":
+        from paos_cli_wake import execute_wake
         return execute_wake(args, registry, resolved_installation_path)
 
     if args.command == "health":
+        from paos_cli_setup import execute_health
         return execute_health(resolved_installation_path)
 
     if args.command == "project":
+        from paos_cli_setup import execute_project
         return execute_project(args, registry, resolved_installation_path)
 
     raise CliError("unsupported command", error_code="unsupported_command")
@@ -195,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    args = build_parser().parse_args(argv)
+    args = parse_command(sys.argv[1:] if argv is None else argv)
     installation_path = resolve_installation_path(args.installation_file)
     # All Home/Contact helpers use this one explicit installation, including
     # cross-project delivery. Scope is this invocation, restored for embedding.
@@ -215,9 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             result = {"guidance_hint": result["guidance_hint"], **result}
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("ok") is False else 0
-    except (CliError, RegistryProblem, InstallationProblem, LibraryProblem, NumbersProblem, WorkstationProblem,
-            HomeProblem, MailProblem, NoticeProblem, AttentionServiceProblem, TodoProblem,
-            SqliteError, OSError, ValueError) as exc:
+    except _user_errors() as exc:
         error = exc if isinstance(exc, CliError) else CliError(str(exc),
             error_code=getattr(exc, "code", "local_operation_failed"),
             details=getattr(exc, "details", {}))
@@ -238,3 +242,9 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+else:
+    # Maintenance scripts also import these original entry points directly.
+    # Terminal calls load only the selected command in execute() above.
+    from paos_cli_entry import _prepare_resume_receiver
+    from paos_cli_setup import _allocate_staff_number
+    from paos_cli_wake import _inject_from_contact_store, _remind_via_native, execute_wake
