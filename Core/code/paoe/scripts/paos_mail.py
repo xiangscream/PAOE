@@ -845,7 +845,11 @@ def parse_mail_frontmatter(text: str) -> dict[str, Any]:
     return result
 
 
-def list_mail(root: Path, agent_id: str) -> dict[str, Any]:
+def mail_metadata(root: Path, agent_id: str) -> Iterable[dict[str, Any]]:
+    """按原顺序列出未删除的信。只读信头，单封不可读时保留错误行。
+
+    新版按 Notice 判断未办。旧版 list_mail 才需逐封读取旧办结记录。
+    """
     mailbox = Path(root) / "Workstations" / agent_id / "mailbox"
     if not mailbox.is_dir():
         raise MailProblem(
@@ -853,29 +857,43 @@ def list_mail(root: Path, agent_id: str) -> dict[str, Any]:
             f"Agent mailbox 不存在：{mailbox}",
             {"agent_id": agent_id, "path": str(mailbox)},
         )
-    items: list[dict[str, Any]] = []
-    unhandled_count = 0
     for path in sorted(inbox.children(mailbox, "*.md"), reverse=True):
         if read_deleted(mailbox.parent, "mail", path.stem):
             continue
         try:
             meta = parse_mail_frontmatter(inbox.text(path))
         except (OSError, UnicodeError) as exc:
-            items.append(
-                {
-                    "filename": path.name,
-                    "path": str(path),
-                    "error": str(exc),
-                    "handled": False,
-                    "handling_state": "unhandled",
-                }
-            )
-            unhandled_count += 1
+            yield {"filename": path.name, "path": str(path), "error": str(exc)}
             continue
         declared_message_id = str(meta.get("message_id") or "").strip()
-        message_id = declared_message_id or path.stem
+        yield {
+            "filename": path.name,
+            "path": str(path),
+            "message_id": declared_message_id or path.stem,
+            "declared_message_id": declared_message_id,
+            "message_id_source": (
+                "frontmatter" if declared_message_id else "filename_fallback"
+            ),
+            "created_at": meta.get("created_at", ""),
+            "sender_kind": meta.get("sender_kind", ""),
+            "sender_id": meta.get("sender_id", ""),
+            "subject": meta.get("subject", ""),
+            "audience": meta.get("audience", ""),
+        }
+
+
+def list_mail(root: Path, agent_id: str) -> dict[str, Any]:
+    """旧版收件列表沿用原办结记录，保留逐封读取失败的原因。"""
+    mailbox = Path(root) / "Workstations" / agent_id / "mailbox"
+    items = list(mail_metadata(root, agent_id))
+    unhandled_count = 0
+    for item in items:
+        if "error" in item:
+            item.update(handled=False, handling_state="unhandled")
+            unhandled_count += 1
+            continue
         try:
-            handling = read_handling(root, agent_id, message_id)
+            handling = read_handling(root, agent_id, item["message_id"])
         except MailProblem as problem:
             handling = {
                 "handled": False,
@@ -886,28 +904,14 @@ def list_mail(root: Path, agent_id: str) -> dict[str, Any]:
                     "details": problem.details,
                 },
             }
-        if not handling.get("handled"):
-            unhandled_count += 1
-        items.append(
-            {
-                "filename": path.name,
-                "path": str(path),
-                "message_id": message_id,
-                "declared_message_id": declared_message_id,
-                "message_id_source": (
-                    "frontmatter" if declared_message_id else "filename_fallback"
-                ),
-                "created_at": meta.get("created_at", ""),
-                "sender_kind": meta.get("sender_kind", ""),
-                "sender_id": meta.get("sender_id", ""),
-                "subject": meta.get("subject", ""),
-                "audience": meta.get("audience", ""),
-                "handled": bool(handling.get("handled")),
-                "handling_state": str(handling.get("state") or "unhandled"),
-                "handling_reason": str(handling.get("reason") or ""),
-                "handling_error": handling.get("error"),
-            }
+        item.update(
+            handled=bool(handling.get("handled")),
+            handling_state=str(handling.get("state") or "unhandled"),
+            handling_reason=str(handling.get("reason") or ""),
+            handling_error=handling.get("error"),
         )
+        if not item["handled"]:
+            unhandled_count += 1
     return {
         "schema": "paos-workstation-mail-list/v1",
         "agent_id": agent_id,

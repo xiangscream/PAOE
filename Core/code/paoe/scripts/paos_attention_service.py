@@ -11,6 +11,7 @@ from __future__ import annotations
 import paos_inbox as inbox
 import hashlib
 import os
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from datetime import datetime, timezone
@@ -36,7 +37,7 @@ from paos_mail import (
     dispatch_status,
     expected_mail_sha,
     _sha256_text,
-    list_mail,
+    mail_metadata,
     parse_mail_frontmatter,
     read_mail_archive_home,
     send_mail,
@@ -73,7 +74,7 @@ from paos_attention_home import (
     resolve_project_home, resolve_rooter_home,
 )
 from paos_mail_lookup import (
-    _find_mail_item, _mail_item_source_ref, _read_mail_item_file, _read_mail_notice,
+    mail_handling, mail_row, _find_mail_item, _mail_item_source_ref, _read_mail_item_file, _read_mail_notice,
 )
 from paos_input_history import archive_input, archive_rooter_input, read_history_input
 
@@ -326,20 +327,21 @@ def _home_read_notice_tree(path: Path, *, collect: dict[str, bytes] | None = Non
     }
 
 
-def _home_read_notice_row(item: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "notice_id": item.get("notice_id"),
-        "source_kind": item.get("source_kind"),
-        "source_ref": item.get("source_ref"),
-        "summary": item.get("summary"),
-        "state": item.get("state"),
-        "read": item.get("read"),
-        "read_at": item.get("read_at"),
-        "handled": item.get("handled"),
-        "handled_at": item.get("handled_at"),
-        "activation_request_id": item.get("activation_request_id"),
-        "path": item.get("path"),
-    }
+def _notice_recovery(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """一次归类，保持原排序。读信与办结独立，已办未读仍需展示。"""
+    groups = {"unread_pending": [], "read_pending": [], "handled_unread": []}
+    fields = ("notice_id", "source_kind", "source_ref", "summary", "state", "read",
+              "read_at", "handled", "handled_at", "activation_request_id", "path")
+    for item in items:
+        state = item.get("state")
+        if state == "pending":
+            key = "read_pending" if item.get("read") else "unread_pending"
+        elif state == "handled" and not item.get("read"):
+            key = "handled_unread"
+        else:
+            continue
+        groups[key].append({field: item.get(field) for field in fields})
+    return {"counts": {key: len(rows) for key, rows in groups.items()}, **groups}
 
 
 def _home_read_consistency(
@@ -385,7 +387,6 @@ def read_home_state(home_ref: dict[str, Any]) -> dict[str, Any]:
         notices_dir = Path(ref["home_path"]) / "notices"
         todo_before = _home_read_todo_fingerprint(todo_file)
         blobs: dict[str, bytes] = {}
-        notice_paths: list[Path] = []
         notices_before = _home_read_notice_tree(notices_dir, collect=blobs)
         todo = read_todo(todo_file)
         notices = list_notices(Path(ref["home_path"]), blobs=blobs)
@@ -402,22 +403,6 @@ def read_home_state(home_ref: dict[str, Any]) -> dict[str, Any]:
 
     todo["groups"] = project_groups(todo.get("tasks") or [])
     current = dict(todo.get("current") or {})
-    notice_items = list(notices.get("items") or [])
-    read_pending = [
-        _home_read_notice_row(item)
-        for item in notice_items
-        if item.get("state") == "pending" and bool(item.get("read"))
-    ]
-    unread_pending = [
-        _home_read_notice_row(item)
-        for item in notice_items
-        if item.get("state") == "pending" and not bool(item.get("read"))
-    ]
-    handled_unread = [
-        _home_read_notice_row(item)
-        for item in notice_items
-        if item.get("state") == "handled" and not bool(item.get("read"))
-    ]
     observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     todo_updated_at = str(current.get("updated_at") or "").strip() or None
     read_model = {
@@ -465,16 +450,7 @@ def read_home_state(home_ref: dict[str, Any]) -> dict[str, Any]:
             notices_before,
             notices_after,
         ),
-        "recovery": {
-            "counts": {
-                "unread_pending": len(unread_pending),
-                "read_pending": len(read_pending),
-                "handled_unread": len(handled_unread),
-            },
-            "unread_pending": unread_pending,
-            "read_pending": read_pending,
-            "handled_unread": handled_unread,
-        },
+        "recovery": _notice_recovery(notices.get("items") or []),
     }
     return {
         "schema": ATTENTION_SERVICE_SCHEMA,
@@ -645,6 +621,11 @@ def _source_home_aliases(ref, installation_file=None):
     return verified
 
 
+def _notice_result(home: dict[str, Any], notice: dict[str, Any]) -> dict[str, Any]:
+    """单条通知的共用回执。原通知保留各自的已读、办结和提醒事实。"""
+    return {"schema": ATTENTION_SERVICE_SCHEMA, "home": home, "notice": notice}
+
+
 def read_source_status(
     *,
     home_ref: dict[str, Any],
@@ -661,17 +642,20 @@ def read_source_status(
     """
     try:
         ref = normalize_home_ref(home_ref)
-        identity = input_identity(
-            home_kind=ref["home_kind"],
-            home_id=ref["home_id"],
-            project_id=ref["project_id"],
-            source_kind=source_kind,
-            source_ref=source_ref,
-        )
-        path = Path(ref["home_path"])
         from paos_input_cleanup import read_deleted
+
+        path = Path(ref["home_path"])
+
+        def notice_key(home_id: str) -> str:
+            return notice_id_for(input_identity(
+                home_kind=ref["home_kind"], home_id=home_id, project_id=ref["project_id"],
+                source_kind=source_kind, source_ref=source_ref,
+            ))
+
+        key = notice_key(ref["home_id"])
         deletion = ((read_deleted(path, "mail", source_ref) if source_kind == "mail" else None)
-                    or read_deleted(path, "notice", notice_id_for(identity)))
+                    or read_deleted(path, "notice", key))
+
         def deleted_status(deletion):
             return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref,
                     "state": "deleted", "source_kind": source_kind, "source_ref": source_ref,
@@ -683,24 +667,18 @@ def read_source_status(
         if deletion:
             return deleted_status(deletion)
         try:
-            item = read_notice(path, notice_id_for(identity))
+            item = read_notice(path, key)
         except NoticeProblem as problem:
             if problem.code != "notice_missing":
                 raise
             legacy_ids = _source_home_aliases(ref, installation_file)
             for legacy_id in legacy_ids:
-                legacy_identity = input_identity(
-                    home_kind=ref["home_kind"],
-                    home_id=legacy_id,
-                    project_id=ref["project_id"],
-                    source_kind=source_kind,
-                    source_ref=source_ref,
-                )
-                deletion = read_deleted(path, "notice", notice_id_for(legacy_identity))
+                key = notice_key(legacy_id)
+                deletion = read_deleted(path, "notice", key)
                 if deletion:
                     return deleted_status(deletion)
                 try:
-                    item = read_notice(path, notice_id_for(legacy_identity))
+                    item = read_notice(path, key)
                     break
                 except NoticeProblem as legacy_problem:
                     if legacy_problem.code != "notice_missing":
@@ -709,11 +687,7 @@ def read_source_status(
                 raise problem
     except (HomeProblem, TodoProblem, NoticeProblem) as problem:
         raise _map_problem(problem) from problem
-    return {
-        "schema": ATTENTION_SERVICE_SCHEMA,
-        "home": ref,
-        "notice": item,
-    }
+    return _notice_result(ref, item)
 
 
 def register_direct_input(
@@ -953,11 +927,7 @@ def organize_input(
         )
     except (HomeProblem, NoticeProblem) as problem:
         raise _map_problem(problem) from problem
-    return {
-        "schema": ATTENTION_SERVICE_SCHEMA,
-        "home": ref,
-        "notice": item,
-    }
+    return _notice_result(ref, item)
 
 
 def mark_input_read(
@@ -979,11 +949,7 @@ def mark_input_read(
         )
     except (HomeProblem, NoticeProblem) as problem:
         raise _map_problem(problem) from problem
-    return {
-        "schema": ATTENTION_SERVICE_SCHEMA,
-        "home": ref,
-        "notice": item,
-    }
+    return _notice_result(ref, item)
 
 
 def handle_input(
@@ -1003,11 +969,17 @@ def handle_input(
         )
     except (HomeProblem, NoticeProblem) as problem:
         raise _map_problem(problem) from problem
-    return {
-        "schema": ATTENTION_SERVICE_SCHEMA,
-        "home": ref,
-        "notice": handled,
-    }
+    return _notice_result(ref, handled)
+
+
+def _project_mail_source(
+    root: Path, project: dict[str, Any], agent_id: str, message_id: str,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """读信与办结共用同一定位。旧信可按文件名查找，配对仍按迁移时的来源。"""
+    root = _runtime_root(root)
+    ref = project_agent_home(project=project, agent_id=agent_id, root_override=str(root))
+    item = _find_mail_item(root=root, agent_id=agent_id, lookup=message_id)
+    return ref, item, _mail_item_source_ref(item)
 
 
 def handle_mail_input(
@@ -1026,15 +998,8 @@ def handle_mail_input(
     use its filename stem for lookup while Notice keeps the explicit
     legacy-mail-file:<filename> source identity recorded by migration.
     """
-    root = _runtime_root(root)
     try:
-        ref = project_agent_home(
-            project=project,
-            agent_id=agent_id,
-            root_override=str(root),
-        )
-        mail_item = _find_mail_item(root=root, agent_id=agent_id, lookup=message_id)
-        source_ref = _mail_item_source_ref(mail_item)
+        ref, mail_item, source_ref = _project_mail_source(root, project, agent_id, message_id)
         notice_id, existing = _read_mail_notice(
             home_ref=ref, source_ref=source_ref, aliases=recipient_aliases)
         _read_mail_item_file(
@@ -1058,6 +1023,7 @@ def handle_mail_input(
         action_ref=action_ref,
     )
 
+
 def read_project_mail_input(
     *,
     root: Path,
@@ -1067,37 +1033,22 @@ def read_project_mail_input(
     recipient_aliases: set[str] | None = None,
 ) -> dict[str, Any]:
     """Read immutable Mail body plus unified Notice handling projection."""
-    root = _runtime_root(root)
     try:
-        ref = project_agent_home(
-            project=project,
-            agent_id=agent_id,
-            root_override=str(root),
-        )
-        mail_item = _find_mail_item(root=root, agent_id=agent_id, lookup=message_id)
-        source_ref = _mail_item_source_ref(mail_item)
+        ref, mail_item, source_ref = _project_mail_source(root, project, agent_id, message_id)
         mail = _read_mail_item_file(
             mail_item, agent_id=agent_id, recipient_aliases=recipient_aliases)
         notice_id, item = _read_mail_notice(
             home_ref=ref, source_ref=source_ref, aliases=recipient_aliases)
     except (HomeProblem, MailProblem, NoticeProblem) as problem:
         raise _map_problem(problem) from problem
-    mail["handling"] = {
-        "handled": item.get("state") == "handled",
-        "state": str(item.get("state") or "pending"),
-        "reason": str(item.get("resolution") or ""),
-        "handled_at": str(item.get("handled_at") or ""),
-        "action_ref": str(item.get("action_ref") or ""),
-        "notice_id": notice_id,
-        "source": "notice",
-        "source_ref": source_ref,
-    }
+    mail["handling"] = mail_handling(item, notice_id, source_ref)
     return {
         "schema": "paos-mail-attention-read/v1",
         "home": ref,
         "mail": mail,
         "notice": item,
     }
+
 
 def list_project_mail_inputs(
     *,
@@ -1117,65 +1068,21 @@ def list_project_mail_inputs(
             agent_id=agent_id,
             root_override=str(root),
         )
-        mail = list_mail(root, agent_id)
+        mail = list(mail_metadata(root, agent_id))
         notices = list_notices(Path(ref["home_path"]))
     except (HomeProblem, MailProblem, NoticeProblem) as problem:
         raise _map_problem(problem) from problem
-    by_source = {
-        (str(item.get("source_kind") or ""), str(item.get("source_ref") or "")): item
-        for item in notices.get("items") or []
-    }
-    items: list[dict[str, Any]] = []
-    pending_count = 0
-    unmapped_count = 0
-    for item in mail.get("items") or []:
-        if not isinstance(item, dict):
-            continue
-        projected = dict(item)
-        try:
-            source_ref = _mail_item_source_ref(item)
-        except AttentionServiceProblem as problem:
-            projected["input_state"] = "unmapped"
-            projected["mapping_error"] = problem.code
-            projected["recovery"] = (
-                "保留原件；通过转换 manifest 修复稳定 source mapping 后再处理。"
-            )
-            items.append(projected)
-            unmapped_count += 1
-            continue
-        notice = by_source.get(("mail", source_ref))
-        projected.pop("handled", None)
-        projected.pop("handling_state", None)
-        projected.pop("handling_reason", None)
-        projected.pop("handling_error", None)
-        projected["source_ref"] = source_ref
-        if notice is None:
-            projected["notice_id"] = ""
-            projected["input_state"] = "unmapped"
-            projected["resolution"] = ""
-            projected["action_ref"] = ""
-            projected["mapping_error"] = "attention_notice_missing_for_mail"
-            projected["recovery"] = (
-                "原件仍在 mailbox；按同一 migration manifest 补 Notice mapping，"
-                "不得回退 legacy .handled 作为第二权威。"
-            )
-            items.append(projected)
-            unmapped_count += 1
-            continue
-        if notice.get("state") == "pending":
-            pending_count += 1
-        projected["notice_id"] = notice.get("notice_id")
-        projected["input_state"] = notice.get("state")
-        projected["resolution"] = notice.get("resolution")
-        projected["action_ref"] = notice.get("action_ref")
-        items.append(projected)
+    by_source = {item["source_ref"]: item for item in notices["items"]
+                 if item["source_kind"] == "mail"}
+    items = [mail_row(item, by_source) for item in mail]
+    counts = Counter(item["input_state"] for item in items)
     return {
         "schema": "paos-mail-attention-list/v1",
         "home": ref,
         "count": len(items),
-        "pending_count": pending_count,
-        "unmapped_count": unmapped_count,
-        "unresolved_count": pending_count + unmapped_count,
+        "pending_count": counts["pending"],
+        "unmapped_count": counts["unmapped"],
+        "unresolved_count": counts["pending"] + counts["unmapped"],
         "items": items,
     }
 

@@ -12,7 +12,7 @@ from typing import Any
 import paos_inbox as inbox
 from paos_attention_home import AttentionServiceProblem
 from paos_home import normalize_home_ref
-from paos_mail import MAIL_ID_RE, list_mail, parse_mail_frontmatter
+from paos_mail import MAIL_ID_RE, mail_metadata, parse_mail_frontmatter
 from paos_notice import NoticeProblem, input_identity, notice_id_for, read_notice
 
 
@@ -99,11 +99,8 @@ def _find_mail_item(
     agent_id: str,
     lookup: str,
 ) -> dict[str, Any]:
-    listing = list_mail(root, agent_id)
     lookup = str(lookup or "").strip()
-    for item in listing.get("items") or []:
-        if not isinstance(item, dict):
-            continue
+    for item in mail_metadata(root, agent_id):
         candidates = {
             str(item.get("message_id") or ""),
             str(item.get("declared_message_id") or ""),
@@ -206,7 +203,35 @@ def read_rooter_input(home: dict[str, Any], message_id: str, aliases: set[str]) 
     source = declared if MAIL_ID_RE.fullmatch(declared) else "rooter-mail-file:" + path.name
     notice_id, notice = _read_mail_notice(home_ref=home, source_ref=source, aliases=aliases)
     return {**mail, "message_id": declared or stem, "home": home, "notice": notice,
-            "handling": {"handled": notice["state"] == "handled", "state": notice["state"],
-                         "reason": notice.get("resolution", ""), "handled_at": notice.get("handled_at", ""),
-                         "action_ref": notice.get("action_ref", ""), "notice_id": notice_id,
-                         "source": "notice", "source_ref": source}}
+            "handling": mail_handling(notice, notice_id, source)}
+
+
+def mail_handling(notice: dict[str, Any], notice_id: str, source_ref: str) -> dict[str, Any]:
+    """项目工位和 Rooter 按同一份 Notice 展示办结情况，不从已读推断。"""
+    return {
+        "handled": notice["state"] == "handled",
+        "state": notice["state"],
+        "reason": notice["resolution"],
+        "handled_at": notice["handled_at"],
+        "action_ref": notice["action_ref"],
+        "notice_id": notice_id,
+        "source": "notice",
+        "source_ref": source_ref,
+    }
+
+
+def mail_row(item: dict[str, Any], by_source: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """列表只认对应通知的处理状态。未配对的原信留在未办总数里。"""
+    try:
+        source = _mail_item_source_ref(item)
+    except AttentionServiceProblem as problem:
+        return {**item, "input_state": "unmapped", "mapping_error": problem.code,
+                "recovery": "保留原件；通过转换 manifest 修复稳定 source mapping 后再处理。"}
+    notice = by_source.get(source)
+    if notice is None:
+        return {**item, "source_ref": source, "notice_id": "", "input_state": "unmapped", "resolution": "",
+                "action_ref": "", "mapping_error": "attention_notice_missing_for_mail",
+                "recovery": "原件仍在 mailbox；按同一 migration manifest 补 Notice mapping，"
+                            "不得回退 legacy .handled 作为第二权威。"}
+    return {**item, "source_ref": source, "notice_id": notice["notice_id"], "input_state": notice["state"],
+            "resolution": notice["resolution"], "action_ref": notice["action_ref"]}
