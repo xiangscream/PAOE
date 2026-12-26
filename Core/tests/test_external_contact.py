@@ -168,6 +168,24 @@ class ExternalContactTests(TestCase):
                              "--request-id", result["remind"]["request_id"])[1]
         self.assertEqual(status["recent_deliveries"][0]["request_id"], result["remind"]["request_id"])
 
+    def test_shared_entry_preserves_grants_and_replay_without_local_script(self):
+        from paos_contact_entry import main
+
+        def shared(args):
+            return main(["--installation-file", str(self.f.install), "--home", self.sid, *args])
+
+        before = self.call(["status"])
+        first = self.send("shared-replay")
+        launcher = self.home / "contact.py"
+        launcher.unlink()
+        self.assertEqual(self.call(["status"], main=shared)["home"], before["home"])
+        self.assertEqual(self.send("shared-replay", main=shared)["result"]["message_id"],
+                         first["result"]["message_id"])
+        self.set_grant(targets=["rooter:rooter-001"])
+        denied = self.send("forbidden", main=shared, status=2)
+        self.assertEqual(denied["state"], "rejected")
+        self.assertFalse(launcher.exists())
+
     def test_generated_contact_keeps_status_and_prepare_removes_wake(self):
         status = self.call(["status"])
         self.assertEqual(status["home"]["home_id"], self.sid)

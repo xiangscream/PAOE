@@ -866,9 +866,8 @@ class HeadlessTests(unittest.TestCase):
         self.call('agent', 'send', '3002', '--to', 'S841', '--subject', 'first',
                   '--message-id', 'first-contact', '--body', 'original')
         self.assertFalse(list((home / 'mailbox').glob('*.md')))
-        # The System kit adds only its README. Notices still live exclusively in SQLite.
-        expected = ['README.md'] if (Path(__file__).resolve().parents[2] / 'Project-Template').is_dir() else []
-        self.assertEqual([f.name for f in (home / 'notices').glob('*.md')], expected)
+        # Onboarding is shared. Mail and notices stay in the recipient store.
+        self.assertFalse(list((home / 'notices').glob('*.md')))
         self.assertIn('original', self.call('mail', 'read', '3002', 'S841', 'first-contact')[1]['markdown'])
         notice = self.call('attention', 'source-status', '3002', 'S841',
                            '--source-kind', 'mail', '--source-ref', 'first-contact')[1]['notice']
@@ -892,8 +891,8 @@ class HeadlessTests(unittest.TestCase):
                   '--subject', 'subject', '--body', 'first')
         self.assertFalse(list((home / 'mailbox').glob('*.md')))
         if (Path(__file__).resolve().parents[2] / 'Project-Template').is_dir():
-            for name in ('contact.py', 'STATUS.md', 'CONTACT.md', 'notices/antigravity.py', 'notices/README.md'):
-                self.assertTrue((home / name).is_file(), name)
+            self.assertFalse(list(home.rglob('*.py')))
+            self.assertEqual(sorted(p.name for p in home.rglob('*.md')), ['ENTRY.md', 'TODO.md'])
             self.assertIn('ONBOARD', (home / 'TODO.md').read_text(encoding='utf8'))
         self.assertFalse(list((home / 'notices').glob('notice-*.md')))
         self.assertIn('first', self.call('mail', 'read', '3003', 'S842', 'first-in-project')[1]['markdown'])

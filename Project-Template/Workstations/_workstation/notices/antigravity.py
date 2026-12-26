@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 sys.dont_write_bytecode = True
+# Embedded Python does not add the script directory to sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wake_entry import context
 
 
@@ -82,8 +84,8 @@ def register(root, agent, session, scripts):
 
 def verify(runtime, session):
     data = json.loads(runtime.read_bytes())
-    from runtime_injection import _origin
-    endpoint = urlsplit(_origin(data["endpoint"]))
+    from runtime_transports.base import origin
+    endpoint = urlsplit(origin(data["endpoint"]))
     if (data["targets"] != [session] or not data.get("token") or endpoint.scheme != "http"
             or endpoint.hostname != "127.0.0.1" or not endpoint.port):
         raise ValueError("接收器目标或本机地址错误")
@@ -94,9 +96,10 @@ def verify(runtime, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installation-file", default=os.environ.get("PAOS_INSTALLATION_FILE"))
+    parser.add_argument("--home", help="从主体共享入口接入已登记的员工号")
     parser.add_argument("--session-id", required=True)
     args = parser.parse_args()
-    install, _, scripts, home, ref = context(args.installation_file)
+    install, _, scripts, home, ref = context(args.installation_file, home_id=args.home)
     from paos_contact import load_native_targets
     agent = ref["home_id"]
     from paos_wake_delivery import target_for_home
@@ -149,7 +152,11 @@ def main():
         raise ValueError("未读到有效绑定")
     check_enabled()
     verify(runtime, args.session_id)
-    print("接收器已监听。待同事发一封验收信，本人实读并回告标记。")
+    if args.home is not None:
+        # The plugin client parses a single JSON response. Listening is not a read receipt.
+        print(json.dumps({"ok": True, "home": agent, "listening": True}))
+    else:
+        print("接收器已监听。待同事发一封验收信，本人实读并回告标记。")
 
 
 if __name__ == "__main__":

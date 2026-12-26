@@ -52,6 +52,18 @@ class WakeEntryTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             return self.entry.main(driver, ['--installation-file', str(self.install), *args])
 
+    def test_shared_entry_uses_registered_home_and_copies_cannot_retarget(self):
+        spec = importlib.util.spec_from_file_location("shared_wake_entry", MOTHER / "wake_entry.py")
+        shared = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shared)
+        before = self.snapshot()
+        result = shared.context(str(self.install), home_id="3002-s099")
+        self.assertEqual(result[3], self.home.resolve())
+        self.assertEqual(result[4]["home_id"], "3002-s099")
+        with self.assertRaisesRegex(ValueError, "共享入口"):
+            self.entry.context(str(self.install), home_id="3002-s099")
+        self.assertEqual(before, self.snapshot())
+
     def test_codex_binding_uses_this_home_and_explicit_installation(self):
         before = self.snapshot()
         with patch.dict(os.environ, {'PAOS_INSTALLATION_FILE': str(self.root/'wrong.json')}), \
@@ -160,6 +172,34 @@ class SidecarOnboardingTests(unittest.TestCase):
         self.db = self.root/"antigravity/conversations"/(self.session+".db")
         self.db.parent.mkdir(parents=True)
         self.db.touch()
+
+    def test_plugin_receives_json_only_after_listener_and_binding_are_verified(self):
+        import socket
+
+        install = self.root / "installation.json"
+        install.write_text(json.dumps({"schema": "paos-installation/v1", "source_root": str(SCRIPTS.parent),
+                                       "data_root": str(self.root/"data"),
+                                       "library_roots_config": str(self.root/"libraries.json")}))
+        ref = {"home_id": "S999", "project_id": "3002", "project_root": str(self.root)}
+        gemini = self.root / ".gemini"
+        gemini.mkdir()
+        self.config.parent.rename(gemini / "config")
+        self.db.parent.parent.rename(gemini / "antigravity")
+        runtime = gemini / "antigravity/sidecar_data/paoe-wake-s999/data/wake-receiver.json"
+        runtime.parent.mkdir(parents=True)
+        out = io.StringIO()
+        with socket.socket() as server, patch.object(Path, "home", return_value=self.root), \
+             patch.object(self.agy, "context", return_value=(install, {}, SCRIPTS, self.root, ref)) as context, \
+             patch.object(sys, "argv", ["antigravity.py", "--installation-file", str(install),
+                                         "--home", "S999", "--session-id", self.session]), \
+             contextlib.redirect_stdout(out):
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            runtime.write_text(json.dumps({"endpoint": f"http://127.0.0.1:{server.getsockname()[1]}",
+                                           "targets": [self.session], "token": "fixture"}))
+            self.agy.main()
+        context.assert_called_once_with(str(install), home_id="S999")
+        self.assertEqual(json.loads(out.getvalue()), {"ok": True, "home": "S999", "listening": True})
 
     def test_waiting_changes_are_checked_before_contact_write(self):
         from paos_wakeup import bind_wakeup

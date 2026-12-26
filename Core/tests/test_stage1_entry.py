@@ -275,13 +275,32 @@ class StageOneEntryTests(unittest.TestCase):
         if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
             self.skipTest("System distribution only")
         home = self.new_home()
-        for name in ("contact.py", "CONTACT.md", "STATUS.md", "notices/README.md",
-                     "notices/antigravity.py", "notices/codex.py", "notices/dsh.py",
-                     "notices/opencode.py", "notices/wake_entry.py"):
-            self.assertTrue((home / name).is_file(), name)
+        self.assertEqual(sorted(p.name for p in home.rglob("*.md")), ["ENTRY.md", "TODO.md"])
+        self.assertFalse(list(home.rglob("*.py")))
         todo = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))
         self.assertEqual([(row["id"], row["state"]) for row in todo["tasks"]],
                          [("T-001", "todo"), ("ONBOARD", "todo")])
+
+    def test_reserved_home_keeps_handwritten_entries_and_links_one_shared_guide(self):
+        if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
+            self.skipTest("System distribution only")
+        home = self.f.vault / "Workstations/3002-s003"
+        (home / "notices").mkdir(parents=True)
+        originals = [home / name for name in ("contact.py", "CONTACT.md", "notices/codex.py",
+                                                "notices/README.md", "notices/wake_entry.py")]
+        for path in originals:
+            path.write_bytes(b"preserve owner content")
+        with self.f.entry_template.open("a", encoding="utf8") as stream:
+            stream.write("\n{{onboarding_link}}\n")
+        self.new_home()
+        todo = (home / "TODO.md").read_text(encoding="utf8")
+        source = parse_todo(todo)["tasks"][1]["source_refs"][0]
+        self.assertIn(source, (home / "ENTRY.md").read_text(encoding="utf8"))
+        self.f.call("workstation", "init", "3002", "3002-s003", "--guide-root", str(self.guide))
+        self.assertEqual(todo, (home / "TODO.md").read_text(encoding="utf8"))
+        self.assertEqual(set(home.rglob("*.py")), {p for p in originals if p.suffix == ".py"})
+        for path in originals:
+            self.assertEqual(path.read_bytes(), b"preserve owner content")
 
     def test_one_cross_project_mail_records_read_then_links_onboard_without_closing_work(self):
         if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
@@ -293,7 +312,10 @@ class StageOneEntryTests(unittest.TestCase):
         call("project", "register", project, "--root", str(vault), "--coordinator", agent)
         call("workstation", "init", project, agent, "--guide-root", str(self.guide))
         home = vault / "Workstations" / agent
-        guide = (home / "notices/README.md").read_text(encoding="utf-8")
+        task = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))["tasks"][1]
+        guide_path, anchor = task["source_refs"][0].split("#")
+        self.assertEqual(anchor, "入职")
+        guide = Path(guide_path).read_text(encoding="utf-8")
         for step in ("attention read", "attention source-status", "--task ONBOARD", "mail reply"):
             self.assertIn(step, guide)
         mid = "wake-onboard-fixture"

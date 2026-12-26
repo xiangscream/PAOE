@@ -344,7 +344,7 @@ def render_fixed_entry(
     cli_block = "（未登记）"
     if installed_path and source_root:
         cli = Path(posix_windows_drive_locator(str(source_root))) / "scripts" / "paos.py"
-        argv = [sys.executable, "-X", "utf8", str(cli), "--installation-file", installed_path]
+        argv = [sys.executable, "-B", "-X", "utf8", str(cli), "--installation-file", installed_path]
         if library_config_path:
             argv.extend(["--library-roots-config", library_config_path])
         if os.name == "nt":
@@ -375,6 +375,7 @@ def render_fixed_entry(
         "installation_file": installed_path or "（未登记）",
         "library_roots_config": library_config_path or "（未登记）",
         "cli_block": cli_block,
+        "onboarding_link": link("入职与首次接话", str(_onboarding_guide(system_root)), "#入职"),
         "project_index_link": link("INDEX", str(project_root / "INDEX.md")),
         "project_agents_link": link("AGENTS", str(project_root / "AGENTS.md")),
         "project_team_link": link("TEAM", str(project_root / "TEAM.md")),
@@ -431,13 +432,19 @@ def render_entry_template(template: Path, values: dict[str, str]) -> str:
 
 
 
+def _onboarding_guide(system_root: str) -> Path:
+    root = (Path(posix_windows_drive_locator(system_root)).expanduser().resolve()
+            if system_root else Path(__file__).resolve().parents[4])
+    return root / "Project-Template/Workstations/_workstation/notices/README.md"
+
+
 def render_initial_todo(
     *,
     project: dict[str, Any],
     session: dict[str, Any],
     work: dict[str, Any] | None,
     objective: str = "",
-    onboard: bool = False,
+    onboarding_ref: str = "",
 ) -> str:
     """Render the one normal new-Home TODO contract: paos-todo/v4."""
     project_id = _single_line(project.get("id"))
@@ -494,8 +501,8 @@ def render_initial_todo(
             ] + ([{
                 "id": "ONBOARD", "state": "todo",
                 "title": "入职：核对职责，配置并启用本人唤醒器，实读一次验收信并回告标记",
-                "source_refs": ["notices/README.md#入职"],
-            }] if onboard else []),
+                "source_refs": [onboarding_ref],
+            }] if onboarding_ref else []),
         )
     except Exception as exc:
         code = str(getattr(exc, "code", "todo_render_failed"))
@@ -681,206 +688,14 @@ def _source_scripts() -> Path:
     return scripts
 
 
-def _resolve_home():
-    _source_scripts()
-    from paos_attention_service import resolve_home_by_registry
-    try:
-        ref = resolve_home_by_registry(HOME_ID, installation_file=str(INSTALLATION_FILE))
-    except Exception as exc:
-        raise ContactEntryError(f"home_unresolved: {type(exc).__name__}: {exc}") from exc
-    local = Path(__file__).resolve().parent
-    resolved = Path(str(ref["home_path"])).resolve()
-    if os.path.normcase(str(local)) != os.path.normcase(str(resolved)):
-        raise ContactEntryError("contact_home_locator_mismatch")
-    if str(ref.get("home_kind") or "") != HOME_KIND:
-        raise ContactEntryError("contact_home_kind_mismatch")
-    return ref
-
-
-def _load_read_services():
-    _source_scripts()
-    from paos_attention_service import read_home_state
-    from paos_contact import runtime_contact
-    return read_home_state, runtime_contact
-
-
-def _contact_store_root(ref: dict) -> Path:
-    """Existing install/Contact locator: Project native-target store lives at the
-    Project root's private-data, not inside the Home directory; the Rooter Home's
-    own Contact store root is the registered Rooter Home."""
-    if HOME_KIND == "project_agent":
-        root_text = str(ref.get("project_root") or "").strip()
-        if not root_text:
-            raise ContactEntryError("contact_project_root_missing")
-        return Path(_locator_for_platform(root_text)).expanduser()
-    return Path(str(ref["home_path"]))
-
-
-def cmd_status(full=False):
-    ref = _resolve_home()
-    read_home_state, runtime_contact = _load_read_services()
-    runtime = runtime_contact(_contact_store_root(ref), HOME_ID, installation_path=INSTALLATION_FILE)
-    payload = {
-        "schema": "paos-contact/v1",
-        "action": "status",
-        "mode": "full" if full else "compact",
-        "home": ref,
-        "runtime_contact": runtime,
-        "capabilities": {
-            "status": "supported_read_only",
-            "full_status": "supported_read_only",
-            "notify": "internal_project_agent_or_authorized_external_caller",
-            "prepare": "manual_native_owner_only",
-            "send": "authorized_external_caller_only",
-        },
-    }
-    if full:
-        payload["read_model"] = read_home_state(ref).get("read_model") or {}
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0
-
-
-def cmd_notify(message_id: str, caller: str = "", token_stdin: bool = False, remind: bool = False):
-    ref = _resolve_home()
-    if not caller:
-        if remind or token_stdin:
-            raise ContactEntryError("external_caller_required")
-        return _cmd_notify_internal(ref, message_id)
-    scripts = _source_scripts()
-    if str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
-    from paos_external_contact import ExternalContactProblem, notify_external
-
-    try:
-        result = notify_external(
-            installation_file=INSTALLATION_FILE, caller_id=caller,
-            token=_external_token(token_stdin), home_ref=ref,
-            external_id=message_id, remind=bool(remind),
-        )
-    except ExternalContactProblem as error:
-        print(json.dumps({
-            "schema": "paos-contact/v1", "action": "notify", "home": ref,
-            "state": "rejected", "error_code": error.code, "error": str(error),
-        }, ensure_ascii=False, indent=2))
-        return 2
-    print(json.dumps({"schema": "paos-contact/v1", "action": "notify", "home": ref, "result": result}, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _cmd_notify_internal(ref, message_id: str):
-    if HOME_KIND != "project_agent" or not PROJECT_ID:
-        print(json.dumps({
-            "schema": "paos-contact/v1", "action": "notify", "home": ref,
-            "state": "unsupported", "reason": "rooter_notify_not_in_project_mail_contract",
-        }, ensure_ascii=False, indent=2))
-        return 2
-    scripts = _source_scripts()
-    command = [
-        sys.executable, "-X", "utf8", "-B", str(scripts / "paos.py"),
-        "--json", "attention", "notify", PROJECT_ID, message_id,
-        "--agent", HOME_ID,
-    ]
-    completed = subprocess.run(command, check=False)
-    return int(completed.returncode)
-
-
-def cmd_prepare():
-    ref = _resolve_home()
-    _, runtime_contact = _load_read_services()
-    runtime = runtime_contact(_contact_store_root(ref), HOME_ID, installation_path=INSTALLATION_FILE)
-    receiver = runtime.get("receiver") if isinstance(runtime, dict) else None
-    state = "already_prepared" if isinstance(receiver, dict) and receiver.get("prepared") is True else "manual_native_owner_required"
-    print(json.dumps({
-        "schema": "paos-contact/v1",
-        "action": "prepare",
-        "home": ref,
-        "state": state,
-        "performed": False,
-        "reason": "contact entry never synthesizes SessionStart or copies native credentials",
-        "runtime_contact": runtime,
-    }, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _external_token(token_stdin: bool) -> str:
-    if token_stdin:
-        return sys.stdin.read().strip()
-    return os.environ.get("PAOS_EXTERNAL_TOKEN", "")
-
-
-def cmd_send(message_id: str, body_file: str, remind: bool, caller: str = "", token_stdin: bool = False):
-    ref = _resolve_home()
-    if not caller:
-        print(json.dumps({
-            "schema": "paos-contact/v1", "action": "send", "home": ref,
-            "state": "unsupported",
-            "reason": "external caller identity is required; internal callers continue to use agent send",
-        }, ensure_ascii=False, indent=2))
-        return 2
-    scripts = _source_scripts()
-    if str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
-    from paos_external_contact import ExternalContactProblem, send_external
-
-    try:
-        result = send_external(
-            installation_file=INSTALLATION_FILE, caller_id=caller,
-            token=_external_token(token_stdin), home_ref=ref,
-            external_id=message_id, subject="External message", body_file=body_file,
-            remind=bool(remind),
-        )
-    except ExternalContactProblem as error:
-        print(json.dumps({
-            "schema": "paos-contact/v1", "action": "send", "home": ref,
-            "state": "rejected", "error_code": error.code, "error": str(error),
-        }, ensure_ascii=False, indent=2))
-        return 2
-    print(json.dumps({"schema": "paos-contact/v1", "action": "send", "home": ref, "result": result}, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _configure_utf8_stdout():
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8")
-
-
 def main(argv=None):
-    _configure_utf8_stdout()
-    import argparse
-    parser = argparse.ArgumentParser(description="PAOS per-Home thin contact entry")
-    sub = parser.add_subparsers(dest="command", required=True)
-    status = sub.add_parser("status", help="Read compact contact status; --full also reads Home/TODO/Notice history")
-    status.add_argument("--full", action="store_true", help="Read the complete Home read model (TODO/Tasks/Notice history)")
-    notify = sub.add_parser("notify", help="Request activation for an existing durable Mail source")
-    notify.add_argument("--caller", default="")
-    notify.add_argument("--message-id", required=True)
-    notify.add_argument("--token-stdin", action="store_true")
-    notify.add_argument("--remind", action="store_true")
-    sub.add_parser("prepare", help="Report whether native preparation is already present; never synthesizes a SessionStart event")
-    send = sub.add_parser("send", help="Authorized external durable send through this exact Home")
-    send.add_argument("--caller", default="")
-    send.add_argument("--message-id", required=True)
-    send.add_argument("--body-file", required=True)
-    send.add_argument("--remind", action="store_true")
-    send.add_argument("--token-stdin", action="store_true")
-    args = parser.parse_args(argv)
     try:
-        if args.command == "status":
-            return cmd_status(bool(getattr(args, "full", False)))
-        if args.command == "notify":
-            return cmd_notify(args.message_id, getattr(args, "caller", ""), bool(getattr(args, "token_stdin", False)), bool(getattr(args, "remind", False)))
-        if args.command == "prepare":
-            return cmd_prepare()
-        return cmd_send(args.message_id, args.body_file, args.remind, getattr(args, "caller", ""), bool(getattr(args, "token_stdin", False)))
+        _source_scripts()
     except ContactEntryError as exc:
-        print(json.dumps({
-            "schema": "paos-contact/v1",
-            "state": "unavailable",
-            "error": str(exc),
-        }, ensure_ascii=False, indent=2))
+        print(json.dumps({"schema": "paos-contact/v1", "state": "unavailable", "error": str(exc)}))
         return 2
+    from paos_contact_entry import main as run
+    return run(argv, local=(INSTALLATION_FILE, HOME_ID, HOME_KIND, Path(__file__).resolve().parent))
 
 
 if __name__ == "__main__":
@@ -1203,13 +1018,13 @@ def ensure_fixed_workstation(
         source_root=source_root,
         system_root=system_root,
     )
-    template_root = (Path(posix_windows_drive_locator(system_root)).expanduser()
-                     if system_root else Path(__file__).resolve().parents[4])
-    kit = template_root / "Project-Template/Workstations/_workstation/notices"
-    onboard = kit.parent.is_dir()
-    helpers = ("README.md", "wake_entry.py", "codex.py", "opencode.py", "dsh.py", "antigravity.py")
+    # A bare Core checkout can omit the System template. A partial System
+    # must not silently skip first contact or publish a broken ONBOARD link.
+    guide_file = _onboarding_guide(system_root)
+    if guide_file.parent.parent.is_dir() and not guide_file.is_file():
+        raise WorkstationProblem("workstation_guide_missing", f"缺少共享入职说明：{guide_file}")
     todo_text = render_initial_todo(
-        onboard=onboard,
+        onboarding_ref=guide_file.as_posix() + "#入职" if guide_file.is_file() else "",
         project=project,
         session=session,
         work=work,
@@ -1231,12 +1046,6 @@ def ensure_fixed_workstation(
             stage.mkdir()
             (stage / "ENTRY.md").write_text(entry_text, encoding="utf-8")
             (stage / "notices").mkdir()
-            # Only the complete System distribution ships the workstation kit.
-            if onboard:
-                for name in helpers:
-                    shutil.copyfile(kit / name, stage / "notices" / name)
-                ensure_contact_package(home_path=stage, home_kind="project_agent", home_id=agent_id,
-                                       project_id=project["id"], installation_file=installation_file)
             (stage / "TODO.md").write_text(todo_text, encoding="utf-8")
             (stage / "mailbox").mkdir()
             # Publish mailbox and selector in one directory rename. An earlier
@@ -1254,9 +1063,6 @@ def ensure_fixed_workstation(
                         str(workstation / inbox.MARKER),
                     ]
                 )
-                if onboard:
-                    created.extend(str(workstation / "notices" / name) for name in helpers)
-                    created.extend(str(workstation / name) for name in ("contact.py", "CONTACT.md", "STATUS.md"))
             except FileExistsError:
                 shutil.rmtree(stage, ignore_errors=True)
         except Exception as exc:
@@ -1277,17 +1083,6 @@ def ensure_fixed_workstation(
         )
 
     _validate_existing_workstation_home(workstation)
-    # A reserved Home can already contain handwritten files. Fill gaps before publishing ONBOARD.
-    if onboard and not (workstation / "TODO.md").exists():
-        for name in helpers:
-            destination = workstation / "notices" / name
-            if _publish_text_if_absent(destination, (kit / name).read_text(encoding="utf-8")):
-                created.append(str(destination))
-            if not destination.is_file():
-                raise WorkstationProblem("workstation_kit_conflict", f"入职文件路径冲突：{destination}")
-        package = ensure_contact_package(home_path=workstation, home_kind="project_agent", home_id=agent_id,
-                                         project_id=project["id"], installation_file=installation_file)
-        created.extend(package["created_paths"])
     # A pre-created directory can also receive its first TODO through init.
     # Existing Homes and their chosen storage remain on the migration path.
     if not (workstation / "TODO.md").exists() and not (workstation / inbox.MARKER).exists():

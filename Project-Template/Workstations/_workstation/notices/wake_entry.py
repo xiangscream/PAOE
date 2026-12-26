@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 
-def context(installation_file: str):
+def context(installation_file: str, *, home_id: str | None = None):
     if not installation_file:
         raise ValueError("设置 PAOS_INSTALLATION_FILE 或传 --installation-file；路径见本人 ENTRY。")
     installation = Path(installation_file).expanduser()
@@ -25,6 +25,16 @@ def context(installation_file: str):
     from paos_attention_service import resolve_home_by_registry
 
     descriptor = load_installation_descriptor(installation)
+    # Only the installed shared entry may choose a registered Home. A copied
+    # launcher must still match its own directory, even when passed --home.
+    if home_id is not None:
+        shared = source.parents[2] / "Project-Template/Workstations/_workstation/notices"
+        if Path(__file__).resolve().parent != shared.resolve():
+            raise ValueError("仅当前安装的共享入口可以指定 --home。")
+        ref = resolve_home_by_registry(home_id, installation_file=str(installation))
+        if ref["home_kind"] != "project_agent":
+            raise ValueError("此入口只接入已登记的项目工位。")
+        return installation, descriptor, scripts, Path(ref["home_path"]).resolve(), ref
     home = Path(__file__).resolve().parent.parent
     ref = resolve_home_by_registry(home.name, installation_file=str(installation))
     if home != Path(ref["home_path"]).resolve():

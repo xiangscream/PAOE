@@ -162,7 +162,7 @@ def bind_wakeup(
             Path(locator).is_absolute() or PureWindowsPath(locator).is_absolute()
         ):
             raise WakeProblem("wake_antigravity_receiver_config_required",
-                              "请从工位 notices/antigravity.py 配置接收器，runtime_file 需要绝对路径。",
+                              "请从 PAOE 主体接入 Antigravity，runtime_file 需要绝对路径。",
                               {"agent_id": agent_id})
         if "token" in target:
             raise WakeProblem("wake_antigravity_private_grant",
