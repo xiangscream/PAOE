@@ -542,6 +542,8 @@ def run(root,browser):
     assert hook['remaining']=='' and '已留注' in hook['status'],hook
     assert hook['selects']==0 and hook['otherInputs']==0,hook
     print('PASS onRecorded hook and auto related task attachment')
+    from shared_case import check_shared
+    check_shared(p,reader,root,capture)
     assert not errors,errors
     print('PASS shared work, plain note form, recipient reminders, auto tasks, old drafts, lost receipt and repair')
     p.close()

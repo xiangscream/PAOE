@@ -378,19 +378,43 @@ module.exports=function mount(root,api){
      body.append(group)
    }
  }
+ // Interpret standalone Obsidian block IDs only in Markdown prose. A fenced
+ // example, an inline caret or quoted text is part of the author's words.
+ function* markdownLines(text){
+   let fence=''
+   for(const raw of text.split(/\r?\n/)){
+     const marker=raw.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/)
+     if(fence||marker){
+       if(!fence)fence=marker[1]
+       else if(marker&&marker[1].startsWith(fence)&&!marker[2].trim())fence=''
+       yield {line:raw,code:true}
+       continue
+     }
+     const anchor=raw.match(/^ {0,3}(\^[a-zA-Z0-9-]+)[ \t]*$/)
+     if(anchor){yield {anchor:anchor[1]};continue}
+     const heading=raw.match(/^ {0,3}(#{1,6})[ \t]+(.+)/)
+     yield {line:heading?heading[2]:raw,level:heading?.[1].length}
+   }
+ }
  function markdown(body,d,scope){
-   const nodes=[]
-   for(const line of d.text.split(/\r?\n/)){
-     const row=el(/^#/.test(line)?'h3':'div','line')
+   let previous,target
+   for(const {line,level,anchor,code} of markdownLines(d.text)){
+     if(anchor){
+       if(anchor===d.anchor)target=previous
+       continue
+     }
+     const row=el(level?'h3':'div','line')
+     if(line.trim())previous=row
+     if(code){row.textContent=line;body.append(row);continue}
      let end=0
      for(const m of line.matchAll(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
        row.append(line.slice(end,m.index),button(m[1],()=>preview(d.pid,m[2].replace(/^<|>$/g,''),d.name,scope)))
        end=m.index+m[0].length
      }
-     row.append(line.slice(end));body.append(row);nodes.push(row)
+     row.append(line.slice(end));body.append(row)
+     if(d.anchor&&!target&&row.textContent===d.anchor)target=row
    }
    if(d.anchor){
-     const target=nodes.find(n=>n.textContent.replace(/^#+\s*/,'')===d.anchor)
      if(target)target.scrollIntoView({block:'nearest'})
      else body.prepend(el('p','','未找到原章节 · '+d.anchor))
    }
@@ -412,15 +436,19 @@ module.exports=function mount(root,api){
  function story(host,d){
    if(d.kind!=='md'){host.append(el('div','line',d.text));return}
    let block=host
-   for(const line of d.text.split(/\r?\n/)){
-     if(!line.trim())continue
-     const heading=line.match(/^(#{1,6})\s+(.+)/)
-     if(heading){
-       if(heading[1]==='##'){
+   for(const {line,level,code,anchor} of markdownLines(d.text)){
+     if(anchor||!line.trim())continue
+     if(code){block.append(el('p','line',line));continue}
+     if(level){
+       // task log writes dated sections. A response can itself end with
+       // another heading (for example a list of references).
+       const journal=(level===2||level===3)&&/^(\d{4}-\d\d-\d\dT\S+|\d+ 月 \d+ 日)/.exec(line)
+       if(level===2||journal){
          block=el('section','turn')
+         if(journal)block.dataset.record=journal[1]
          host.append(block)
        }
-       block.append(el(heading[1]==='#'?'h2':'h3','',heading[2]))
+       block.append(el(level===1?'h2':'h3','',line))
        continue
      }
      const row=el(line.startsWith('>')?'blockquote':'p','line')
@@ -448,6 +476,7 @@ module.exports=function mount(root,api){
    if(!remaining.size)return
    function quote(c){
      const row=el('div','prompt')
+     row.dataset.at=c.at
      row.append(el('small','','你 · '+c.at.slice(0,19).replace('T',' ')),el('blockquote','line',c.text))
      return row
    }
@@ -473,35 +502,54 @@ module.exports=function mount(root,api){
    // Keep fresh prompts visible before the author has updated the draft.
    group.firstElementChild.after(...[...remaining.values()].reverse().map(quote))
  }
+ // Group only current manuscripts, never tasks or recipients. The reader has
+ // already resolved each local path. File URLs escape literal '#' and '?'.
+ function draftKey(draft){return draft.url.split(/[?#]/,1)[0]}
+ function manuscripts(authors){
+   const groups=new Map()
+   for(const a of authors){
+     const current=a.drafts.at(-1)
+     const key=current?draftKey(current):a
+     if(!groups.has(key))groups.set(key,[])
+     groups.get(key).push(a)
+   }
+   return groups.values()
+ }
  async function intent(body,source){
    const authors=await api.ask('intent',source)
    body.replaceChildren()
    if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
-   for(const a of authors){
+   for(const contributors of manuscripts(authors)){
+     const a=contributors[0]
+     const staff=[...new Set(contributors.map(c=>c.staff))].join(' · ')
+     const titles=[...new Set(contributors.map(c=>c.title))].join(' · ')
      const group=el('section','intent')
-     group.dataset.author=a.staff+'/'+a.task
-     group.dataset.title=a.title
+     group.dataset.author=contributors.map(c=>c.staff+'/'+c.task).join(' · ')
+     group.dataset.title=titles
      body.append(group)
-     group.append(el('div','byline',a.staff+'　/　'+a.title))
-     if(a.unreadable_projects?.length)
-       group.append(el('p','quiet','以下项目的批注暂时无法读取：'+a.unreadable_projects.join('、')))
+     group.append(el('div','byline',staff+'　/　'+titles))
+     const missing=new Set(contributors.flatMap(c=>c.unreadable_projects||[]))
+     if(missing.size)group.append(el('p','quiet','以下项目的批注暂时无法读取：'+[...missing].join('、')))
      const current=a.drafts.at(-1)
      if(current){
        const main=el('div','story','正在读取原稿…')
        group.append(main)
        await readDraft(main,current).catch(e=>{main.textContent=e.message})
      }else{
-       if(a.body)group.append(el('div','line',a.body))
+       if(a.body)group.append(el('div','line',[...markdownLines(a.body)].filter(r=>!r.anchor).map(r=>r.line).join('\n')))
        if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
        group.append(el('p','quiet','作者尚未关联独立稿。'))
      }
-     placePrompts(group,a)
-     for(const doc of a.drafts){
-       if(doc!==current)fold(group,doc.name.split('/').pop(),part=>readDraft(part,doc))
+     const comments=contributors.flatMap(c=>c.comments||[]).sort((l,r)=>l.at.localeCompare(r.at))
+     placePrompts(group,{staff,comments})
+     const earlier=new Map()
+     for(const c of contributors)for(const draft of c.drafts.slice(0,-1)){
+       if(draftKey(draft)!==draftKey(current))earlier.set(draftKey(draft),draft)
      }
-     if(a.stages.length)fold(group,'交付时的原文',part=>{
+     for(const draft of earlier.values())fold(group,draft.name.split('/').pop(),part=>readDraft(part,draft))
+     for(const c of contributors)if(c.stages.length)fold(group,contributors.length===1?'交付时的原文':c.staff+'/'+c.task+' · 交付时的原文',part=>{
        part.replaceChildren()
-       for(const {snapshot,result,file} of a.stages){
+       for(const {snapshot,result,file} of c.stages){
          fold(part,result,async text=>{
            const saved=await api.ask('intent',{...source,snapshot})
            text.replaceChildren(el('small','',file),el('div','line',saved.text))
@@ -515,8 +563,8 @@ module.exports=function mount(root,api){
    view.body.textContent='正在读取…'
    return intent(view.body,source)
  }
- // Order belongs to each author's current draft. Never mix coauthors or
- // older delivery snapshots into a guessed timeline.
+ // Navigate within the selected manuscript in source order. Archived
+ // deliveries are separate and never determine the most recent exchange.
  function comparison(reading,source){
    let initial=true
    const box=fold(reading,'意图稿',async (part,top)=>{
@@ -549,9 +597,12 @@ module.exports=function mount(root,api){
      if(!group)return
      const story=group.querySelector(':scope > .story')
      const prompt=group.querySelector(':scope > .prompt')
-     const section=story?.querySelector(':scope > .turn:last-of-type')
+     const records=story?.querySelectorAll(':scope > .turn[data-record]')
+     const record=records?.[records.length-1]
+     const section=record||story?.querySelector(':scope > .turn:last-of-type')
+     const recent=prompt&&record&&Date.parse(prompt.dataset.at)>Date.parse(record.dataset.record)?prompt:record
      // Without section headings the end of the text is the only known boundary.
-     const target=latest?(prompt||section||story||group):group
+     const target=latest?(recent||prompt||section||story||group):group
      const rect=target.getBoundingClientRect()
      if(latest&&!prompt&&!section&&rect.height>box.clientHeight-summary.offsetHeight)
        box.scrollTop+=rect.bottom-box.getBoundingClientRect().bottom+6
