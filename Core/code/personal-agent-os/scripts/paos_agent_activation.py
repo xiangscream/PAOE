@@ -102,6 +102,42 @@ def send_pointer(installation: Path, recipient: str, source: str, created_at: st
     return {"message_id": mid, "mail_state": result["mail_state"], **wake}
 
 
+def dismiss_cat_pointers(installation: Path, recipient: str, room: str, ids: list[str]) -> int:
+    """A CAT pointer only asks the reader to visit one message, never to accept work.
+
+    The address and room/message key match send_pointer. Staff mail with a
+    similar title, other rooms and any task attached later remain untouched.
+    """
+    from paos_attention_service import (handle_input, mark_input_read, read_source_status,
+                                        resolve_home_by_registry)
+    from paos_external_contact import external_message_id
+    from paos_mail import parse_mail_frontmatter
+    import paos_inbox as inbox
+
+    home = resolve_home_by_registry(recipient, installation_file=str(installation))
+    count = 0
+    for ident in ids:
+        source = f"{room}:{ident}"
+        mid = external_message_id("cat", home, source)
+        path = Path(home["home_path"]) / "mailbox" / (mid + ".md")
+        if not inbox.exists(path):
+            continue  # Quiet messages and already cleared pointers have no envelope.
+        meta = parse_mail_frontmatter(inbox.text(path))
+        if (meta.get("sender_kind"), meta.get("sender_id")) != ("system", "CAT"):
+            continue
+        info = read_source_status(home_ref=home, source_kind="mail", source_ref=mid,
+                                  installation_file=str(installation))
+        notice = info.get("notice")
+        if not notice or notice["state"] == "handled" or notice.get("claimed"):
+            continue
+        key = notice["notice_id"]
+        mark_input_read(home_ref=home, notice_id=key)
+        handle_input(home_ref=home, notice_id=key, resolution="已读房内原文",
+                     action_ref="cat-read:" + source)
+        count += 1
+    return count
+
+
 def activate_agent(
     *,
     root: Path,

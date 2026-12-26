@@ -2312,10 +2312,12 @@ def execute(
         _validate_resolved_identity_subject(args, registry, resolved_installation_path)
     if args.command == "cat":
         from paos_mint import cat_event
-        return execute_cat(args, RestClient(args.url, service="CAT"), text_arg,
-                           checkpoint=lambda room, mid, name: cat_event(
-                               effective_data_root(load_installation_descriptor(resolved_installation_path)),
-                               room, mid, name))
+        return execute_cat(
+            args, RestClient(args.url, service="CAT"), text_arg,
+            installation=resolved_installation_path,
+            checkpoint=lambda room, mid, name: cat_event(
+                effective_data_root(load_installation_descriptor(resolved_installation_path)),
+                room, mid, name))
 
     if args.command == 'mint':
         from paos_mint import execute as execute_mint

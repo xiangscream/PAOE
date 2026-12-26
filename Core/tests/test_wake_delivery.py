@@ -90,6 +90,52 @@ class WakeDeliveryTests(TestCase):
                 self.f.call(*send, "--message-id", "direct", "--remind-now")
             native.assert_called_once()
 
+    def test_named_cat_read_and_progress_dismiss_only_matching_room_pointers(self):
+        """Never infer work acceptance from a seat's reading position."""
+        self.bind()
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        def pointer(room, mid):
+            args = ("agent", "pointer", "--to", self.home, "--source-id", room + ":" + mid,
+                    "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/" + mid)
+            return self.f.call(*args)[1]["message_id"]
+
+        first = pointer("one", "m1")
+        second = pointer("one", "m2")
+        other = pointer("other", "m1")
+        self.send("ordinary")
+        def notice(mid):
+            return self.f.call("mail", "read", "3002", self.home, mid)[1]["notice"]
+
+        view = {"ok": True, "messages": [{"id": "m1", "recipients": [self.home]},
+                                         {"id": "m2", "recipients": ["someone-else"]}]}
+        with patch.object(paos.RestClient, "request", return_value=view):
+            self.f.call("cat", "read", "one")
+            self.assertFalse(notice(first)["read"])
+            result = self.f.call("cat", "read", "one", "--home", self.home)[1]
+            self.assertEqual(result["dismissed_pointers"], 1)
+            retry = self.f.call("cat", "read", "one", "--home", self.home)[1]
+            self.assertEqual(retry["dismissed_pointers"], 0)
+        self.assertTrue(notice(first)["read"])
+        self.assertEqual(notice(first)["state"], "handled")
+        self.assertFalse(notice(first)["claimed"])
+        self.assertEqual(notice(second)["state"], "pending")
+        with patch.object(paos.RestClient, "request", return_value={
+                "ok": True, "member": {"last_read_seq": 2, "read_mentions": ["m2"]}}):
+            self.f.call("cat", "progress", "one", "--home", self.home, "--read-to", "2")
+        self.assertEqual(notice(second)["state"], "handled")
+        for remaining in (other, "ordinary"):
+            self.assertEqual(notice(remaining)["state"], "pending")
+            self.assertFalse(notice(remaining)["read"])
+        report(self.f.data, self.home, self.session, self.session, "sleeping",
+               generation=active["generation"])
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as wake:
+            MintRunner(self.f.install).step()
+            MintRunner(self.f.install).step()
+        sent = [c.kwargs["message"] for c in wake.call_args_list]
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(any(other in text for text in sent))
+        self.assertTrue(any("ordinary" in text for text in sent))
+
     def test_explicit_direct_and_rooter_pointer(self):
         self.bind()
         args = ("attention", "source-register", "3002", self.home, "--summary", "Doc",

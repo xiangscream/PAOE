@@ -4,6 +4,7 @@ Learning note: CLI parsing and remote requests are separated. Ordinary
 Project/Home/TODO operations never need a running CAT server; this adapter
 gets used only when the user explicitly requests a CAT command.
 """
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 
@@ -89,6 +90,7 @@ def add_cat_parser(sub):
     read = commands.add_parser("read", help="Read public messages after a sequence number")
     read.add_argument("room_id")
     read.add_argument("--after", type=int, default=0)
+    read.add_argument("--home", help="Also dismiss this member's mailbox pointers for the messages returned")
 
 
 def _context_arguments(parser):
@@ -133,7 +135,23 @@ def _room_summary(room: dict) -> dict:
     return summary
 
 
-def execute_cat(args, client, text_arg, *, checkpoint=None):
+def _receipt(result: dict, installation: Path | None, room: str, reader: str | None,
+             messages: list[str]) -> dict:
+    """Keep the original room response even if the local inbox is unavailable."""
+    if not (installation and reader and reader != "human" and messages):
+        return result
+    from paos_agent_activation import dismiss_cat_pointers
+    from paos_attention_service import AttentionServiceProblem
+    from paos_home import HomeProblem
+    from sqlite3 import Error as DatabaseError
+    try:
+        count = dismiss_cat_pointers(installation, reader, room, messages)
+    except (AttentionServiceProblem, HomeProblem, OSError, DatabaseError) as error:
+        return {**result, "pointer_error": str(error)}
+    return {**result, "dismissed_pointers": count}
+
+
+def execute_cat(args, client, text_arg, *, checkpoint=None, installation=None):
     command = args.cat_command
     if command == "list":
         query = "?" + urlencode({"home_id": args.home}) if args.home else ""
@@ -173,7 +191,12 @@ def execute_cat(args, client, text_arg, *, checkpoint=None):
             {"state": args.state},
         )
     if command == "read":
-        return client.request("GET", path + "/messages?" + urlencode({"after": args.after}))
+        result = client.request("GET", path + "/messages?" + urlencode({"after": args.after}))
+        reader = getattr(args, "home", None)
+        if not reader:
+            return result
+        ids = [m["id"] for m in result.get("messages", []) if reader in m.get("recipients", [])]
+        return _receipt(result, installation, args.room_id, reader, ids)
     if command == "close":
         payload = {"actor_id": args.actor_id, "action": args.action} if args.actor_id or args.action != "request" else {}
         return client.request("POST", path + "/close", payload)
@@ -185,7 +208,9 @@ def execute_cat(args, client, text_arg, *, checkpoint=None):
     if command == "progress":
         payload = {field: getattr(args, field) for field in ("presence", "last_read_seq")
                    if getattr(args, field) is not None}
-        return client.request("POST", path + "/members/" + quote(args.home, safe="") + "/progress", payload)
+        result = client.request("POST", path + "/members/" + quote(args.home, safe="") + "/progress", payload)
+        ids = result.get("member", {}).get("read_mentions", [])
+        return _receipt(result, installation, args.room_id, args.home, ids)
     if command == "preview":
         payload = {
             "sender_id": args.sender_id, "target_ids": args.target_ids, "invite": args.invite,
