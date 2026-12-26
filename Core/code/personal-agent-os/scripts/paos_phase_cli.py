@@ -1,12 +1,13 @@
 """Command contracts shared by the four user-facing Harness adapters."""
 
 import os
+from time import monotonic
 from argparse import Namespace
 from pathlib import Path
 from typing import Any, Callable
 
 from paos_attention_service import resolve_home_by_registry
-from paos_cat_activation import CatActivationProblem
+from paos_cat_activation import CatActivationProblem, CatClient
 from paos_content import consume, consumer_progress, list_changes, read_change
 from paos_content_watch_cli import add_watch_parser, execute_watch
 from paos_context import read_context, read_current_task
@@ -219,10 +220,21 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
             return result
         _, _, _, task = task_snapshot(home, result["task_id"])
         cat_url = str(getattr(args, "cat_url", "") or _default_cat_url()).rstrip("/")
+        # The prompt reader has an 8 s outer timeout. Share half across all
+        # room reads so an unresponsive CAT cannot consume the whole turn.
+        role_deadline = monotonic() + 4
         for ref in task["source_refs"]:
             if ref.startswith(ROLE):
                 try:
-                    client = cat_client(cat_url, service="CAT")
+                    # Keep local originals when the room is offline. The CAT
+                    # reader reports CatActivationProblem, unlike RestClient.
+                    remaining = role_deadline - monotonic()
+                    if remaining <= 0:
+                        result["missing"].append(
+                            {"kind": "active_role", "path": ref, "reason": "cat_role_budget_exhausted"}
+                        )
+                        continue
+                    client = CatClient(cat_url, timeout=remaining)
                     team, role = live_role(
                         client,
                         ref[len(ROLE) :],
