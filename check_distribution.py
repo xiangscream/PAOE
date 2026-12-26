@@ -125,6 +125,11 @@ def check_reconnect(plugins, env):
         return json.loads(result.stdout)
 
     core = plugins / 'paoe-core'
+    # The desktop grants its special import only to main.js, not to its children.
+    entry_test = Path(__file__).resolve().parent / 'Core/tests/plugin_core.cjs'
+    subprocess.run([node, entry_test, plugins], env=dict(
+        env, PAOS_INSTALLATION_FILE=str(root / '桌面入口/installation.json')
+    ), cwd=root, timeout=45, check=True)
     launcher = cli('install', 'connect', vault)['cli']
     cli('project', 'register', '3003', '--root', project, '--coordinator', 'S842')
     cli('workstation', 'init', '3003', 'S842')
