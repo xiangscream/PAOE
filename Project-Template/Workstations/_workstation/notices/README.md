@@ -7,7 +7,7 @@
 1. **了解体系**：读 [AGENTS](../../../AGENTS.md) 和 [ENTRY](../ENTRY.md)。System 管运行，Libraries 管方法，项目库管业务。
 2. **继承业务**：沿 [INDEX](../../../INDEX.md) 读原件与交接，确认目标、现状、未完事项；下一步写本人 TODO。
 3. **更新成员信息**：补 [TEAM](../../../TEAM.md) 本人职责、专长和工位入口；职责变化与 Coordinator 对齐。
-4. **建立联系入口并配置唤醒器**：核对工位 contact.py、CONTACT.md、STATUS.md，按本人 Harness 执行下方命令，沿已有真实Mail完成验收，把使用和恢复入口写回ENTRY。
+4. **按需接通宿主提醒**：空库启用 PAOE 主体（含唤醒）后，按本人实际使用的 Harness 接入；Mint、CAT、System 画板、Dot 桥按需启用，不要求预设账号、全部启用或私有服务。下方各 Harness 节保留为接入手册；未接入不影响 `task new/log/resume` 与普通消息直发。真实入职与验收仍按[使用与验收](#使用与验收)完成，但不要求强制认领。
 
 ## 代码
 
@@ -142,23 +142,23 @@ print(matches[0][0])
 
 ## 使用与验收
 
-单次原生提醒：`python notices/codex.py wake --prompt "读取本人TODO并继续"`；OpenCode 换成 `opencode.py`，DSH 换成 `dsh.py`。这条命令只提醒，不保存 Mail；正式交接仍用 ENTRY 中的 `paos agent send --remind`。
+单次原生提醒：`python notices/codex.py wake --prompt "读取本人TODO并继续"`；OpenCode 换成 `opencode.py`，DSH 换成 `dsh.py`。这条命令只提醒，不保存 Mail；正式交接仍用 ENTRY 中的 `paos agent send`，已接入提醒时再按需加 `--remind`。普通消息无需任务号或先认领。
 
-各 Harness 均先核对原会话、STOP 与接收状态。Codex 核进程和应用连接，OpenCode 核服务及目标目录，DSH 核心跳，Antigravity 核独占目标及回环监听。
+各 Harness 均先核对原会话、STOP 与接收状态。Codex 核进程和应用连接，OpenCode 核服务及目标目录，DSH 核心跳，Antigravity 核独占目标及回环监听。未接入宿主提醒不影响 `task new/log/resume` 和普通消息直发。
 
 ### 发件人只发一封验收信
 
-先确认收件人已在原会话配置并启用接收器。标记只放在正文。若已有符合要求的验收信，沿原消息号继续，跳过发信步骤。发件人保留消息号和原生请求号，不把标记另发给收件人。
+标记只放在正文。若已有符合要求的验收信，沿原消息号继续，跳过发信步骤。发件人保留消息号和原生请求号，不把标记另发给收件人。仅在已接入对应宿主提醒时为本次试投加 `--remind`。
 
 ```powershell
 $readMarker = 'PAOE-READ-' + [guid]::NewGuid().ToString('N')
 $testMid = 'wake-onboard-' + [guid]::NewGuid().ToString('N')
-paos agent send '<发信方项目ID>' --to '<接收人S号>' --sender-kind agent --sender-id '<发信人S号>' --subject '唤醒入职试投' --body "请在原会话实读，登记已读并认领到入职任务，回告标记 $readMarker 和原会话 ID。" --message-id $testMid --remind
+paos agent send '<发信方项目ID>' --to '<接收人S号>' --sender-kind agent --sender-id '<发信人S号>' --subject '入职验收试投' --body "请在原会话实读，回告标记 $readMarker 和原会话 ID。" --message-id $testMid
 ```
 
 ### 收件人在原会话实读并回告
 
-跨项目时用收件方的项目号。原工位没有 ONBOARD 时，先核对已有的入职任务号，用它替换下方 ONBOARD。发现原信已被认领时先核对归属，不改挂其他任务。把尖括号内的值替换为实际值。用 `paos inbox` 找到原号，打开正文后再登记已读。查看列表或打开正文都不会自动写入 `read_at`。
+跨项目时用收件方的项目号。把尖括号内的值替换为实际值。用 `paos inbox` 找到原号，再用 `paos mail read` 实读正文；需要把原话留入任务或共用稿时，用 `task log --mail` 入稿并收原信，不要求先认领或把信挂到固定入职任务。验收以实际回告内容为准，不以认领或 `read_at` 代替。
 
 ```powershell
 $project = '<收件方项目ID>'
@@ -166,18 +166,13 @@ $me = '<本人S号>'
 $mid = '<原消息ID>'
 paos inbox $project $me
 paos mail read $project $me $mid
-$source = paos --json attention source-status $project $me --source-kind mail --source-ref $mid | ConvertFrom-Json
-paos attention read $project $me $source.notice.notice_id
-paos mail claim $project $me $mid --task ONBOARD
-paos attention source-status $project $me --source-kind mail --source-ref $mid
-```
-
-确认 `notice.read_at` 有值且 `notice.claim_task_ref` 为 `ONBOARD`。回信写明从正文读到的标记和本人原会话 ID。
-
-```powershell
+# 可选：需要将原话留入本人当前任务时，写入成功后原信自动收起
+paos task log $me --mail $mid --body '已实读，回告见原会话'
 paos mail reply $project $me $mid --message-id "reply-$mid" --body '验收标记 <正文标记>，原会话 <会话ID>'
 ```
 
-发件人用发信项目号查 `paos mail status <发信方项目ID> <原消息ID>`，再打开回信核对标记和会话 ID。登记已读、原生受理或已认领均不能单独证明本人实读。双方核对通过且入职四项都完成后，收件人按原号办结验收信，再完成入职任务。没有匹配的回告就保留待验。
+发件人用发信项目号查 `paos mail status <发信方项目ID> <原消息ID>`，再打开回信核对标记和会话 ID。登记已读、原生受理均不能单独证明本人实际处理。双方核对通过并完成真实入职项后，收件人按原号办结验收信；没有匹配的回告就保留待验。
+
+需要沿用原正式入职流程时，仍可按原顺序执行 `paos attention read $project $me <notice_id>`、`paos attention source-status $project $me --source-kind mail --source-ref $mid`、`paos mail claim $project $me $mid --task ONBOARD`、`paos mail reply $project $me $mid ...`；这些是保留的原专项流程，不是普通消息或日常任务的前置，也不要求日常入稿使用 `claim_task_ref`。
 
 保留原 Session、模型和 STOP。状态未知或提醒结果不明时查原信，不自动重发。`notice-*.md` 是消息记录；本页和脚本不算待处理 Notice。

@@ -19,11 +19,12 @@ project_id: "<project-id>"
 
 # Tasks
 
-- [ ] **ONBOARD** · 入职：了解 PAOE、继承业务理解、更新 TEAM、按本人 Harness 配置并验证唤醒器
+- [ ] **ONBOARD** · 入职：按 notices/README.md 完成真实入职与验收，了解 PAOE、继承业务；宿主提醒按需接入
   - **Source refs:**
     - notices/README.md#入职
 
-- [ ] **T-001** · <本次要交付什么>
+## T1
+- [ ] <本次要交付什么>
   <影响做法的原话或纠偏，按需补充>
   - **Plan:** <准备先做什么>
   - **Source refs:**

@@ -45,9 +45,9 @@ version: 33
 
 ## 日常顺手维护
 
-本人唯一 TODO 记当前动作、下一步和等待。任务意图稿记当前交付、Human 原话、关键取舍和纠偏，直接从对应 TODO 项的 Source refs 打开。已有权威意图直接引用；新稿可和 TODO 并列放在工位，Work 的统一意图也可留在业务目录。项目 INDEX 维护现行口径，读者从主题入口打开正式原件与必要历史。换阶段或中断后，先回读对应意图与实际成果，再更新 TODO。[意图提取方法](obsidian://open?vault=Libraries&file=skill%2Fsession-extraction%2FSKILL.md)
+本人唯一 TODO 记当前动作、下一步和等待。任务原话、处理与取舍写在任务正文；多人共用一份 Markdown 原稿时用 `task new --note` / `task log` 写同一份稿，不另建独立意图副本。已有权威原件直接引用；阶段交付和 Work 成果说明沿同一任务或共用稿归位。项目 INDEX 维护现行口径，读者从主题入口打开正式原件与必要历史。换阶段或中断后用 `task resume` 回读原话、共用稿与实际成果，再更新 TODO。[意图提取方法](obsidian://open?vault=Libraries&file=skill%2Fsession-extraction%2FSKILL.md)
 
-阶段交付时，把成果归回原主题，更新项目入口，把剩余责任、在途与检查点交给真正的接续人。整项办结后从本人工作 TODO 移出已办项。普通 Mail、Notice 和临时交接在本人实读、办结且无依赖后，沿[输入收尾](../input-cleanup.md)清理；需要时用 `--preserved-ref` 指明保全位置。原任务仍在进行，也可以清走上一阶段已经办完的过程件。
+阶段交付时，用 `stage deliver`（明确阶段保留原命令）把成果归回原主题，更新项目入口，把剩余责任、在途与检查点交给真正的接续人。整项办结后从本人工作 TODO 移出已办项。普通来信经 `task log --mail` 入稿时已自动收起原信；其余已实读、办结且无依赖的 Mail、Notice 和临时交接沿[输入收尾](../input-cleanup.md)按需清理，需要时用 `--preserved-ref` 指明保全位置。原任务仍在进行，也可以清走上一阶段已经办完的过程件。
 
 CAT 原讨论和工位通知分别处理。保留可追的房内原文，按真实阅读、撤回或替代情况处理提醒，不能代填他人已读。关房遵循原验收约定。夜间维护只补日常收尾的遗漏。
 

@@ -13,10 +13,11 @@ version: 28
 ## 1. 流程约束与复工
 
 共同运行规则见 [项目 AGENTS](../../AGENTS.md)。
-- **Codex Desktop**：执行下方 CLI 前缀加 `orient {{project_id}} {{staff_number}} --resume`，同时准备接收器并读取恢复原文。
-- **其他 Harness**（Antigravity / OpenCode / DSH 等）：执行 `orient {{project_id}} {{staff_number}} --read`。
+- **日常接手与续工**：用本工位 CLI 前缀执行 `task resume {{staff_number}}` 接回当前任务；新开一项用 `task new`，记原话或用 `task log --mail` 入稿收原信，普通消息直接 `agent send`。
+- **Codex Desktop 完整恢复**：需要读取整套入口与准备接收器时，执行下方 CLI 前缀加 `orient {{project_id}} {{staff_number}} --resume`。
+- **其他 Harness 完整恢复**（Antigravity / OpenCode / DSH 等）：执行 `orient {{project_id}} {{staff_number}} --read`。
 
-完整阅读返回内容后，按 [本人 TODO](TODO.md) 的 Current 与 Tasks 接续。恢复失败时保留报错交 Rooter，继续推进可独立完成的责任。
+完整阅读返回内容后，按 [本人 TODO](TODO.md) 的当前任务与下一步接续。恢复失败时保留原始报错并沿现有维护入口排查，不影响先处理可独立完成的工作。
 
 | 目标内容 | 快捷入口 |
 | --- | --- |
@@ -27,7 +28,7 @@ version: 28
 | 查相似经历与旧决定 | [共同背景与 EXM 检索入口](../../AGENTS.md#共同经历) |
 | 查找方法与工具能力 | 从[项目 AGENTS 的 Libraries 入口](../../AGENTS.md#libraries-与工具)找方法和本机工具 |
 
-首次入职请读 `notices/README.md`，完成本人 `ONBOARD`。
+首次入职按 `notices/README.md` 完成真实入职与验收；日常任务与普通消息可直接使用，不等待唤醒绑定或 Rooter 代办。
 
 ---
 
@@ -35,7 +36,8 @@ version: 28
 
 - **Harness**：待本人填写实际运行宿主（如 Antigravity App / Codex Desktop / OpenCode / DSH）。
 - **命令环境**：待本人填写实际 Shell 环境（PowerShell / WSL）；PowerShell 请保持 UTF-8 编码。
-- **联系与绑定**：待本人填写当前联系状态（生成 `CONTACT.md` / `contact.py`），模型与 STOP 沿现有配置。
+- **PAOE 桌面插件**：空库启用 PAOE 主体（含唤醒）后按本人实际宿主接入；Mint、CAT、System 画板、Dot 桥按需启用，CLI 与原画板共用，不要求预设账号、全部启用或私有服务。
+- **提醒接入（按需）**：沿 `notices/README.md` 启用实际宿主时再维护 `CONTACT.md` / `contact.py`、模型与 STOP；未接入不影响 CLI 任务和普通消息。
 - **安装描述**：{{installation_file}}
 - **方法库配置**：{{library_roots_config}}
 - **CLI 完整调用前缀**：

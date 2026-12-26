@@ -30,16 +30,17 @@ version: 32
 
 ## Home 读面
 
-`orient <project> <本人Sxxx>` 返回身份、入口、当前任务与待处理输入的摘要。加 `--read` 直接读取当前Project AGENTS、可选Home AGENTS、INDEX、ENTRY、TODO原文与来源，不处理消息或修改状态。
+`task resume <本人Sxxx> [TaskID]` 从当前或指定任务读回目标、原话、共用稿和近期经过；`task new <本人Sxxx> --title ... --next ... [--quote ...] [--note <共用Markdown>] [--present <作品>]` 新开一项并分配短任务号 T1、T2。单人在本人 TODO 的该任务正文记录；多人共用一份 Markdown 稿时用 `--note`，不维护独立副本。
+`task log <本人Sxxx> [TaskID] --body ... [--quote ...] [--via ...] [--next ...] [--mail <原消息ID>]` 写入原话、处理、下一步或来稿；`--mail` 读取原信，成功写入任务/共用稿后自动收起原信，无需先认领。普通消息可直接 `paos agent send`，不要求先建任务号。明确的阶段交付 `stage deliver`、整项验收 `task accept`、真实入职与团队流程继续用原命令。
+
+`orient <project> <本人Sxxx>` 仍返回身份、入口、当前任务与待处理输入的完整摘要。加 `--read` 直接读取当前Project AGENTS、可选Home AGENTS、INDEX、ENTRY、TODO原文与来源，不处理消息或修改状态。
 `attention show <project> <本人Sxxx>` 读 Home 的 Current、Tasks 和 Notice；
 Rooter 使用 `attention rooter-show`。`inbox` 给待处理优先的 Mail 短表，
 `mail list/read` 展开原件。读取不等于输入已处理。
 
-TODO 写入走 `attention todo-update/todo-write`，Rooter 使用对应 `rooter-*` 命令；
-现行格式为 `paos-todo/v4`：身份 frontmatter、自由 Markdown 的 Pinned、Current 小字段和 Tasks 标准勾选列表。
+TODO 仍为 `paos-todo/v4`：身份 frontmatter、自由 Markdown 的 Pinned、Current 小字段和 Tasks 勾选列表；日常优先 `task new/log/resume`，直接维护可用 `attention todo-update/todo-write`（Rooter 使用对应 `rooter-*` 命令）。
 `Current.doing` 是本人填写的可选当前动作，Markdown 中写作 `Doing`。工位与 Rooter 可用 `--set "doing=正在核对原件"` 更新，或用 `--set "doing="` 清空。成员摘要和详情读取同一原句；旧 TODO 无该字段时返回空字符串。目标、下一步和等待各自保留。
-`attention takeover` 把一条 Mail 输入接到当前工作，随后 `attention handle`
-记录具体处理结果。没有新增原始要求、项目概览或全局待办表。
+`attention takeover`、`attention handle` 等原入口保留给正式/旧流程或直接通知收口；普通来信入稿用 `task log --mail`，不需要先 takeover 或认领。没有新增原始要求、项目概览或全局待办表。
 
 ## 项目与当前口径
 

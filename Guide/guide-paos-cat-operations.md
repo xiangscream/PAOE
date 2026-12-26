@@ -41,15 +41,15 @@ Mail、正式 Requests 和已配置 CAT 分开读取。读取失败不是零消�
 
 需要同事接续时，用 `agent send <本人项目ID> --to <目标Sxxx> --remind`：员工号按本机安装登记定位到 `Workstations/Sxxx`，保存 Mail 与 Notice、沿目标 Contact 提醒一次；Rooter 沿其安装级工位接收。旧项目式 ID 保留在历史来源中，正常交接不继续使用。第一个项目参数是发送上下文，不是目标所属 Project；因此项目同事、跨项目同事、安装级 Rooter 均用已有接口，不另建项目。先从本人 Current 取得成果原件，再编写简短 UTF-8 交接正文，说明结论、接续动作和原件的实际路径；正文用 `@` 读取文件，例如 `--body '@完整UTF-8文件路径'`。Windows批处理入口的多行正文使用该文件方式；内联多行可能在批处理转发时丢失正文和后续参数。
 
-普通交接保存成果后，用 `agent send --remind` 交付、`attention todo-update` 校准本人当前页；下游回告后直接读其成果并继续。解除等待的验收回告也属于需要接续的交付。对方没有回流或报告失败时，再用 `paos --json mail status <项目号> <消息号>` 定位。已有原件和回告即可引用，无须另写一份收件证明或逐级重查全部状态。记录完成状态或回告时，把当前结论写在前，再接续动作和原件。
+普通交接保存成果后，用 `agent send` 交付（需要打断时再加 `--remind`），用 `task log --next` 更新本人当前页；下游回告后直接读其成果并继续。解除等待的验收回告也属于需要接续的交付。对方没有回流或报告失败时，再用 `paos --json mail status <项目号> <消息号>` 定位。已有原件和回告即可引用，无须另写一份收件证明或逐级重查全部状态。记录完成状态或回告时，把当前结论写在前，再接续动作和原件。明确阶段、团队、入职和正式验收沿用原命令。
 
 ### 邮件接手、TODO 联动与提醒边界
 
-- **接手**　实读原信，确认职责、交付位置和起步材料。已有任务就用 `--task` 指定。省略时系统先按原信找关联，找不到才新建。`--title` 只给新任务命名。认领保持静默，由本人决定何时切换当前工作。
-- **读回执**　按收件人看 `deliveries[].handoff`。`awaiting_claim` 表示尚未认领，`claimed` 表示已接手，`task_id` 指向责任。`resolved` 表示这封交接已办，原有大任务可能仍在推进。`unobserved` 表示缺少可核的处理记录。已清理的输入还可能显示处置方式，沿 `preserved_ref` 查去向。
-- **发件人任务视图与解除等待**：发件人用 `mail track` 把已发原信挂到本人已有 Task 后，可用 `mail task-status` 和 `mail status` 随时查看投递、接手与结果回执。发件人任务视图直接从对应原信的收件回执解除该项等待，不自动覆盖双方手动 Current。
-- **回告采用后随手清理**：收件人办结普通来信后清本人输入；发件人实读成果、接回后续责任或解除等待后，清自己收到的普通回信和Notice。原话与成果先归位，未完或待审输入有真实入口，具体沿[阶段交付与回信收尾](input-cleanup.md#阶段交付与回信收尾)。不为清理再向对方发一轮确认或新建报告。
-- **提醒边界与简明唤醒文案（PAOE 0.1）**：接手（`claim` / `rooter-claim`）与普通进展保持静默，不打断发件人。仅在**需要对方回答（范围局部含糊先查 EXM，仍影响动笔再提具体问题并记 `Waiting`）、明确接不了（职责不符或缺失核心前提）、或交付结果需下游接续**时，使用 `agent send --remind` 定向提醒一次。发件人标题应写清业务含义（避免只剩内部代号）；原生唤醒注入词由系统复用现有字段直接拼装（不临时调模型润色），先说清“谁发来什么、下一步做什么”，原信/房间编号退到末行，不堆砌“durable mail”“原输入合同”“本提醒只是……”等内部术语与防御性声明：
+- **日常直接发与入稿**　普通消息直接 `agent send`，无需任务号或先认领。收件人实读原信后，按需用 `task log --mail <原消息ID>` 把原话或处理写入当前/指定任务或共用稿；写入成功后原信自动收起。普通对话直接回复或继续处理，不把普通交流变成任务或认领状态流。
+- **原正式 Mail 流程**　确需保留的入职、阶段、正式验收或历史跟踪，仍可使用原 `mail claim/result`、`mail track` 等命令；`deliveries[].handoff` 的 `awaiting_claim`/`claimed`/`resolved` 与 `task_id` 仅解释该原流程回执，不是普通消息前置。已清理的输入沿 `preserved_ref` 查去向。
+- **发件人正式跟踪与解除等待**：正式 Mail 流程中，发件人用 `mail track` 把已发原信挂到本人已有 Task 后，可用 `mail task-status` 和 `mail status` 查看投递与结果回执；普通消息只需按原消息号核对送达和回告。发件人任务视图不自动覆盖双方手动 Current。
+- **回告采用后随手清理**：收件人来信经 `task log --mail` 入稿后原信自动收起；其余已实读办结、无依赖的输入按需清理。发件人实读成果、接回后续责任或解除等待后，清自己收到的普通回信和 Notice。原话与成果先归位，未完或待审输入有真实入口，具体沿[阶段交付与回信收尾](input-cleanup.md#阶段交付与回信收尾)。不为清理再向对方发一轮确认或新建报告。
+- **提醒边界与简明唤醒文案（PAOE 0.1）**：普通进展与原正式流程中的接手（`claim` / `rooter-claim`）保持静默，不打断发件人。仅在**需要对方回答（范围局部含糊先查 EXM，仍影响动笔再提具体问题并记 `Waiting`）、明确接不了（职责不符或缺失核心前提）、或交付结果需下游接续**时，使用 `agent send --remind` 定向提醒一次。发件人标题应写清业务含义（避免只剩内部代号）；原生唤醒注入词由系统复用现有字段直接拼装（不临时调模型润色），先说清“谁发来什么、下一步做什么”，原信/房间编号退到末行，不堆砌“durable mail”“原输入合同”“本提醒只是……”等内部术语与防御性声明：
   - **Mail 通用模板**（复用 `sender_id`、`subject`、`message_id`）：
     > 收到 `{sender_id}` 发来的新消息：`{subject}`<br>
     > 请读原信，接着处理。<br>
@@ -59,15 +59,19 @@ Mail、正式 Requests 和已配置 CAT 分开读取。读取失败不是零消�
 
 | 角色与目的 | 命令（以同版 `--help` 为准） |
 | --- | --- |
-| 项目成员安静接手 | `paos mail claim <project> <本人Sxxx> <message_id> [--task <已有TaskID>] [--title "<新Task标题>"]` |
-| 项目成员办理本信 | `paos mail result <project> <本人Sxxx> <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>] [--close-task]` |
-| Rooter 安静接手 | `paos mail rooter-claim <message_id> [--task <已有TaskID>] [--title "<新Task标题>"]` |
-| Rooter 办理本信 | `paos mail rooter-result <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>] [--close-task]` |
-| 发件人将原信挂入己方 Task | `paos mail track <project> <发件人Sxxx> <message_id> --task <已有TaskID>` |
+| 日常新开一项 | `paos task new <本人Sxxx> --title "<标题>" --next "<下一步>" [--note <共用Markdown>] [--present <作品>]` |
+| 日常记原话/处理和来信入稿 | `paos task log <本人Sxxx> [TaskID] --quote/--body "<原话或处理>" [--mail <原消息ID>] [--next "<下一步>"]`（`--mail` 成功后自动收原信） |
+| 日常接回当前任务 | `paos task resume <本人Sxxx> [TaskID]` |
+| 普通消息直接发 | `paos agent send <本人项目ID> --to <目标Sxxx> --subject "<主题>" --body "<正文>"`（无需任务号） |
+| 正式 Mail 流程保留：项目成员安静接手 | `paos mail claim <project> <本人Sxxx> <message_id> [--task <已有TaskID>] [--title "<新Task标题>"]` |
+| 正式 Mail 流程保留：项目成员办理本信 | `paos mail result <project> <本人Sxxx> <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>] [--close-task]` |
+| 正式 Mail 流程保留：Rooter 安静接手 | `paos mail rooter-claim <message_id> [--task <已有TaskID>] [--title "<新Task标题>"]` |
+| 正式 Mail 流程保留：Rooter 办理本信 | `paos mail rooter-result <message_id> --result "<结果或@FILE>" [--task <TaskID>] [--artifact-ref <成果路径>] [--close-task]` |
+| 发件人将原信挂入己方 Task（正式跟踪） | `paos mail track <project> <发件人Sxxx> <message_id> --task <已有TaskID>` |
 | 发件人查己方 Task 在途/回执 | `paos mail task-status <project> <发件人Sxxx> <TaskID>` |
 | 查单封原信投递、接手与结果 | `paos mail status <project> <message_id>`（Rooter 亦沿发信上下文 `<project>` 与 `<message_id>` 查询） |
 
-- **真实例子**：S035 发出任务信请 S070 主笔协作规则，S070 实读后先安静接手并挂入本人 Task（未打断 S035 手头工作）；改稿并回读验证后记录交付结果，再通过带提醒交接一次交清原件路径与主要修改点给 S035 验收。
+- **真实例子**：S035 发出普通任务信请 S070 主笔协作规则，S070 实读后用 `task log --mail` 把原话与处理记入任务并收原信；改稿并回读验证后，用 `agent send` 交清原件路径与主要修改点给 S035 回读验收。正式入职、阶段交付和原有验收仍按各自原流程。
 
 短正文示例：
 
@@ -143,7 +147,7 @@ CAT是系统级公共讨论入口，可跨Project；重要结论回原Project。
 ### 任务房、负责人与关房边界
 
 - **专用目标房与共享讨论房的关房区别**：
-  - **目标专用房（为单一目标单独建立且唯一关联该目标）**：登记目标、负责人已有 Task/计划关联、共同口径（`--project-id`、`--index-path`，直接复用 `Works/` 既有页面）与验收负责人。房间持续开放，即使成员全部离线也继续保留；当约定验收人读到最新 Human 房内输入、明确交付与剩余事项去向并通过验收后，由系统自动关闭（沿 `task accept` 完成；Human 保留的验收仍由 Human 确认）。面向 Human 验收的整体协作，按“成员将与 Human 直接对话中收到的本工作介入原话与来源带回本房 CAT（房内已有不重复转帖，转述不伪装 Human）→ 成员交清本段成果、经历与未完交接即可 `left` 离席（早期已顺利交付且无待答者不再唤醒，必要时负责人依已交付事实更新席位，离席不丢成果、原身份或再邀请能力）→ 临时负责人沿 CAT 介入与已有成果统一形成一份本工作意图稿/述职 → Human 在对话或可选界面明确通过（`accept-goal` 直接记录、不重复弹窗）→ 结束整体任务并关闭专用房 → 意图稿与成果原件直接供 EXM 与日结复用”收口；临时负责人完整工作法见项目级 `WORK-LEAD.md`（仅被指派为临时负责人时载入）。普通工具调用、已授权子任务与中间阶段交付照常按原授权推进，不设为 Human 审批门。
+  - **目标专用房（为单一目标单独建立且唯一关联该目标）**：登记目标、负责人已有 Task/计划关联、共同口径（`--project-id`、`--index-path`，直接复用 `Works/` 既有页面）与验收负责人。房间持续开放，即使成员全部离线也继续保留；当约定验收人读到最新 Human 房内输入、明确交付与剩余事项去向并通过验收后，由系统自动关闭（沿 `task accept` 完成；Human 保留的验收仍由 Human 确认）。面向 Human 验收的整体协作，按“成员将与 Human 直接对话中收到的本工作介入原话与来源带回本房 CAT（房内已有不重复转帖，转述不伪装 Human）→ 成员交清本段成果、经历与未完交接即可 `left` 离席（早期已顺利交付且无待答者不再唤醒，必要时负责人依已交付事实更新席位，离席不丢成果、原身份或再邀请能力）→ 临时负责人沿 CAT 介入与已有成果统一形成一份本工作成果与述职（过程原话与取舍留在任务正文或同一份共用稿，不另建独立意图稿副本） → Human 在对话或可选界面明确通过（`accept-goal` 直接记录、不重复弹窗）→ 结束整体任务并关闭专用房 → 共用稿/任务原话与成果原件直接供 EXM 与日结复用”收口；临时负责人完整工作法见项目级 `WORK-LEAD.md`（仅被指派为临时负责人时载入）。普通工具调用、已授权子任务与中间阶段交付照常按原授权推进，不设为 Human 审批门。
   - **共享讨论房 / Agent 小房（`--close-policy owner`）**：承载多项议题的共享房或 Agent 自行发起的小房，不被单一目标验收自动关闭，由负责人或发起人在结论归位后正常关闭；关闭后历史可读。
   - **Human 手动关房（`--close-policy human_confirm`）**：如仍显式指定需 Human 手动关房，沿既有 `cat close --action request|confirm|continue` 执行。
 - **房间 INDEX 与负责人**：任务房负责人沿 [Coordinator 工作循环](wf-coordinator-governance-cycle.md#4-项目口径收口与阶段归并) 维护任务 INDEX（目标与交付、Human 当前要求、待定问题、下一步与负责人）；任务结束后稳定结论归入项目 INDEX 或成果原件。
