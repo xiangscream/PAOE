@@ -504,10 +504,13 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
         ),
     )
     agents = agent.add_subparsers(dest="agent_command", required=True)
-    point = agents.add_parser("pointer", help="按房间与消息原号提醒一次，不另寄信。")
+    point = agents.add_parser("pointer", help="提醒对方读取已保存的原件，不另寄信。")
     point.add_argument("--to", required=True)
-    point.add_argument("--source-id", required=True)
-    point.add_argument("--seq", type=int, required=True, help="已保存消息的房内序号")
+    point.add_argument("--source-id", required=True, help="同一收件人下唯一的原文锚点 ID 或 CAT 房间号:消息号")
+    source = point.add_mutually_exclusive_group(required=True)
+    source.add_argument("--seq", type=int, help="已保存消息的房内序号")
+    source.add_argument("--location", help="已落盘原件的绝对路径或可打开的链接")
+    point.add_argument("--remind-now", action="store_true", help="明确要求立即提醒时使用")
 
     x = agents.add_parser(
         "resolve",

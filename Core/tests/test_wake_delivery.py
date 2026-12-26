@@ -191,6 +191,43 @@ class WakeDeliveryTests(TestCase):
             self.assertEqual(result["dismissed_pointers"], 1)
         self.assertEqual(point(31)["reason"], "source_read")
 
+    def test_location_only_while_queued_and_explicit_immediate(self):
+        from paos_mint import registered_homes
+        from paos_wake_delivery import deferred_mail, read_reminder
+        self.bind()
+        active = report(self.f.data, self.home, self.session, self.session, "active")
+        path = self.f.vault / "shared note.md"
+        path.write_text("private words", encoding="utf8")
+        location = str(path) + "#^example"
+        seat = self.f.vault / "Workstations" / self.home
+        def files():
+            return {p: p.read_bytes() for p in seat.rglob("*") if p.is_file()}
+        before = files()
+        def send(source, address, *mode):
+            return self.f.call("agent", "pointer", "--to", self.home, "--source-id", source,
+                               "--location", address, *mode)[1]
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as native:
+            first = send("example", location)
+            self.assertEqual(first["state"], "deferred")
+            self.assertEqual(send("example", location)["request_id"], first["request_id"])
+            native.assert_not_called()
+            link = "obsidian://open?vault=Sample&file=work"
+            self.assertEqual(send("direct", link, "--remind-now")["state"], "submitted")
+            self.assertIn(link, native.call_args.kwargs["message"])
+            report(self.f.data, self.home, self.session, self.session, "sleeping",
+                   generation=active["generation"])
+            with patch("paos_wake_delivery._read_acknowledgements", side_effect=AssertionError("no Notice")):
+                for _ in range(2):
+                    list(deferred_mail(self.f.data, self.f.install, registered_homes(self.f.install), set()))
+            self.assertEqual(native.call_count, 2)
+            self.assertEqual(native.call_args.kwargs["request_id"], first["request_id"])
+            self.assertIn(location, native.call_args.kwargs["message"])
+            self.assertNotIn("private words", native.call_args.kwargs["message"])
+            self.assertNotIn("location", read_reminder(self.f.data, self.home, "location:example"))
+            self.assertEqual(send("example", location)["state"], "submitted")
+            self.assertEqual(native.call_count, 2)
+        self.assertEqual(files(), before)
+
     def test_explicit_direct_and_rooter_pointer(self):
         self.bind()
         args = ("attention", "source-register", "3002", self.home, "--summary", "Doc",

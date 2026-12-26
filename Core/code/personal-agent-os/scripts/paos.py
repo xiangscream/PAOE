@@ -1369,7 +1369,8 @@ def execute_agent(
     """
     if args.agent_command == "pointer":
         from paos_agent_activation import send_pointer
-        return {"ok": True, **send_pointer(installation_path, args.to, args.source_id, args.seq)}
+        return {"ok": True, **send_pointer(installation_path, args.to, args.source_id, args.seq,
+                                           location=args.location, immediate=args.remind_now)}
     if args.agent_command == "resolve":
         return _resolve_agent_identity(
             str(args.identity), installation_path=installation_path)

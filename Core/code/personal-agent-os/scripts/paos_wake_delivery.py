@@ -114,6 +114,10 @@ def _begin_delivery(db):
     db.execute("BEGIN IMMEDIATE")
 
 
+def location_prompt(location: str) -> str:
+    return f"请读取原件并接续：{location}"
+
+
 def cat_prompt(key: str, seq: int) -> str:
     room = key.split(":", 2)[1]
     return f"CAT {room} 第 {seq} 条，请从上次读到的位置接续。"
@@ -166,7 +170,8 @@ def dismiss_cat_reminders(data, home, room, ids, spans):
 
 
 def deliver(data: Path, home: str, reminder_key: str, target: dict | None, message: str, *,
-            model: str | None = None, cat_seq: int | None = None, source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
+            model: str | None = None, cat_seq: int | None = None, location: str | None = None,
+            source_refs: Iterable[str] = (), source_keys: Iterable[str] = (),
             sender: Callable[..., dict] | None = None, retry_unsubmitted: bool = False, immediate: bool = False) -> dict[str, Any]:
     """先记请求号，再调用宿主，最后按原号记受理结果。此回执不证明对方已读。
 
@@ -213,10 +218,12 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                         "reason": reason, "accepted": False, "replayed": True, "retry": False}
         # A confirmed refusal may reserve another attempt. If the Agent is
         # active, defer mail (including retries) until its reported sleep turn.
-        if not immediate and reminder_key.startswith(("mail:", "cat:", "direct:")) and model is None and context["session_id"]:
+        if not immediate and reminder_key.startswith(("mail:", "cat:", "direct:", "location:")) and model is None and context["session_id"]:
             presence = read_record(db, home, context["session_id"])
             if presence and presence["state"] == "active":
                 reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
+                if location is not None:
+                    reserved["location"] = location
                 db.execute("""CREATE INDEX IF NOT EXISTS deferred_mail ON delivery_ledger(home)
                               WHERE json_extract(receipt,'$.state')='deferred'""")
         if previous is not None:
@@ -327,7 +334,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         reason = ""
         if row["binding"] != _binding(target):
             reason = "binding_changed"
-        elif "cat_seq" not in row:
+        elif "cat_seq" not in row and "location" not in row:
             fact, = _read_acknowledgements(installation, homes[owner], [key])
             if fact["state"] != "unread":
                 reason = "source_" + fact["state"]
@@ -339,6 +346,8 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
                 presence = read_record(db, owner, row["session_id"])
                 if not presence or presence["state"] != "sleeping":
                     continue
+            # Only a pending wake needs the address. Never retain it in receipt history.
+            location = row.pop("location", None)
             reserved = ({**row, "state": "not_submitted", "reason": reason} if reason else
                         {**row, "state": "uncertain", "reason": "reserved_before_submit", "accepted": None})
             db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
@@ -346,7 +355,9 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         if reason:
             yield reserved
             continue
-        if "cat_seq" in row:
+        if location is not None:
+            message = location_prompt(location)
+        elif "cat_seq" in row:
             message = cat_prompt(key, row["cat_seq"])
         elif key.startswith("mail:"):
             # Codex extracts the original mail ID from this line after sleep.

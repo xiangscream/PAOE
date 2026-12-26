@@ -71,22 +71,36 @@ def stable_activation_attempt_id(
     return f"agent-{source_kind}-{digest}"
 
 
-def send_pointer(installation: Path, recipient: str, source: str, seq: int) -> dict:
-    """CAT owns the original. Queue only its stable identity and room position."""
+def send_pointer(installation: Path, recipient: str, source: str, seq: int | None, *,
+                 location: str | None = None, immediate: bool = False) -> dict:
+    """The caller owns the original. Deliver its address without copying the text."""
     import re
+    from urllib.parse import urlsplit
     from paos_attention_service import resolve_home_by_registry
-    from paos_wake_delivery import cat_prompt
+    from paos_wake_delivery import cat_prompt, location_prompt
 
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}", source) or seq < 1:
-        raise ValueError("请提供 CAT 房间号:消息号和正整数序号")
+    if location is not None:
+        if not source.strip() or any(c in source + location for c in "\r\n"):
+            raise ValueError("原文锚点和地址须为单行")
+        if not Path(location).is_absolute():
+            url = urlsplit(location)
+            if not ((url.scheme in {"http", "https", "obsidian"} and url.netloc)
+                    or (url.scheme == "file" and url.path.startswith("/"))):
+                raise ValueError("请提供原件的绝对路径或可打开的链接")
+        key = "location:" + source
+        message = location_prompt(location)
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}", source) or not seq or seq < 1:
+            raise ValueError("请提供 CAT 房间号:消息号和正整数序号")
+        key = "cat:" + source
+        message = cat_prompt(key, seq)
     home = resolve_home_by_registry(recipient, installation_file=str(installation))
     who = home["home_id"]
     root = Path(home["home_path"])
     targets = load_native_targets(root, installation_path=installation) or {}
     target = target_for_home(targets, who, installation)
-    key = "cat:" + source
-    return deliver(delivery_data(root, installation), who, key, target,
-                   cat_prompt(key, seq), cat_seq=seq)
+    return deliver(delivery_data(root, installation), who, key, target, message,
+                   cat_seq=seq, location=location, immediate=immediate)
 
 
 def activate_agent(
