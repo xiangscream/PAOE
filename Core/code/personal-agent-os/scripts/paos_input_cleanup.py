@@ -319,7 +319,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     if dependents:
         return {"source_ref": ref, "state": "active_dependency", "tasks": dependents}
 
-    if existing is None and not early:
+    # Retiring one exact locator does not remove the task. Only its sender
+    # can assign by this MID; check that sender below, not every other Home.
+    if existing is None and not early and not transfer_id:
         from paos_task_links import blockers
         linked = [t for t in todo["tasks"] if any(references_input(s) for s in t["source_refs"])]
         ordinary = kind == "mail" and disposition == "consumed_deleted"

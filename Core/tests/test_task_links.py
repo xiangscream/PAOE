@@ -377,12 +377,25 @@ class LinkTests(unittest.TestCase):
         self.call("attention", "handle", "3002", B, notice["notice_id"],
                   "--resolution", "done", "--action-ref", "Y")
         lead = self.paths[A].read_bytes()
-        with patch("paos_todo.write_todo", side_effect=ValueError("interrupted")):
+        with patch("paos_task_links.registered_docs", side_effect=AssertionError("full scan")), \
+             patch("paos_todo.write_todo", side_effect=ValueError("interrupted")):
             self.call(*args, ok=False)
         self.assertTrue(self.call(*args)["replayed"])
         self.assertEqual(lead, self.paths[A].read_bytes())
         self.assertEqual(read_todo(self.paths[B])["tasks"][1]["source_refs"],
                          ["assign:" + ROOT + "/X", "mail:two"])
+
+    def test_completed_letter_still_held_by_sender_assignment(self):
+        self.f.send("assigned", "--task", "X")
+        self.call("mail", "claim", "3002", B, "assigned", "--task", "Y")
+        notice = self.call("mail", "read", "3002", B, "assigned")["notice"]
+        self.call("attention", "handle", "3002", B, notice["notice_id"],
+                  "--resolution", "done", "--action-ref", "Y")
+        with patch("paos_task_links.registered_docs", side_effect=AssertionError("full scan")):
+            self.call("input-cleanup", B, "--message-id", "assigned", "--disposition",
+                      "consumed_deleted", "--preserved-ref", "task:Y", ok=False)
+        self.assertIn("mail:assigned", read_todo(self.paths[B])["tasks"][1]["source_refs"])
+        self.assertEqual(self.call("mail", "status", "3002", "assigned")["deliveries"][0]["state"], "delivered")
 
     def test_handwritten_tail_survives_same_task_update(self):
         self.write(B, lambda rows: rows[1].update(plan="prior"))
