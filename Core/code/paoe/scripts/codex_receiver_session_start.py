@@ -10,16 +10,19 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from datetime import datetime, timezone
+from contextlib import nullcontext
+from uuid import uuid4
 
 from paos_attention_service import AttentionServiceProblem, _registry_projects_root
 from paos_contact import load_native_targets
 from paos_home import HomeProblem, project_agent_home, rooter_home
-from paos_installation import InstallationProblem, load_installation_descriptor, resolve_installation_path
+from paos_installation import effective_data_root, InstallationProblem, load_installation_descriptor, resolve_installation_path
 from paos_registry import ProjectRegistry
 from paos_workstation import WorkstationProblem, posix_windows_drive_locator
 from runtime_injection import InjectionError
-from wakeup_native.codex_receiver import ReceiverError, record_lifecycle, reusable_owned_runtime, retire_owned_runtime
+from wakeup_native.codex_receiver import (
+    READY_EVENT, ReceiverError, record_lifecycle, reusable_owned_runtime, retire_owned_runtime, startup_event,
+)
 from wakeup_native.codex_transport import TRANSPORT_ENV, TransportProblem, publish_current
 from wakeup_native.diagnostics import exception_fields
 
@@ -157,17 +160,59 @@ def prepare_current(*, event=None, update=False, installation_path=None, expecte
             return f"receiver_prepare_reused: {home['home_id']} PID {pid}; original receiver unchanged."
     scripts = Path(posix_windows_drive_locator(descriptor["source_root"])) / "scripts"
     runtime.parent.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    with Path(f"{runtime}.prepare-{stamp}.stdout.log").open("wb") as stdout, Path(f"{runtime}.prepare-{stamp}.stderr.log").open("wb") as stderr:
+    # Manual preparation returns immediately. A cold automatic launch waits
+    # for this exact child. Only stderr needs a persistent destination.
+    log = effective_data_root(descriptor) / "logs" / "codex-start" / (home["home_id"] + ".stderr.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    name = "Local\\PAOE.Codex." + uuid4().hex if event is not None else ""
+    if name:
+        # Only the new child needs the event. Reuse checks see the existing desktop environment.
+        receiver_environment = {**receiver_environment, READY_EVENT: name}
+    with (startup_event(name) if name else nullcontext()) as ready, log.open("ab") as stderr:
         process = subprocess.Popen(
             [str(python), "-X", "utf8", "-B", "-m", "wakeup_native.codex_receiver",
              "--runtime-file", str(runtime), "--stop-file", str(stop)],
-            cwd=scripts, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+            cwd=scripts, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
             env=receiver_environment,
         )
+        if event is not None:
+            return _automatic_start(process, ready, runtime, stop, receiver_environment, home["home_id"])
     action = "update" if update else "prepare"
     return f"receiver_{action}_started: {home['home_id']} PID {process.pid}; read readiness through wake status."
+
+
+def _automatic_start(process: subprocess.Popen, ready: int, runtime: Path, stop: Path,
+                     environment: dict, owner: str) -> str:
+    """Wait for publication or exit. A late process stays alive for the next request."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    from paos_content_watch_win32 import api, WAIT_FAILED, WAIT_TIMEOUT
+
+    label = f"{owner} PID {process.pid}"
+    # The Windows Popen owns its process handle. Never reopen by PID or close it here.
+    handles = (w.HANDLE * 2)(ready, int(process._handle))
+    result = api().WaitForMultipleObjects(2, handles, False, 2000)
+    if result == WAIT_FAILED:
+        raise c.WinError(c.get_last_error())
+    if result == WAIT_TIMEOUT:
+        return f"receiver_prepare_unavailable: {label} not ready; check wake status."
+    if result == 1:
+        return f"receiver_prepare_unavailable: {label} exited with code {process.wait()}; check prepare logs."
+    # Status can be unavailable even when the user's originals are readable.
+    # Return that distinction so the context reader can still load the TODO.
+    try:
+        pid = reusable_owned_runtime(runtime, stop, environment=environment, expected_pid=process.pid)
+    except (InjectionError, ReceiverError, OSError) as exc:
+        return f"receiver_prepare_unavailable: {label} {getattr(exc, 'code', type(exc).__name__)}"
+    if pid != process.pid:
+        return f"receiver_prepare_unavailable: {label} registration not matched; check wake status."
+    return f"receiver_prepare_ready: {label}"
+
+
+def hook_notice(message):
+    # Codex displays systemMessage as a notification on each prompt.
+    return {} if message.startswith(("receiver_prepare_reused:", "receiver_prepare_ready:")) else {"systemMessage": message}
 
 
 def main():
@@ -210,7 +255,8 @@ def main():
         detail = f"{exc.code}: {exc}" if isinstance(exc, ReceiverError) else str(exc)
         message = f"receiver_prepare_unavailable: {detail}"
         exit_code = 1 if args.prepare_current or args.update_current else 0
-    print(json.dumps({"systemMessage": message, **output}))
+    notice = {"systemMessage": message} if args.prepare_current or args.update_current else hook_notice(message)
+    print(json.dumps({**notice, **output}))
     return exit_code
 
 

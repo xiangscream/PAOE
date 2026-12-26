@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from codex_receiver_session_start import registered_target, prepare_current, observe_hook_entry
+from codex_receiver_session_start import registered_target, prepare_current, observe_hook_entry, hook_notice
 from paos_installation import load_installation_descriptor, resolve_installation_path, InstallationProblem
 from paos_attention_service import AttentionServiceProblem
 from paos_home import HomeProblem
@@ -164,7 +164,7 @@ def read_entry(event: dict, home: dict, installation: Path, reason: str, cat_url
             '请在当前原会话的终端，用本人 ENTRY 的 CLI 前缀运行一次 '
             f'`{command}`，再继续处理当前输入。同一回合只运行一次。'
         )
-    return {'systemMessage': message, **context_reply(name, '[PAOE 本次必读原文]\n\n' + text)}
+    return {**hook_notice(message), **context_reply(name, '[PAOE 本次必读原文]\n\n' + text)}
 
 
 def main():

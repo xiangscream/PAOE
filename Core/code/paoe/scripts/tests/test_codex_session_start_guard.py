@@ -61,12 +61,28 @@ class SessionStartGuardTests(unittest.TestCase):
         Path(self.descriptor["path"]).write_text(json.dumps(self.descriptor), encoding="utf-8")
         return target
 
+    def child_environment(self, launch, *, automatic=True):
+        child = launch.call_args.kwargs["env"].copy()
+        if automatic:
+            self.assertRegex(child.pop(hook.READY_EVENT), r"^Local\\PAOE\.Codex\.[a-f0-9]{32}$")
+        else:
+            self.assertNotIn(hook.READY_EVENT, child)
+        return child
+
     def prepare(self, event=None, *, manual=False, cli=False):
+        # These tests isolate target selection and the child command line.
+        # test_receiver_ready and test_codex_selected_hook use real kernel events.
+        def ready(process, handle, runtime, stop, env, owner):
+            self.assertIn(hook.READY_EVENT, env)
+            self.assertEqual(process.pid, 123)
+            return f"receiver_prepare_ready: {owner} PID {process.pid}"
         Path(self.descriptor["path"]).write_text(json.dumps(self.descriptor), encoding="utf-8")
         with patch.object(hook, "os", SimpleNamespace(name="nt", environ=self.environment)), \
              patch.object(hook, "load_installation_descriptor", return_value=self.descriptor), \
              patch.object(hook.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
              patch.object(hook.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, create=True), \
+             patch.object(hook, "_automatic_start", side_effect=ready), \
+             patch.object(hook, "startup_event"), \
              patch.object(hook.subprocess, "Popen", return_value=SimpleNamespace(pid=123)) as launch:
             if cli:
                 args = paos.build_parser().parse_args(["wake", "prepare-current"])
@@ -157,7 +173,7 @@ class SessionStartGuardTests(unittest.TestCase):
         self.environment["CODEX_THREAD_ID"] = "rooter-thread"
         with patch.object(hook, "rooter_home", wraps=hook.rooter_home) as validate:
             result, launch = self.prepare({**self.event, "session_id": "rooter-thread"})
-        self.assertIn("receiver_prepare_started: rooter-001", result)
+        self.assertIn("receiver_prepare_ready: rooter-001", result)
         validate.assert_called_once_with(home_path=self.root / "rooter-001", home_id="rooter-001")
         launch.assert_called_once()
         argv = launch.call_args.args[0]
@@ -319,14 +335,14 @@ class SessionStartGuardTests(unittest.TestCase):
         runtime.write_text("existing grant evidence", encoding="utf-8")
         with patch.object(hook, "reusable_owned_runtime", return_value=None):
             result, launch = self.prepare()
-        self.assertIn("receiver_prepare_started: 3002-s031 PID 123", result)
+        self.assertIn("receiver_prepare_ready: 3002-s031 PID 123", result)
         launch.assert_called_once()
         args, kwargs = launch.call_args
         self.assertEqual(args[0], [self.target["extension"]["windows_python"], "-X", "utf8", "-B", "-m",
             "wakeup_native.codex_receiver", "--runtime-file", str(runtime), "--stop-file", self.target["stop_file"]])
         self.assertEqual(kwargs["cwd"], self.source / "scripts")
         self.assertEqual(kwargs["creationflags"], 0x09000000)
-        self.assertEqual(kwargs["env"], {**self.environment, hook.TRANSPORT_ENV: str(self.transport)})
+        self.assertEqual(self.child_environment(launch), {**self.environment, hook.TRANSPORT_ENV: str(self.transport)})
         self.assertNotIn("own-fixture-pipe", str(args))
         self.assertEqual(runtime.read_text(encoding="utf-8"), "existing grant evidence")
 
@@ -334,14 +350,15 @@ class SessionStartGuardTests(unittest.TestCase):
         with patch.object(hook, "registered_target", wraps=hook.registered_target) as lookup:
             automatic, automatic_launch = self.prepare()
             manual, manual_launch = self.prepare(manual=True)
-        self.assertEqual(automatic, manual)
+        self.assertIn("receiver_prepare_ready:", automatic)
+        self.assertIn("receiver_prepare_started:", manual)
         self.assertEqual(automatic_launch.call_args.args, manual_launch.call_args.args)
         for launch in (automatic_launch, manual_launch):
             launch.assert_called_once()
             self.assertEqual(launch.call_args.kwargs["creationflags"], 0x09000000)
             self.assertEqual(launch.call_args.kwargs["cwd"], self.source / "scripts")
             self.assertEqual(launch.call_args.kwargs["stdin"], subprocess.DEVNULL)
-            self.assertEqual(launch.call_args.kwargs["env"],
+            self.assertEqual(self.child_environment(launch, automatic=launch is automatic_launch),
                          {**self.environment, hook.TRANSPORT_ENV: str(self.transport)})
         self.assertEqual([call.args[0] for call in lookup.call_args_list], ["own-thread", "own-thread"])
 
@@ -440,9 +457,9 @@ class SessionStartGuardTests(unittest.TestCase):
         for event in events:
             with self.subTest(event=event):
                 result, launch = self.prepare(event)
-                self.assertIn("receiver_prepare_started: 3002-s031", result)
+                self.assertIn("receiver_prepare_ready: 3002-s031", result)
                 launch.assert_called_once()
-                child = launch.call_args.kwargs["env"]
+                child = self.child_environment(launch)
                 self.assertEqual(child, {**original, "CODEX_THREAD_ID": "own-thread", hook.TRANSPORT_ENV: str(self.transport)})
                 self.assertNotIn("native prompt contents", str(child))
                 self.assertEqual(self.environment, original)
@@ -460,7 +477,7 @@ class SessionStartGuardTests(unittest.TestCase):
             check.assert_called_once_with(runtime, Path(self.target["stop_file"]),
                                           environment={**original, "CODEX_THREAD_ID": "own-thread", hook.TRANSPORT_ENV: str(self.transport)})
             if reusable is None:
-                self.assertIn("receiver_prepare_started", result)
+                self.assertIn("receiver_prepare_ready", result)
                 launch.assert_called_once()
             else:
                 self.assertIn("receiver_prepare_reused", result)
@@ -512,7 +529,7 @@ class SessionStartGuardTests(unittest.TestCase):
         for source in ("startup", "resume", "compact"):
             with self.subTest(source=source):
                 result, launch = self.prepare({**self.event, "source": source})
-                self.assertIn("receiver_prepare_started", result)
+                self.assertIn("receiver_prepare_ready", result)
                 launch.assert_called_once()
 
     def test_compact_respects_owner_and_stop(self):
@@ -534,10 +551,10 @@ class SessionStartGuardTests(unittest.TestCase):
         event = {"hook_event_name": "UserPromptSubmit", "session_id": "own-thread",
                  "prompt": "ordinary work; not a receiver message"}
         result, launch = self.prepare(event)
-        self.assertIn("receiver_prepare_started: 3002-s031", result)
+        self.assertIn("receiver_prepare_ready: 3002-s031", result)
         launch.assert_called_once()
         self.assertNotIn(event["prompt"], str(launch.call_args))
-        self.assertEqual(launch.call_args.kwargs["env"],
+        self.assertEqual(self.child_environment(launch),
                          {**self.environment, hook.TRANSPORT_ENV: str(self.transport)})
 
     def test_user_prompt_cannot_supply_another_or_missing_session(self):
@@ -603,7 +620,7 @@ class SessionStartGuardTests(unittest.TestCase):
         self.register("3003", "3003-s099", "new-own-thread")
         self.environment["CODEX_THREAD_ID"] = "new-own-thread"
         result, launch = self.prepare({**self.event, "session_id": "new-own-thread"})
-        self.assertIn("receiver_prepare_started: 3003-s099", result)
+        self.assertIn("receiver_prepare_ready: 3003-s099", result)
         launch.assert_called_once()
 
     def test_only_authoritative_registry_roots_are_read(self):
@@ -612,7 +629,7 @@ class SessionStartGuardTests(unittest.TestCase):
         unrelated.write_text("invalid unrelated data", encoding="utf-8")
         with patch.object(hook, "load_native_targets", wraps=hook.load_native_targets) as read:
             result, _ = self.prepare()
-        self.assertIn("receiver_prepare_started", result)
+        self.assertIn("receiver_prepare_ready", result)
         read.assert_called_once_with(self.source, installation_path=self.descriptor["path"])
 
     def test_legacy_empty_roots_fail_without_reading_current_directory_contact(self):

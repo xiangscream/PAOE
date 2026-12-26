@@ -6,6 +6,7 @@ tool proxy, thread selector, model override, consumer, or automatic resend.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -217,6 +218,29 @@ def make_server(reminder, token, lifecycle=None):
     return HTTPServer(("127.0.0.1", 0), Handler)
 
 
+READY_EVENT = "PAOE_CODEX_START_EVENT"
+
+
+@contextmanager
+def startup_event(name: str):
+    """One Windows event for one cold launch, gone when both ends close.
+
+    A child that arrives after the Hook has left can independently create
+    and release this event. No marker file or subscription is needed.
+    """
+    from paos_content_watch_win32 import api
+    import ctypes as c
+
+    kernel = api()
+    handle = kernel.CreateEventW(None, True, False, name)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    try:
+        yield handle
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def serve(runtime_file, stop_file):
     runtime_file = Path(runtime_file)
     runtime_file.parent.mkdir(parents=True, exist_ok=True)
@@ -263,6 +287,12 @@ def serve_owned_runtime(runtime_file, stop_file, lifecycle):
         server, runtime = publish_owned_runtime(runtime_file, reminder, lifecycle)
     try:
         record_lifecycle(lifecycle, "ready", session_id=reminder.session_id, endpoint=runtime["endpoint"])
+        # Only signal once the registration has been published and unlocked.
+        # The receiving owner still verifies the original /status endpoint.
+        if name := os.environ.pop(READY_EVENT, ""):
+            from paos_content_watch_win32 import set_event
+            with startup_event(name) as handle:
+                set_event(handle)
         server.serve_forever()
     finally:
         server.server_close()
@@ -332,7 +362,7 @@ def verified_owned_runtime(runtime_file, reminder):
     return original, old, process
 
 
-def reusable_owned_runtime(runtime_file, stop_file, *, environment=None):
+def reusable_owned_runtime(runtime_file, stop_file, *, environment=None, expected_pid=None):
     """Reuse a verified current connection, or retire a verified old connection.
 
     PID readiness is not Desktop connection readiness. Only a real Owner
@@ -347,6 +377,9 @@ def reusable_owned_runtime(runtime_file, stop_file, *, environment=None):
         if reminder.stop_file.exists():
             raise ReceiverError("native_stopped", "Original STOP prevents receiver prepare")
         view = _codex_receiver_view(target)
+        # During automatic startup, observe only the new child. Never retire a receiver here.
+        if expected_pid is not None and view.get("pid") != expected_pid:
+            return None
         if (view["state"] in {"process_not_running", "process_identity_mismatch", "runtime_file_missing"}
                 or view.get("reason") == "legacy_identity_unverified"):
             return None
@@ -383,6 +416,8 @@ def reusable_owned_runtime(runtime_file, stop_file, *, environment=None):
             # A verified old receiver must load shared-transport behavior once.
         elif hmac.compare_digest(connection, reminder.desktop_connection_id):
             return old["pid"]
+        if expected_pid is not None:
+            raise ReceiverError("receiver_connection_unknown", "New receiver lacks the expected connection", 503)
         verified, _, process = verified_owned_runtime(runtime_file, reminder)
         if verified != original:
             raise ReceiverError("receiver_connection_unknown", "Receiver registration changed before retirement", 503)

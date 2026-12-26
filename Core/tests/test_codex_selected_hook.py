@@ -352,24 +352,12 @@ class SelectedHookTests(unittest.TestCase):
                 stop_windows_instance(pid, process['identity'])
         self.addCleanup(dispose)
         [first] = self.invoke(candidate, self.events('own-session')[0])
-        self.assertIn('receiver_prepare_started: S010 PID ', first['systemMessage'])
-        pid = int(re.search(r'PID (\d+)', first['systemMessage'])[1])
-
-        def wait_ready(expected_pid, runtime_file=self.fixture.runtime):
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if runtime_file.is_file():
-                    try:
-                        value = json.loads(runtime_file.read_bytes())
-                    except json.JSONDecodeError:
-                        pass  # Exclusive publication is still being written by the child.
-                    else:
-                        if value['pid'] == expected_pid:
-                            return value
-                time.sleep(0.02)
-            self.fail('Isolated receiver did not publish readiness')
-
-        runtime = wait_ready(pid)
+        self.assertNotIn('systemMessage', first)
+        self.assertIn('Original entry', first['hookSpecificOutput']['additionalContext'])
+        # When automatic startup returns, the selected receiver has published its record.
+        # Do not wait on a file: an early success must fail this assertion.
+        runtime = json.loads(self.fixture.runtime.read_bytes())
+        pid = runtime['pid']
         self.assertEqual(runtime['pid'], pid)
         self.assertEqual(runtime['session_id'], 'own-session')
         status = build_opener(ProxyHandler({})).open(Request(
@@ -381,7 +369,7 @@ class SelectedHookTests(unittest.TestCase):
         original = self.fixture.runtime.read_bytes()
         for event in self.events('own-session')[1:4]:
             [result] = self.invoke(candidate, event)
-            self.assertIn(f'receiver_prepare_reused: S010 PID {pid}', result['systemMessage'])
+            self.assertNotIn('systemMessage', result)
             self.assertNotIn('[PAOE 接收器]', result['hookSpecificOutput']['additionalContext'])
         self.assertEqual(self.fixture.runtime.read_bytes(), original)
         self.assertNotIn('CODEX_THREAD_ID', self.env)
@@ -390,9 +378,11 @@ class SelectedHookTests(unittest.TestCase):
         publisher_runtime = Path(contacts['S052']['extension']['receiver_runtime_file'])
         self.addCleanup(dispose, None, publisher_runtime, Path(contacts['S052']['stop_file']))
         [publisher] = self.invoke(candidate, self.events('s052-example')[1])
-        self.assertIn('receiver_prepare_started: S052 PID ', publisher['systemMessage'])
-        publisher_pid = int(re.search(r'PID (\d+)', publisher['systemMessage'])[1])
-        wait_ready(publisher_pid, publisher_runtime)
+        self.assertNotIn('systemMessage', publisher)
+        self.assertTrue(publisher_runtime.is_file())
+        self.assertFalse(list(self.root.rglob('*.prepare-*')))
+        logs = (self.fixture.data / 'logs/codex-start').glob('*.stderr.log')
+        self.assertEqual({p.name for p in logs}, {'S010.stderr.log','S052.stderr.log'})
         self.assertEqual(self.fixture.runtime.read_bytes(), original)
         request = Request(runtime['endpoint'] + '/send', method='POST',
                           headers={'Authorization': 'Bearer ' + runtime['token'], 'Content-Type': 'application/json'},
@@ -405,7 +395,7 @@ class SelectedHookTests(unittest.TestCase):
         self.assertTrue(status_body['application_transport'])
         self.assertEqual(self.fixture.runtime.read_bytes(), original)
         [resumed] = self.invoke(candidate, self.events('own-session')[1])
-        self.assertIn(f'receiver_prepare_reused: S010 PID {pid}', resumed['systemMessage'])
+        self.assertNotIn('systemMessage', resumed)
         self.env['CODEX_THREAD_ID'] = 'another-owner'
         [result] = self.invoke(candidate, self.events('own-session')[1])
         self.assertFalse(result['continue'])
