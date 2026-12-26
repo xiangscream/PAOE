@@ -247,6 +247,12 @@ class RoundtableHandler(BaseHTTPRequestHandler):
         raise NotFoundError("no such endpoint", code="not_found")
 
 
+class LocalRoomServer(ThreadingHTTPServer):
+    """Windows SO_REUSEADDR would allow a second service to occupy a live room port."""
+    import os
+    allow_reuse_address = os.name != "nt"
+
+
 def build_server(
     host: str = "127.0.0.1",
     port: int = 8870,
@@ -258,7 +264,7 @@ def build_server(
         from roundtable.store import RoomStore
 
         service = RoundtableService(RoomStore(_default_data_root()))
-    server = ThreadingHTTPServer((host, port), RoundtableHandler)
+    server = LocalRoomServer((host, port), RoundtableHandler)
     server.daemon_threads = True
     server.service = service  # type: ignore[attr-defined]
     return server

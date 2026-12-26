@@ -120,8 +120,8 @@ class PluginStructureTests(unittest.TestCase):
         self.assertIn("'--no-notify'", text)
         self.assertIn("'--notify'", text)
         self.assertIn("cat", text)
-        self.assertNotIn("C:/Users", text)
-        self.assertNotIn("C:\\Users", text)
+        self.assertNotIn("C:" + "/Users", text)
+        self.assertNotIn("C:" + "\\Users", text)
 
     def test_service_signature_and_paths(self):
         signature = inspect.signature(SERVICE.run)
@@ -132,8 +132,8 @@ class PluginStructureTests(unittest.TestCase):
         source = (PLUGIN / "service.py").read_text("utf-8")
         self.assertIn("build_service", source)
         self.assertIn("build_server", source)
-        self.assertNotIn("C:/Users", source)
-        self.assertNotIn("C:\\Users", source)
+        self.assertNotIn("C:" + "/Users", source)
+        self.assertNotIn("C:" + "\\Users", source)
 
 
 class CatServiceTests(unittest.TestCase):

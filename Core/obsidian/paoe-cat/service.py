@@ -7,7 +7,7 @@ already running service.
 """
 from __future__ import annotations
 
-import errno
+import select
 import socket
 import sys
 import threading
@@ -23,19 +23,6 @@ from roundtable.server import build_server
 
 HOST = "127.0.0.1"
 PORT = 8870
-
-
-def _ensure_port_free(host: str, port: int) -> None:
-    """Refuse to create a second listener; Windows otherwise allows reuse binds."""
-    if not port:
-        return
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.5)
-        try:
-            probe.connect((host, port))
-        except OSError:
-            return
-    raise OSError(errno.EADDRINUSE, f"CAT port already in use: {host}:{port}")
 
 
 def _serve(
@@ -56,7 +43,6 @@ def _serve(
     def locate_message(room_id: str, message_id: str) -> str:
         return f"{endpoint[0]}/api/rooms/{room_id}/messages/{message_id}"
 
-    _ensure_port_free(host, port)
     service = build_service(data_root, cli, locate_message)
     server = build_server(host=host, port=port, service=service)
     actual_port = server.server_address[1]
@@ -65,16 +51,24 @@ def _serve(
     try:
         ready(endpoint=endpoint[0])
 
-        def stop_watcher() -> None:
-            stop.wait()
-            server.shutdown()
+        # Wake the blocked accept loop on an explicit stop, not a 200ms clock.
+        receive, signal = socket.socketpair()
+        with receive, signal:
+            def signal_close() -> None:
+                stop.wait()
+                signal.sendall(b".")
 
-        threading.Thread(
-            target=stop_watcher,
-            name="paoe-cat-stop",
-            daemon=True,
-        ).start()
-        server.serve_forever(poll_interval=0.2)
+            waiter=threading.Thread(target=signal_close, name="paoe-cat-stop", daemon=True)
+            waiter.start()
+            try:
+                while True:
+                    readable, _, _ = select.select([server, receive], [], [])
+                    if receive in readable:
+                        break
+                    server.handle_request()
+            finally:
+                stop.set()
+                waiter.join()
     finally:
         server.server_close()
 

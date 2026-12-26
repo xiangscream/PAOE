@@ -472,8 +472,9 @@ module.exports = class PaoeCatPlugin extends Plugin {
     this.accept = value => {
       const api = value && typeof value === 'object' ? value : null;
       this.api = api;
-      if (api && !this.managed) {
-        this.managed = true;
+      if (api && this.managed !== api) {
+        this.managed = api;
+        this.manageError = null;
         try {
           if (typeof api.manage !== 'function') throw new Error('主体缺少 api.manage');
           api.manage(this, {
