@@ -126,6 +126,87 @@ class SystemBoard(unittest.TestCase):
         path.write_text(path.read_text(encoding="utf8").replace('Works/first.md','../TEAM.md'),encoding="utf8")
         self.assertFalse(r.intent(dict(task='S901/copy'))[0]['drafts'])
 
+    def test_installed_author_intent_uses_work_library(self):
+        from feedback import append
+        from paos_todo import render_todo
+        r = self.reader
+        draft = self.a / 'Works' / 'draft.md'
+        draft.write_text('安装级作者当前原稿', encoding='utf8')
+        plain = self.a / 'Works' / 'plain-intent.md'
+        plain.write_text('无作品任务原稿', encoding='utf8')
+        gone = self.a / 'Works' / 'gone-intent.md'
+        gone.write_text('旧项目缺失仍读原稿', encoding='utf8')
+        work = '2101/Works/topic.md'
+        tasks = [
+            dict(id='R-copy', title='本周小修', state='doing',
+                 body=f'原意图：[意图稿]({draft.as_posix()})',
+                 present='project:' + work),
+            dict(id='plain', title='普通任务', state='doing',
+                 body=f'普通：[意图稿]({plain.as_posix()})'),
+            dict(id='gone', title='缺旧项目', state='doing',
+                 body=f'旧项：[意图稿]({gone.as_posix()})',
+                 present='project:3103/Works/gone.md'),
+        ]
+        rooter_home = self.root / 'operator'
+        rooter_home.mkdir()
+        (rooter_home / 'TODO.md').write_text(render_todo(
+            home_kind='rooter', home_id='rooter-001', objective='当前目标',
+            next_action='推进意图稿', tasks=tasks), encoding='utf8')
+        append(self.a / 'Works' / '作品意图.md', dict(
+            id='old-note', work=work, anchor='', tasks=['rooter-001/R-copy'],
+            kind='意见', to=[], notify=[], text='旧批注原话', version='v1',
+            target={'ref': 'Works/topic.md'}, at='2026-12-20T10:00:00+00:00', previous=''))
+        append(self.a / 'Works' / '作品批注.md', dict(
+            id='work-note', work=work, anchor='', tasks=[],
+            kind='意见', to=[], notify=[], text='按作品匹配的批注', version='v1',
+            target={'ref': 'Works/topic.md'}, at='2026-12-21T10:00:00+00:00', previous=''))
+        r.snapshot()
+        authored = next(t for t in r.people['rooter-001']['tasks'] if t['id'] == 'R-copy')
+        self.assertEqual(authored['work'], work)
+        for req in ({'work': work}, {'task': 'rooter-001/R-copy'}):
+            authors = r.intent(req)
+            owner = next(a for a in authors if a['staff'] == 'rooter-001')
+            self.assertEqual([d['name'] for d in owner['drafts']], ['Works/draft.md'])
+            self.assertEqual([c['text'] for c in owner['comments']], ['旧批注原话', '按作品匹配的批注'])
+        from unittest.mock import patch
+        with patch.object(r.feedback, 'records', side_effect=PermissionError('access denied')):
+            owner, = r.intent({'task': 'rooter-001/R-copy'})
+            self.assertEqual([d['name'] for d in owner['drafts']], ['Works/draft.md'])
+            self.assertEqual(owner['unreadable_projects'], ['2101'])
+        plain_authors = r.intent({'task': 'rooter-001/plain'})
+        self.assertEqual([d['name'] for d in plain_authors[0]['drafts']], ['Works/plain-intent.md'])
+        self.assertEqual(plain_authors[0]['comments'], [])
+        gone_authors = r.intent({'task': 'rooter-001/gone'})
+        self.assertEqual([d['name'] for d in gone_authors[0]['drafts']], ['Works/gone-intent.md'])
+        self.assertEqual(gone_authors[0]['comments'], [])
+
+    def test_shared_work_reads_work_and_old_project_notes(self):
+        from feedback import append
+        from paos_todo import update_task
+        for pid, who in [('2101', 'S902'), ('2102', 'S911')]:
+            home = dict(home_id=who, home_kind='project_agent', project_id=pid,
+                        home_path=str(self.root / ('项目 ' + pid) / 'Workstations' / who))
+            update_task(home, 'copy', present='project:2101/Works/topic.md')
+        work = '2101/Works/topic.md'
+        append(self.a / 'Works' / '作品批注.md', dict(
+            id='a-note', work=work, anchor='', tasks=['S901/copy'], kind='意见', to=[], notify=[],
+            text='作品库给发起人', version='v1', target={'ref': 'Works/topic.md'},
+            at='2026-12-20T10:00:00+00:00', previous=''))
+        append(self.a / 'Works' / '作品批注.md', dict(
+            id='b-note', work=work, anchor='', tasks=['S911/copy'], kind='意见', to=[], notify=[],
+            text='作品库给跨库作者', version='v1', target={'ref': 'Works/topic.md'},
+            at='2026-12-20T11:00:00+00:00', previous=''))
+        append(self.b / 'Works' / '作品意图.md', dict(
+            id='old-b-note', work=work, anchor='', tasks=['S911/copy'], kind='意见', to=[], notify=[],
+            text='旧项目旧批注', version='v1', target={'ref': 'Works/topic.md'},
+            at='2026-12-19T10:00:00+00:00', previous=''))
+        r = self.reader
+        r.snapshot()
+        authors = {a['staff']: a for a in r.intent({'work': work})}
+        self.assertEqual([c['text'] for c in authors['S901']['comments']], ['作品库给发起人'])
+        self.assertEqual([c['text'] for c in authors['S911']['comments']], ['旧项目旧批注', '作品库给跨库作者'])
+        self.assertEqual(authors['S902']['comments'], [])
+
     def test_documents(self):
         r=self.reader
         r.snapshot()

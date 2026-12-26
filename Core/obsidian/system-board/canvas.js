@@ -438,6 +438,8 @@ module.exports=function mount(root,api){
      const group=el('section','intent')
      body.append(group)
      group.append(el('div','byline',a.staff+'　/　'+a.title))
+     if(a.unreadable_projects?.length)
+       group.append(el('p','quiet','以下项目的批注暂时无法读取：'+a.unreadable_projects.join('、')))
      const current=a.drafts.at(-1)
      if(current){
        const main=el('div','story','正在读取原稿…')
