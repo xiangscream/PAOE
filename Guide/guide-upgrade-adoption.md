@@ -110,6 +110,6 @@ python paos_agents_common.py --installation-file /path/to/installation.json --te
 python paos_agents_common.py --installation-file /path/to/installation.json --template /path/to/Project-Template/WORK-LEAD.md --document WORK-LEAD.md --all --rooter --apply
 ```
 
-规划负责 Task 的 `team-plan:` 关联会让 `context read` 返回项目 `WORK-LEAD.md` 全文；其他临时负责人在对应 Task 的 `source_refs` 挂载 `WORK-LEAD.md`，或用 `paos context read <本人Sxxx> --source WORK-LEAD.md` 补读。普通成员不默认载入。分发工位公共 AGENTS 时，将该项目链接展开到登记项目根；Rooter 链到其本人工位的同名指南，避免相对链接落到错误目录。
+受命牵头时，从本项目 `WORK-LEAD.md` 读分工约定。临时负责人可用 `paos context read 本人工号 --source WORK-LEAD.md` 补读。已有 `team-plan:` 关联的任务沿用原入口。分发时按登记的项目根定位，Rooter 读本人工位的同名文件。
 
 使用 `--check` 和 `--diff` 检查单个目标，`--apply` 留给明确指定范围的维护。同步范围以登记项目和 Rooter 为准。公共原件始终来自 System 母本。
