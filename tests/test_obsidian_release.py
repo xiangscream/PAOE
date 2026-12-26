@@ -21,6 +21,14 @@ class EntryTests(unittest.TestCase):
                 check_home_entry(Path(tmp), "& '.\\test.cmd'", env)
             self.assertEqual(failure.exception.returncode, 7)
 
+    def test_successful_launcher_must_return_the_original_project(self):
+        with tempfile.TemporaryDirectory(prefix="PAOE 入口 ") as tmp:
+            entry = Path(tmp) / "test.cmd"
+            entry.write_text('@echo {"ok":true,"project":{"id":"3002"}}\n@exit /b 0\n', encoding='ascii')
+            env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR')}
+            with self.assertRaisesRegex(ValueError, 'installed project'):
+                check_home_entry(Path(tmp), "& '.\\test.cmd'", env)
+
 
 class PluginPackageTests(unittest.TestCase):
     def setUp(self):

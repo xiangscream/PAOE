@@ -1,6 +1,7 @@
 """Exercise the exact System ZIP in a disposable directory, without live Homes."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -104,19 +105,21 @@ def check_home_entry(home: Path, command: str, env: dict[str, str]) -> None:
     # Without PATHEXT, PowerShell can dispatch .cmd asynchronously and return
     # before the child answers. Preserve only standard executable extensions.
     env = dict(env, PATH=str(system), PATHEXT='.COM;.EXE;.BAT;.CMD', SystemDrive=ps.drive)
-    script = (
-        "$ErrorActionPreference='Stop'; "
-        f"$reply = {command} --json project show 3003 | ConvertFrom-Json; "
-        "if (-not $reply.ok -or $reply.project.id -ne '3003') { throw 'ENTRY did not return the project' }; "
-        "exit $LASTEXITCODE"
-    )
-    subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command', script],
-                   env=env, cwd=home, check=True, capture_output=True, timeout=30)
+    # Windows console helpers can outlive PowerShell and keep inherited pipe
+    # handles open. Wait for the launcher itself; read its result from an
+    # isolated stream. A successful shell with no answer does not pass.
+    script = command + " --json project show 3003; exit $LASTEXITCODE"
+    with tempfile.TemporaryFile() as output:
+        subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command', script],
+                       env=env, cwd=home, check=True, stdin=subprocess.DEVNULL, stdout=output, timeout=30)
+        output.seek(0)
+        reply = json.load(output)
+    if not reply['ok'] or reply['project']['id'] != '3003':
+        raise ValueError('ENTRY did not return the installed project')
 
 
 def check_reconnect(plugins, env):
     """Move only the disposable plugin tree. Execute the original Home command unchanged."""
-    import json
     import re
     import shutil
 
@@ -185,7 +188,6 @@ def check_reconnect(plugins, env):
 
 def check_plugins(path: Path, version: str):
     """Exercise only shipped files, with no Python or Git on the child PATH."""
-    import json
     from obsidian_release import PLUGINS
 
     with tempfile.TemporaryDirectory(prefix='PAOE 安装 ') as folder:
