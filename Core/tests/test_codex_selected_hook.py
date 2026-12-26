@@ -145,6 +145,75 @@ class SelectedHookTests(unittest.TestCase):
                     dict(hook_event_name='UserPromptSubmit', session_id=session, prompt='private'),
                     dict(hook_event_name='Stop', session_id=session, turn_id='turn-one', stop_hook_active=False)]
 
+    def test_new_profile_opt_in_review_upgrade_and_exact_removal(self):
+        self.hooks.unlink()
+        config = self.hooks.with_name("config.toml")
+        original = b'[hooks.state]\n'
+        config.write_bytes(original)
+        with self.assertRaises(FileNotFoundError):
+            self.prepare()
+        result = install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install,
+                                 first_install=True)
+        self.assertTrue(result['trust_review_required'])
+        self.assertFalse(self.hooks.exists())
+        install.apply(self.packet)
+        first = self.hooks.read_bytes()
+        hooks = json.loads(first)
+        self.assertEqual(set(hooks['hooks']), {'SessionStart', 'UserPromptSubmit'})
+        self.assertEqual(self.invoke(hooks, self.events('another')[0]), [{}])
+        self.fixture.stop.touch()
+        self.assertIn('STOP', str(self.invoke(hooks, self.events('own-session')[0])))
+        second = self.root / 'next'
+        install.prepare(self.hooks, second, ['own-session', 's052-example'], self.fixture.install,
+                        upgrade_from=self.packet)
+        install.apply(second)
+        self.assertEqual(len(json.loads(self.hooks.read_bytes())['hooks']['SessionStart']), 1)
+        install.apply(second, restore=True)
+        self.assertEqual(self.hooks.read_bytes(), first)
+        install.apply(self.packet, restore=True)
+        self.assertFalse(self.hooks.exists())
+        self.assertEqual(config.read_bytes(), original)
+
+    def test_new_profile_preserves_existing_bytes_and_rejects_legacy(self):
+        with self.assertRaises(ValueError):
+            install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install,
+                            first_install=True)
+        for index, config in enumerate(({}, {'hooks': {'Stop': self.original['hooks']['Stop']}})):
+            original = json.dumps(config).encode() + b'\r\n'
+            self.hooks.write_bytes(original)
+            packet = self.root / f'first-{index}'
+            install.prepare(self.hooks, packet, ['own-session'], self.fixture.install, first_install=True)
+            install.apply(packet)
+            self.assertEqual(json.loads(self.hooks.read_bytes())['hooks'].get('Stop'),
+                             config.get('hooks', {}).get('Stop'))
+            install.apply(packet, restore=True)
+            self.assertEqual(self.hooks.read_bytes(), original)
+
+    def test_new_profile_never_overwrites_an_intervening_file_or_edit(self):
+        self.hooks.unlink()
+        install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install, first_install=True)
+        self.hooks.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            install.apply(self.packet)
+        self.assertEqual(self.hooks.read_bytes(), b'{}')
+        self.hooks.unlink()
+        install.apply(self.packet)
+        edited = self.hooks.read_bytes() + b'\n'
+        self.hooks.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            install.apply(self.packet, restore=True)
+        self.assertEqual(self.hooks.read_bytes(), edited)
+
+    def test_reconnect_before_apply_requires_regenerating_the_packet(self):
+        self.hooks.write_bytes(b'{}')
+        install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install, first_install=True)
+        descriptor = json.loads(self.fixture.install.read_bytes())
+        descriptor['source_root'] = str(self.root / 'another checkout')
+        self.fixture.install.write_bytes(install.encode(descriptor))
+        with self.assertRaisesRegex(ValueError, 'source_root'):
+            install.apply(self.packet)
+        self.assertEqual(self.hooks.read_bytes(), b'{}')
+
     def test_before_after_restore_selected_and_other_sessions(self):
         selected_before = [self.invoke(self.original, e) for e in self.events('own-session')]
         log = self.fixture.runtime.with_name('runtime.json.lifecycle.jsonl')

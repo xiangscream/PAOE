@@ -2,6 +2,49 @@
 
 本机授权调用方可通过目标会话自己的被动回环入口提交一条提醒。入口只接受自身的原生线程 ID 与消息，不提供读会话、工具代理、任意线程选择、模型切换或审批操作。受理不代表模型完成或本人业务处理。
 
+## 可选：首次启用 Codex Hook
+
+只想让当前会话接收提醒时，在本人 Codex Desktop 会话中运行 `paos wake prepare-current` 即可。想让指定会话在启动、恢复或提交输入时自动检查接收器，再按下文设置。先在 PAOE 主体中完成绑定，核对工位与原生会话 ID。
+
+### 1. 准备待审文件
+
+在 Windows PowerShell 中操作。以下示例使用默认安装描述。若主体设置中显示的是其他位置，请把第一行换成实际文件路径。工作库重连后，重新运行这一段，取得当前包内解释器和脚本。
+
+```powershell
+$installation = Join-Path $HOME '.paos/installation.json'
+$source = (Get-Content -LiteralPath $installation -Raw -Encoding UTF8 | ConvertFrom-Json).source_root
+$core = (Get-Item -LiteralPath $source).Parent.Parent.Parent.FullName
+$python = Join-Path $core 'python/python.exe'
+$installer = Join-Path $source 'scripts/paos_codex_hook_install.py'
+$profileDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+$hooks = Join-Path $profileDir 'hooks.json'
+$packet = Join-Path (Split-Path $installation) ('hook-review/' + [guid]::NewGuid())
+$session = Read-Host '已绑定的 Codex 原生会话 ID'
+& $python -B -X utf8 $installer prepare --first-install --installation-file $installation --hooks-file $hooks --session $session --packet $packet
+```
+
+确认 `ok` 为真，记下回执中的 `packet` 目录。打开其中的 `candidate.json`，核对程序路径、安装描述和会话 ID。需要多个会话时，在同一次准备命令中为每个会话各写一个 `--session`。新增的事件只有 `SessionStart` 和 `UserPromptSubmit`。此时 Codex 配置仍未改变。
+
+### 2. 写入并由本人审阅
+
+```powershell
+& $python -B -X utf8 $installer apply --packet $packet
+```
+
+写入成功后，在 Codex 的 Hook 审阅界面核对这两项。本人决定是否信任。安装器不改信任记录。回到原会话提交一次正常输入，查 `paos wake status <项目号> <员工号>`。请同事发一封带标记的验收信，原会话读信并回告后再确认接入成功。
+
+已有旧版两条接收器时，准备命令省去 `--first-install`。已用本工具安装过选定会话时，改用 `--upgrade-from <上次的回执目录>`，另选新的 `--packet` 目录，列出本次要保留的全部会话。插件迁址后先在主体重连，再从新位置准备和审阅。保留每次的回执目录，放在本机私有位置。
+
+### 3. 还原
+
+在同一终端使用下方命令。重新开终端时，先按第 1 步取得当前解释器和脚本，把 `$packet` 设为要撤销的回执目录。多次更新时从最近一次开始，逐次还原。
+
+```powershell
+& $python -B -X utf8 $installer restore --packet $packet
+```
+
+原有文件按原字节还原。原先没有文件时，只移除本次创建且内容未变的文件。若配置已被他人修改，工具会拒绝覆盖，请对照回执目录和当前配置核实改动。还原配置不会替你更改 Codex 的信任选择。迁址后若要退回旧路径，先确认旧程序仍可用。
+
 ## 目标侧启动
 
 目标本人从 Codex Desktop 原工具环境复工时，用安装 CLI 执行 `paos orient <project> <本人Sxxx> --resume`。Rooter 用 `paos attention rooter-show --resume`。两者读取本人工作上下文并准备同一接收器。只准备接收器的维护命令是 `paos wake prepare-current`。启动或复用回执与 `wake status` 就绪、读信证据分别核对。

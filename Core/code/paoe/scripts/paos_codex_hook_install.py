@@ -19,10 +19,10 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf8')
 
 
-def selected_groups(sessions, installation, cat_url, router=ROUTER, *, legacy_stop=False):
+def selected_groups(sessions, installation, cat_url, router=ROUTER, *, legacy_stop=False, python=sys.executable):
     if not sessions or any(not re.fullmatch(r'[A-Za-z0-9_-]+', s) for s in sessions) or len(set(sessions)) != len(sessions):
         raise ValueError('Provide distinct exact native session IDs')
-    args = [sys.executable, '-X', 'utf8', '-B', str(router),
+    args = [python, '-X', 'utf8', '-B', str(router),
             '--installation-file', str(installation)]
     for session in sessions:
         args.extend(['--session', session])
@@ -41,29 +41,40 @@ def selected_groups(sessions, installation, cat_url, router=ROUTER, *, legacy_st
     return groups
 
 
+def packet_source(plan, original):
+    """A missing hooks.json and an existing empty object have distinct rollbacks."""
+    if plan.get('created_file'):
+        if original != b'null\n':
+            raise ValueError('Unexpected first-install backup')
+        return {}
+    return json.loads(original)
+
+
 def previous_slots(packet):
-    """Identify only the three definitions produced by a retained installation packet."""
+    """Identify only the definitions produced by a retained installation packet."""
     packet = Path(packet)
     plan = json.loads((packet / 'plan.json').read_bytes())
     if plan.get('schema') != 'paoe-codex-selected-install/v1':
         raise ValueError('Unknown previous installation packet')
-    original = json.loads((packet / 'original.json').read_bytes())
+    original = packet_source(plan, (packet / 'original.json').read_bytes())
     installed = json.loads((packet / 'candidate.json').read_bytes())
     slots = plan.get('managed_slots')
     events = slots.keys() if slots is not None else ('SessionStart', 'UserPromptSubmit', 'Stop')
     expected = selected_groups(plan['sessions'], plan['installation_file'], plan['cat_url'], plan['router'],
-                               legacy_stop='Stop' in events)
+                               legacy_stop='Stop' in events, python=plan.get('python', sys.executable))
     if slots is None:  # Existing 2cf6327 packet appended one group to each event.
         slots = {event: len(original['hooks'].get(event, [])) for event in expected}
     if set(slots) != set(expected) or any(type(i) is not int or i < 0 for i in slots.values()):
         raise ValueError('Previous packet has invalid managed definition positions')
     if plan.get('upgrade_from'):
         rebuilt = build(original, plan['sessions'], plan['installation_file'], plan['cat_url'],
-                        upgrade_from=plan['upgrade_from'])
+                        upgrade_from=plan['upgrade_from'], router=plan['router'],
+                        python=plan.get('python', sys.executable))
         if rebuilt != installed:
             raise ValueError('Previous candidate differs from its recorded selection')
         return slots, expected
     rebuilt = copy.deepcopy(original)
+    rebuilt.setdefault("hooks", {})
     for event, group in expected.items():
         groups = rebuilt['hooks'].setdefault(event, [])
         index = slots[event]
@@ -78,9 +89,16 @@ def previous_slots(packet):
     return slots, expected
 
 
-def build(original, sessions, installation, cat_url=None, *, upgrade_from=None):
-    new_groups = selected_groups(sessions, installation, cat_url)
+def build(original, sessions, installation, cat_url=None, *, upgrade_from=None,
+          first_install=False, router=ROUTER, python=sys.executable):
+    new_groups = selected_groups(sessions, installation, cat_url, router, python=python)
+    if not isinstance(original, dict):
+        raise ValueError('Expected hooks.json object')
     candidate = copy.deepcopy(original)
+    if first_install:
+        if upgrade_from:
+            raise ValueError('First install and upgrade are separate operations')
+        candidate.setdefault('hooks', {})
     hooks = candidate.get('hooks')
     if not isinstance(hooks, dict):
         raise ValueError('Expected hooks.json object')
@@ -123,7 +141,13 @@ def build(original, sessions, installation, cat_url=None, *, upgrade_from=None):
                 if not Path(python).is_file() or not Path(script).is_file():
                     raise ValueError('Original receiver executable/script unavailable')
                 found[event] = (python, script)
-    if set(found) != {'SessionStart', 'UserPromptSubmit'}:
+    # Upgrades have already verified the exact selected slots. A first install
+    # must not silently append a second receiver over a legacy configuration.
+    if first_install and found:
+        raise ValueError('Original PAOE receivers exist; omit --first-install')
+    if not first_install and not upgrade_from and not found:
+        raise ValueError('No previous receiver. Use --first-install for an explicit new setup')
+    if found and set(found) != {'SessionStart', 'UserPromptSubmit'}:
         raise ValueError('Both original receiver handlers must exist exactly once')
     for event, group in new_groups.items():
         if event in slots:
@@ -143,34 +167,62 @@ def check_inline_conflict(hooks_file):
             raise ValueError('Duplicate PAOE hooks in sibling config.toml; resolve source conflict first')
 
 
-def prepare(hooks_file, packet, sessions, installation, cat_url=None, *, upgrade_from=None):
-    hooks_file, packet = Path(hooks_file).resolve(), Path(packet).resolve()
+def check_selected_source(installation):
+    """Reconnecting the vault may have moved the executable since prepare."""
+    source = Path(json.loads(installation.read_bytes())['source_root'])
+    if (source / 'scripts' / ROUTER.name).resolve() != ROUTER:
+        raise ValueError('Run the installer from the currently connected source_root')
+    plugin = source.parent.parent.parent
+    if plugin.name == 'paoe-core' and (plugin / 'python/python.exe').resolve() != Path(sys.executable).resolve():
+        raise ValueError('Use the connected plugin Python')
+
+
+def prepare(hooks_file, packet, sessions, installation, cat_url=None, *, upgrade_from=None, first_install=False):
+    hooks_file, packet = Path(hooks_file).absolute(), Path(packet).resolve()
+    if hooks_file.is_symlink() or not hooks_file.parent.is_dir():
+        raise ValueError('Choose hooks.json in an existing Codex configuration directory')
     installation = Path(installation).resolve()
     if not installation.is_file():
         raise ValueError('Explicit selected installation is missing')
+    check_selected_source(installation)
     check_inline_conflict(hooks_file)
-    original = hooks_file.read_bytes()
+    created_file = first_install and not hooks_file.exists()
+    original = b'null\n' if created_file else hooks_file.read_bytes()
+    source = {} if created_file else json.loads(original)
     upgrade_from = str(Path(upgrade_from).resolve()) if upgrade_from else None
-    candidate = build(json.loads(original), sessions, installation, cat_url, upgrade_from=upgrade_from)
+    candidate = build(source, sessions, installation, cat_url, upgrade_from=upgrade_from, first_install=first_install)
     slots = ({event: index for event, index in previous_slots(upgrade_from)[0].items() if event != 'Stop'} if upgrade_from else
-             {event: len(json.loads(original)['hooks'].get(event, []))
+             {event: len(source.get('hooks', {}).get(event, []))
               for event in ('SessionStart', 'UserPromptSubmit')})
     packet.mkdir(parents=True, exist_ok=False)
     (packet / 'original.json').write_bytes(original)
     (packet / 'candidate.json').write_bytes(encode(candidate))
     (packet / 'plan.json').write_bytes(encode(dict(schema='paoe-codex-selected-install/v1',
         hooks_file=str(hooks_file), sessions=sessions, installation_file=str(installation),
+        first_install=first_install, created_file=created_file, python=sys.executable,
         cat_url=cat_url, router=str(ROUTER), upgrade_from=upgrade_from, managed_slots=slots)))
     return {'ok': True, 'packet': str(packet), 'action': 'prepared', 'trust_review_required': True}
 
 
 def replace_checked(path, expected, replacement):
-    if path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
+    if path.is_symlink():
+        raise ValueError('Hook configuration conflict: symbolic link')
+    if expected is not None and (not path.is_file() or path.read_bytes() != expected):
         raise ValueError('Hook configuration conflict; current bytes differ, no write')
+    if replacement is None:
+        path.unlink()  # Only the unchanged file created by this packet.
+        return
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(replacement)
+        if expected is None:
+            # Atomic create-only publication. Never replace a concurrently created file.
+            try:
+                os.link(temporary, path)
+            except FileExistsError as exc:
+                raise ValueError('Hook configuration conflict: file appeared') from exc
+            return
         if path.read_bytes() != expected:
             raise ValueError('Hook configuration changed before replacement, no write')
         os.replace(temporary, path)
@@ -185,15 +237,19 @@ def apply(packet, *, restore=False):
     if plan.get('schema') != 'paoe-codex-selected-install/v1':
         raise ValueError('Unknown installation packet')
     original, candidate = (packet / 'original.json').read_bytes(), (packet / 'candidate.json').read_bytes()
+    source = packet_source(plan, original)
     # Ensure the reviewable candidate still matches the recorded selection and originals.
     if not restore:
         check_inline_conflict(Path(plan['hooks_file']))
         if not Path(plan['installation_file']).is_file():
             raise ValueError('Selected installation disappeared')
-        rebuilt = build(json.loads(original), plan['sessions'], plan['installation_file'], plan['cat_url'],
-                        upgrade_from=plan.get('upgrade_from'))
+        check_selected_source(Path(plan["installation_file"]))
+        rebuilt = build(source, plan['sessions'], plan['installation_file'], plan['cat_url'],
+                        upgrade_from=plan.get('upgrade_from'), first_install=plan.get('first_install', False))
         if json.loads(candidate) != rebuilt or plan['router'] != str(ROUTER):
             raise ValueError('Candidate or executable location changed; prepare a new packet')
+    if plan.get('created_file'):
+        original = None
     expected, replacement = (candidate, original) if restore else (original, candidate)
     replace_checked(Path(plan['hooks_file']), expected, replacement)
     return {'ok': True, 'action': 'restored' if restore else 'applied',
@@ -209,13 +265,15 @@ def main():
     make.add_argument('--session', action='append', required=True)
     make.add_argument('--installation-file', required=True)
     make.add_argument('--cat-url')
-    make.add_argument('--upgrade-from', help='Retained packet identifying the three installed PAOE definitions')
+    mode = make.add_mutually_exclusive_group()
+    mode.add_argument('--first-install', action='store_true', help='Opt in without legacy PAOE receivers')
+    mode.add_argument('--upgrade-from', help='Retained packet identifying installed PAOE definitions')
     for action in ('apply', 'restore'):
         sub.add_parser(action).add_argument('--packet', required=True)
     args = parser.parse_args()
     try:
         result = (prepare(args.hooks_file, args.packet, args.session, args.installation_file, args.cat_url,
-                          upgrade_from=args.upgrade_from)
+                          upgrade_from=args.upgrade_from, first_install=args.first_install)
                   if args.action == 'prepare' else apply(args.packet, restore=args.action == 'restore'))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         result = {'ok': False, 'error': str(exc)}
