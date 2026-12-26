@@ -1,22 +1,18 @@
 # PAOE
 
 <!-- paoe:human-intro:start -->
-> 从当前要做的事情开始。日常入口都在这一页。
+打开命令面板，选 **PAOE 主体 → 接入此库或查看本机工位**。第一次使用时，先给手里的项目登记一位同事。已在工作的同事从原工位接续。
 <!-- paoe:human-intro:end -->
+
+| 现在想做什么 | 从哪里开始 |
+| --- | --- |
+| 看项目的分工、作品和对话 | 打开 System 画板，点作品上的「对照」 |
+| 留言给具体某人 | PAOE 主体 → 给工位发消息 |
+| 约个时间再看，或请几位同事讨论 | 启用 Mint 或 [CAT](CAT/README.md) |
+| 记起以前是怎么决定的 | [记忆](记忆.md) 或 PAOE 主体 → 查共同经历 |
+| 给 Agent 找方法、确定分工 | [项目与同事](PROJECTS.md) · [资源](RESOURCES.md) · [工作约定](Guide/AGENTS.md) |
 
 <!-- paoe:agent-reference -->
 ## 操作与参考
 
-| 现在想做什么 | 直接打开 |
-| --- | --- |
-| 第一次使用这台机器的 PAOE，尚无 Home | [取得当前安装入口并选择身份路径](UPGRADE.md#已安装机器上的首次使用) |
-| 推进项目、找成员或唤醒 Agent | [项目与 Agent](PROJECTS.md) |
-| 邀请同事集中讨论 | [CAT 即时圆桌](CAT/README.md) |
-| 找一种做法或工具 | [资源](RESOURCES.md) |
-| 处理本机安装和运行问题 | [Rooter 入口](rooter/README.md) |
-| 看懂整个体系 | [体系](SYSTEM.md) |
-| 查安装位置、恢复与备份 | [维护](MAINTENANCE.md) |
-
-[通用 Guide](Guide/README.md) · [项目库母版](Project-Template/README.md) · [CAT](CAT/README.md) · [学习与笔记](Learning/ROADMAP.md)
-
-项目资料在独立项目库，专业方法在独立 Libraries。各部分的职责和原件位置统一见[体系](SYSTEM.md)。
+[第一次使用](UPGRADE.md#新机器安装) · [安装与回退](UPGRADE.md#已有机器升级) · [维护](MAINTENANCE.md) · [体系](SYSTEM.md) · [术语表](Learning/GLOSSARY.md) · [按任务查指南](Guide/README.md)

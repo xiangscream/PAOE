@@ -38,7 +38,7 @@ System 公共版本通过 GitHub 主仓库与固定 tag 同步；Libraries 使�
 
 新版本的发行是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用 PAOE 主体后，按主人实际使用的宿主接入；其他组件按需启用，CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务。新工位初始化只生成 `ENTRY.md`、`TODO.md`、`mailbox/` 与共享收件选择，不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有这些文件暂时沿用。
 
-工位保留自己的 TODO，项目保留 INDEX、TEAM 和作品。在 System 库启用[PAOE 主体与画板插件](../Core/obsidian/system-board/README.md)。不用画板也可以在原会话办信、交稿和继续工作；日常用 `task new/log/resume`，普通消息可直接发。
+工位保留自己的 TODO，项目保留 INDEX、TEAM 和作品。在 System 库启用[PAOE 主体与画板插件](../UPGRADE.md#新机器安装)。不用画板也可以在原会话办信、交稿和继续工作；日常用 `task new/log/resume`，普通消息可直接发。
 
 1. **先试一笔交接。** 关闭画板，用 `paos --json task lines <项目号>` 从项目主线找到经手人。沿原工位办信、交一段成果。确认另一项工作仍能继续。新项目尚无主线时可以为空。
 2. **保留旧现场。** 迁移前保存原插件、配置和窗口里的布局、未发草稿、旧回执与待审入口。先停用旧窗口，保留恢复副本。不要把草稿当成已发消息。
@@ -82,7 +82,7 @@ CLI/API 检查先走用户使用的公开入口，在隔离目录复用安装中
 
 ## 公共区统一分发（System AGENTS）
 
-在 System 的 `Project-Template/AGENTS.md` 或 `WORK-LEAD.md` 中编辑公共标记区并保存。Windows 现有 `PAOE-Content-Watch` 在保存和启动时将公共区下发到登记项目和 Rooter。新项目登记后一起纳入。项目人工约定留在标记之外。生效文件同步后，Agent 在现有恢复或阶段入口读取最新规则。
+在 System 的 `Project-Template/AGENTS.md` 或 `WORK-LEAD.md` 中编辑公共标记区并保存。Mint 启用的内容观察器在保存和启动时将公共区下发到登记项目和 Rooter。新项目登记后一起纳入。项目人工约定留在标记之外。生效文件同步后，Agent 在现有恢复或阶段入口读取最新规则。
 
 用以下命令只读检查当前文件，输出按项目、文档和路径列出状态与原因。
 
@@ -90,7 +90,7 @@ CLI/API 检查先走用户使用的公开入口，在隔离目录复用安装中
 paos --json content watch --rules-status
 ```
 
-后台逐目标结果见安装 Data 下 `runtime/content-watch/process.json` 的 `stderr` 日志。查找 `rules_sync` 行。健康目标继续同步。遇到母本错误、公共区冲突或目标写入失败，按报告中的路径修复，原后台会重新检查。临时暂停可在任务计划程序结束现有 `PAOE-Content-Watch`，按 `process.json` 核对实际监听进程已退出。前台运行用 Ctrl+C。恢复运行原任务会补齐停机期间的变化。
+新版从 PAOE 主体的后台服务查看 Mint 状态。异常记录在库外数据目录的 `runtime/plugins/mint.log`。重启 Mint 时会核对停机期间的变化。旧安装升级前先交接旧观察器，保留一个监听入口。
 
 ### 手动诊断
 

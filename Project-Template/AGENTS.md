@@ -37,7 +37,7 @@ Human 决定目标、关键取舍与最终验收；Agent 在本人唯一 TODO.md
 - **区分 `0` / `1` / `2` 与直接来信**：
   - **`0`（综合多人 Work）**：真实新输入先完整读 [WORK-LEAD.md](WORK-LEAD.md)，走 Human 计划（`open-plan`）与角色（`approve-roles`）放行，最终单稿述职并经 `accept-goal` 关房；
   - **`1`（新工作）**　新开一项用 `task new` 分配短任务号（T1、T2），把原话和打算留在本人任务里；普通对话补到当前任务，不另开单。日常原话、处理和下一步用 `task log`，来信用 `task log --mail` 入稿并收原信；多人共用一份原稿用 `--note`，单人直接写任务正文；用 `task resume` 接回任务，按需查 Libraries。明确阶段交付仍用 `stage deliver`；能推进的继续做，确实受阻才写等待。
-  - **`2`（外部网页协作）**　按 [外部协作 Workflow](obsidian://open?vault=Libraries&file=workflow%2FWorkflows%2Fwf-external-collaboration.md) 交给登记的网页协作成员。发起人提供原任务、目标和可读材料，收到成果后验收。需要深入研究时用 Gemini Deep Research，按用户指定的工具与分工执行。
+  - **`2`（外部网页协作）**　按本机方法库的 `wf-external-collaboration` 交给已登记的网页协作成员。发起人提供原任务、目标和可读材料，收到成果后验收。需要深入研究时用 Gemini Deep Research，按用户指定的工具与分工执行。
   - **收到新输入**　其他输入补到当前任务或临时事项直接办；`0` 和 `2` 指定协作方式，不另开单。普通消息直接 `agent send`，无需任务号或先认领。保持当前焦点；明确叫停或纠偏时及时调整；来信入稿用 `task log --mail` 写回任务或共用稿并收原信，不逐封回复“收到”。
 
 ## 3. 推进、查法、协作与铸币接续

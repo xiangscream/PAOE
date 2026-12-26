@@ -1,16 +1,9 @@
-# 从本机环境到软件实现
+# 从一次校稿读懂 PAOE
 
-<!-- paoe:human-intro:start -->
-> [!info] 给使用者
-> 这是一条从会用 PAOE 到看懂实现的学习路线。先认识本机几部分，再追踪一条实际命令，逐步理解程序怎样找到并处理文件。
->
-> **从这里开始：** 从你正在使用的功能开始，把问题和理解记到 [[NOTES/README|个人笔记]]。
-<!-- paoe:human-intro:end -->
+从[术语表](GLOSSARY.md)认识工位、任务和作品。在[同事接手一份稿件的演练](https://github.com/xiangscream/PAOE/blob/system-v0.4.0/README.md#想先读代码)里，先只看问题和结果。
 
-<!-- paoe:agent-reference -->
-## 操作与参考
-<!-- paoe:reading-header:end -->
+1. **找到原话。** 从 `ENTRY.md` 打开本人工位的待办。单人记录写在任务下面。多人合作时，沿任务里的链接找到同一份稿。
+2. **读一条命令。** [源码导读](https://github.com/xiangscream/PAOE/blob/system-v0.4.0/Core/code/paoe/CODE-TOUR.md)从收信讲到交付。你可以先找 `paos.py`，再跟进它调用的实现。
+3. **关掉画板。** 用命令读同一件事。回到画板看作品，找出哪些内容来自工作文件，哪些只是画面的布局。
 
-先从HOME找到安装、库、项目、工位与前端，再学习一条调用链。远端[学习基线](https://github.com/xiangscream/PAOS-portable/blob/b8d6263e4da7b045c48a6bb2acbd4230d83c653a/LEARNING-BASELINE.md)提供M0至M7路线；实际执行版本见[[MAINTENANCE]]。
-
-学习实验在隔离fixture中进行，不用生产TODO、Mail、Contact或Registry练习。自己的理解和问题放[[NOTES/README]]所在目录，本工具不会覆盖这些笔记。
+要改源码，在单独的副本和测试项目里试。原工位继续工作。

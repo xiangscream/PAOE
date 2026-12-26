@@ -8,7 +8,22 @@
 
 ## Quick Start
 
-先在本机跑一次校稿交接。Windows 上准备 Python 3.10 或更高版本和 Git，打开 PowerShell。演练只用 Python 标准库，无需配置模型、Obsidian 或已有个人资料。
+在 Windows 上从 [Releases](https://github.com/xiangscream/PAOE/releases/latest) 下载 `PAOE-Obsidian-<版本>-windows-x64.zip`。将其中五个目录解压到一个 Obsidian 库的 `.obsidian/plugins/`，重载后在第三方插件中启用 **PAOE 主体**。打开设置，接入这个库并登记工位。Mint、CAT、画板和 Dot 桥可按需启用。[第一次安装和旧版升级](UPGRADE.md)
+
+先用一份你手里的稿子。下面假定工位是 `S001`，项目里有 `Works/初稿.md`，命令入口取默认安装位置。
+
+```powershell
+$paos = "$HOME\.paos\bin\paos.cmd"
+& $paos task new S001 --title '校稿' --quote '开头直接讲结果' --next '改第一段' --present 'Works/初稿.md'
+& $paos task log S001 --body '第一段写结果，原因保留在第二段。' --next '请同事校对'
+& $paos task resume S001    # 看原话、最近一次修改、下一步与作品
+```
+
+打开「System 画板」，点作品上的「对照」。左边读稿，右边看原话和处理。向同事批注时，直接勾选收件人。关闭画板后，工位仍能从原任务继续。
+
+## 想先读代码
+
+可以在临时目录跑一次双人校稿。Windows 上准备 Python 3.10 或更高版本和 Git，打开 PowerShell。演练只用 Python 标准库，无需配置模型、Obsidian 或已有个人资料。
 
 ```powershell
 git clone https://github.com/xiangscream/PAOE.git
