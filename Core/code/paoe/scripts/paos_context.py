@@ -7,6 +7,7 @@ section remains available for Home maintenance; explicit task IDs must resolve.
 from __future__ import annotations
 
 import paos_inbox as inbox
+from collections.abc import Callable, Iterable
 import os
 import re
 from pathlib import Path
@@ -258,7 +259,7 @@ def _structured_refs(refs):
 
 
 def _team_context(home, staff_number, project, guide_root, task_texts, invalid_literals=(),
-                  project_fallback="", structured_refs=()):
+                  *, team_text: str, project_fallback="", structured_refs=()):
     """Expose current assignments, prose mentions and the project team for recovery.
 
     Only structured assignment refs are agreements; prose mentions are
@@ -266,10 +267,6 @@ def _team_context(home, staff_number, project, guide_root, task_texts, invalid_l
     PROJECTS roster, and inactive TEAM entries stay visible as inactive.
     """
     team_path = project / "TEAM.md"
-    try:
-        team_text = team_path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
-        return ""
     project_id = str(home.get("project_id") or project_fallback or "")
     roster_path = _roster_path(project, guide_root)
     try:
@@ -381,295 +378,297 @@ def read_current_task(home):
     return {"ok": True, "task_id": task_id}
 
 
-def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
-                 guide_root=None, workflow_root=None, stable=False, full_journal=False):
-    home_path = Path(home["home_path"])
-    project = Path(home["project_root"]) if home["project_root"] else home_path
-    guide_roots = []
-    if guide_root is not None:
-        root = Path(guide_root).resolve()
-        guide_roots = [root, root.with_name("Guide-Experiment")]
-    rooter = home["home_kind"] == "rooter"
-    turn = reason in {"turn", "request"}
-    documents, missing, references, omitted = [], [], [], []
+def _read_text(path: Path, *, is_input: bool) -> tuple[str, str]:
+    """Read bytes and version from the same inbox record or open file."""
+    if is_input and inbox.address(path):
+        raw, stamp = inbox.read(path)
+        return raw.decode("utf-8-sig").replace("\r\n", "\n"), f"{stamp}:{len(raw)}"
+    with path.open("r", encoding="utf-8-sig") as stream:
+        text = stream.read()
+        stat = os.fstat(stream.fileno())
+    return text, f"{stat.st_mtime_ns}:{stat.st_size}"
+
+
+def _filed_mail(home: dict, path: Path) -> dict | None:
+    """A late reminder can refer to filed mail. Filing alone never means completion."""
+    from paos_input_cleanup import read_deleted
+
+    folder = Path(home["home_path"])
+    if path.parent != folder / "mailbox":
+        return None
+    receipt = read_deleted(folder, "mail", path.stem, home["home_id"])
+    if not receipt or not receipt["was_read"]:
+        return None
+    if receipt["was_handled"]:
+        return {"reason": "mail_already_handled"}
+    if receipt.get("disposition") in {"transferred", "read_only", "withdrawn", "superseded"}:
+        return {"reason": "mail_filed", "disposition": receipt["disposition"],
+                "preserved_ref": receipt.get("preserved_ref", "")}
+    return None
+
+
+def _task_excerpt(text: str, task: dict, brief: bool) -> str:
+    """Keep the author's exact header, prose and fields. Only shorten dated journal entries."""
+    rows = _section(text, "# Tasks").splitlines(keepends=True)[1:]
+    starts = task_beginnings(rows)
+    start = starts[task["id"]]
+    end = next((i for i in starts.values() if i > start), len(rows))
+    body = "".join(rows[start:end]).strip()
+    journal = task.get("body")
+    return body.replace(journal, latest(journal), 1) if brief and journal else body
+
+
+class _Recovery:
+    """One read only. No cache or selection survives the caller's request."""
+
+    def __init__(self, home: dict, reason: str, guide_root: Path | None, brief: bool):
+        self.home = home
+        self.folder = Path(home["home_path"])
+        self.project = Path(home["project_root"]) if home["project_root"] else self.folder
+        self.rooter = home["home_kind"] == "rooter"
+        self.reason = reason
+        self.turn = reason in {"turn", "request"}
+        self.brief = brief
+        self.guides: list[Path] = []
+        if guide_root is not None:
+            root = Path(guide_root).resolve()
+            self.guides = [root, root.with_name("Guide-Experiment")]
+        self.documents: list[dict] = []
+        self.missing: list[dict] = []
+        self.omitted: list[dict] = []
+        self.references: list[str] = []
+        self.seen: set[tuple[str, str, str]] = set()
+        self.related: list[str] = []
+        self.task_refs: list[str] = []
+        self.task_body = ""
+        self.shared: Path | None = None
+        self.project_id = ""
+
+    def read(self, kind: str, path: Path, *, transform: Callable[[str], str] | None = None,
+             optional: bool = False, section: str = "") -> str | None:
+        """Publish the requested slice, returning raw TODO and TEAM for this same read."""
+        issues = self.omitted if optional else self.missing
+        origin = {"kind": kind, "path": str(path)}
+        try:
+            text, version = _read_text(path, is_input=kind == "input")
+        except FileNotFoundError:
+            receipt = _filed_mail(self.home, path) if self.reason == "request" and kind == "input" else None
+            if receipt:
+                self.omitted.append({**origin, **receipt})
+            else:
+                issues.append({**origin, "reason": "missing"})
+            return None
+        except (OSError, UnicodeError) as exc:
+            issues.append({**origin, "reason": str(exc)})
+            return None
+
+        if kind in {"guide", "home_rules", "work_lead", "work_guidance"} or any(
+                path.resolve().is_relative_to(root) for root in self.guides):
+            body = guidance_text(text, section)
+        elif section:
+            # A business original may quote rules. Preserve surrounding prose.
+            try:
+                body = guidance_text(text, section, original=True)
+            except ValueError as exc:
+                issues.append({**origin, "section": section, "reason": str(exc)})
+                return None
+        else:
+            body = transform(text) if transform else text
+        key = (kind, str(path), section)
+        if not body.strip():
+            issues.append({**origin, "reason": "text_missing"})
+        elif key not in self.seen:
+            self.seen.add(key)
+            self.documents.append({**origin, "body": body, "version": version,
+                                   **({"section": section} if section else {})})
+        return body if kind == "guide" else text
+
+    def select_task(self, result: dict, task_id: str, stable: bool) -> None:
+        """Never guess among Current anchors. Stable context may follow refs but omits task prose."""
+        path = self.folder / "TODO.md"
+        if stable:
+            text = self.read("pinned", path, transform=lambda t: _section(t, "# Pinned"), optional=True)
+        else:
+            headings = ("# Current",) if self.turn else ("# Pinned", "# Current")
+            text = self.read("current", path, transform=lambda t: "\n\n".join(
+                part for h in headings if (part := _section(t, h))))
+        if not text:
+            return
+        try:
+            todo = parse_todo(text)
+        except TodoProblem as exc:
+            self.missing.append({"kind": "current", "path": str(path), "reason": exc.code})
+            return
+
+        self.project_id = str(todo.get("project_id") or "")
+        self.related.extend(todo["current"].get("context_refs", []))
+        if not task_id:
+            task_id, anchors = _current_task(todo)
+            if not stable and not task_id and anchors:
+                result["task_selection"] = {"state": "unresolved", "context_refs": anchors}
+                self.add_task_text("task_recovery", path, _section(text, "# Tasks"))
+        if not task_id:
+            return
+        if not stable:
+            result["task_id"] = task_id
+        task = next((t for t in todo["tasks"] if t["id"] == task_id), None)
+        if not task:
+            self.missing.append({"kind": "task", "path": str(path), "reason": "task_missing"})
+            return
+        if not stable:
+            self.task_body = _task_excerpt(text, task, self.brief)
+            self.add_task_text("task", path, self.task_body)
+            if not self.turn:
+                note = note_of(self.home, task)
+                if note != path and note.suffix.lower() == ".md":
+                    self.shared = note
+                    self.related.append(note.as_posix())
+        self.task_refs = list(task["source_refs"])
+        self.related.extend(self.task_refs)
+        if any(ref.startswith("team-plan:") for ref in self.task_refs):
+            self.read("work_lead", self.project / "WORK-LEAD.md")
+
+    def add_task_text(self, kind: str, path: Path, body: str) -> None:
+        version = next(d["version"] for d in self.documents if d["kind"] == "current")
+        self.documents.append({"kind": kind, "path": str(path), "version": version, "body": body})
+
+    def navigation(self) -> None:
+        """Ordinary turns keep navigation and relevant guidance instead of rereading the project."""
+        self.references.extend(dict.fromkeys(ref for ref in self.related if not ref.startswith("task:")))
+        entry = self.folder / "ENTRY.md"
+        links = [f"[本人 ENTRY](<{entry.as_posix()}>)"]
+        if not self.rooter:
+            links.append(f"[项目 INDEX](<{(self.project / 'INDEX.md').as_posix()}>)")
+        if self.guides:
+            links.append(f"[System Guide](<{(self.guides[0] / 'README.md').as_posix()}>)")
+        links.append('按需查方法：`paos library search "问题"`')
+        self.documents.append({"kind": "navigation", "path": str(entry),
+                               "body": " · ".join(links), "version": "1"})
+
+    def background(self, guide: str) -> None:
+        link = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
+        if not link:
+            self.omitted.append({"kind": "background", "path": str(self.project / "AGENTS.md"),
+                                 "reason": "background_locator_missing"})
+            return
+        locator = link.group(1) or link.group(2)
+        path = local_source(self.project, locator)
+        if path is None:
+            self.missing.append({"kind": "background", "path": locator, "reason": "local_source_required"})
+        else:
+            self.read("background", path)
+
+    def inputs(self, sources: Iterable[str], workflow_root: str | Path | None) -> list[str]:
+        """Read explicit originals in order. Only task-related texts inform the team summary."""
+        explicit = tuple(sources)
+        workflow = Path(workflow_root).resolve() if workflow_root else None
+        roots = [*self.guides, workflow] if workflow else self.guides
+        task_inputs = []
+        for locator in dict.fromkeys([*explicit, *self.related]):
+            raw, _, anchor = locator.partition("#")
+            path = self.source_path(raw)
+            if path is not None and guide_is_reference(path, self.guides):
+                if locator not in self.references:
+                    self.references.append(locator)
+                continue
+            required = locator in explicit
+            if self.turn:
+                if raw.startswith("workflow:"):
+                    path = local_source(workflow, raw.removeprefix("workflow:")) if workflow else None
+                    if workflow is None or path is None or not path.is_relative_to(workflow) or path.suffix.lower() != ".md":
+                        self.missing.append({"kind": "work_guidance", "path": locator,
+                                             "reason": "workflow_original_required"})
+                        continue
+                    required = True
+                if path and path.suffix.lower() == ".md" and any(path.is_relative_to(root) for root in roots):
+                    self.read("work_guidance", path, section=unquote(anchor), optional=not required)
+                    continue
+                if not required:
+                    continue
+
+            if locator.startswith("mail:"):
+                mid = locator.removeprefix("mail:").removesuffix(".md")
+                path = self.folder / "mailbox" / (mid + ".md") if re.fullmatch(r"[A-Za-z0-9._-]+", mid) else None
+            elif locator.startswith("file:"):
+                # file: can select guidance above, but named business sources
+                # still belong to their registered original reader.
+                path = None
+            if path is None or path.suffix.lower() not in {".md", ".txt"} or path.is_dir():
+                self.references.append(locator)
+                issues = self.missing if required else self.omitted
+                issues.append({"kind": "input", "path": locator,
+                               "reason": "requires_original_reader" if path is None else "text_original_required"})
+                continue
+            before = len(self.documents)
+            excerpt = self.brief and path == self.shared and not anchor and not required
+            self.read("input", path, optional=not required, section=unquote(anchor),
+                      transform=latest if excerpt else None)
+            if (locator in self.task_refs or path == self.shared) and len(self.documents) > before:
+                task_inputs.append(guidance_text(self.documents[-1]["body"], original=True, journal=not anchor))
+        return task_inputs
+
+    def source_path(self, raw: str) -> Path | None:
+        name = raw.removeprefix("file:")
+        if re.match(r"^[\w-]+:", name) and not re.match(r"^[a-z]:[/\\]", name, re.I):
+            return None
+        path = local_source(self.project, name)
+        if path and self.guides and path.parent == self.guides[0]:
+            return guide_path(self.guides[0], path.name)
+        return path
+
+    def team(self, text: str, staff: str, guide_root: Path | None, inputs: list[str]) -> None:
+        texts, broken = inputs, []
+        if self.task_body:
+            linked, broken = _linked_task_texts(self.task_body, self.folder, self.project, already_read=self.shared)
+            texts = [self.task_body, *inputs, *linked]
+        invalid = [
+            issue["path"] for issue in [*self.missing, *self.omitted]
+            if issue.get("kind") in {"input", "work_guidance"}
+            and issue.get("reason") in {"missing", "requires_original_reader", "text_original_required"}
+            and (re.match(r"^[A-Za-z]:[/\\]", issue["path"])
+                 or not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", issue["path"]))
+        ]
+        body = _team_context(self.home, staff, self.project, guide_root, texts, invalid + broken,
+                             team_text=text, project_fallback=self.project_id, structured_refs=self.task_refs)
+        if body:
+            self.documents.append({"kind": "team", "path": str(self.project / "TEAM.md"),
+                                   "version": "1", "body": body})
+
+
+def read_context(home: dict, *, staff_number: str, reason: str = "resume", task_id: str = "",
+                 sources: Iterable[str] = (), guide_root: Path | None = None,
+                 workflow_root: str | Path | None = None, stable: bool = False,
+                 full_journal: bool = False) -> dict:
+    """Read a Home in display order. Missing required originals remain visible in the result."""
+    ctx = _Recovery(home, reason, guide_root, brief=not full_journal and reason != "stage" and not stable)
     result = {
-        "schema": "paoe-context/v1",
-        "home_id": home["home_id"],
-        "task_id": "" if stable else task_id,
-        "reason": reason,
-        "documents": documents,
-        "missing": missing,
-        "references": references,
-        "omitted": omitted,
+        "schema": "paoe-context/v1", "home_id": home["home_id"],
+        "task_id": "" if stable else task_id, "reason": reason,
+        "documents": ctx.documents, "missing": ctx.missing,
+        "references": ctx.references, "omitted": ctx.omitted,
     }
-    if turn:
+    team_text = None
+    if ctx.turn:
         result["authority"] = (
             "以下 Current、Task 和角色是本次工作的当前依据。"
             "旧上下文中的 Current、Task、动作和角色仅用于追溯，后续工作以本段为准。"
         )
-    seen = set()
-    task_body = ""
-    task_source_refs = []
-    task_input_texts = []
-    shared = None
-    brief = not full_journal and reason != "stage" and not stable
-    todo_project_id = ""
-
-    def read(kind, path, *, transform=None, optional=False, section=""):
-        path = Path(path)
-        issues = omitted if optional else missing
-        try:
-            if kind == "input" and inbox.address(path):
-                raw, stamp = inbox.read(path)
-                text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-                version = f"{stamp}:{len(raw)}"
-            else:
-                with path.open("r", encoding="utf-8-sig") as f:
-                    text = f.read()
-                    stat = os.fstat(f.fileno())
-                    version = f"{stat.st_mtime_ns}:{stat.st_size}"
-        except FileNotFoundError:
-            # An old wake may arrive after a letter moved into a shared note.
-            # Filing it tells us where to resume, not that the work is done.
-            # An explicit request for the original still needs the original.
-            if reason == "request" and kind == "input" and path.parent == home_path / "mailbox":
-                from paos_input_cleanup import read_deleted
-
-                receipt = read_deleted(home_path, "mail", path.stem, home["home_id"])
-                if receipt and receipt["was_read"]:
-                    if receipt["was_handled"]:
-                        omitted.append({"kind": kind, "path": str(path), "reason": "mail_already_handled"})
-                        return ""
-                    if receipt.get("disposition") in {"transferred", "read_only", "withdrawn", "superseded"}:
-                        omitted.append({"kind": kind, "path": str(path), "reason": "mail_filed",
-                                        "disposition": receipt["disposition"],
-                                        "preserved_ref": receipt.get("preserved_ref", "")})
-                        return ""
-            issues.append({"kind": kind, "path": str(path), "reason": "missing"})
-            return ""
-        except (OSError, UnicodeError) as exc:
-            issues.append({"kind": kind, "path": str(path), "reason": str(exc)})
-            return ""
-        if kind in {"guide", "home_rules", "work_lead", "work_guidance"} or any(
-                path.resolve().is_relative_to(root) for root in guide_roots):
-            body = guidance_text(text, section)
-        elif section:
-            # Business originals include prose, even when they quote a rule block.
-            try:
-                body = guidance_text(text, section, original=True)
-            except ValueError as exc:
-                issues.append({"kind": kind, "path": str(path), "section": section, "reason": str(exc)})
-                return ""
-        else:
-            body = transform(text) if transform else text
-        if not body.strip():
-            issues.append({"kind": kind, "path": str(path), "reason": "text_missing"})
-        elif (kind, str(path), section) not in seen:
-            seen.add((kind, str(path), section))
-            documents.append(
-                {
-                    "kind": kind,
-                    "path": str(path),
-                    "body": body,
-                    "version": version,
-                    **({"section": section} if section else {}),
-                }
-            )
-        return body if kind == "guide" else text
-
-    if not turn:
-        guide = read("guide", project / "AGENTS.md")
-        if not rooter:
-            read("home_rules", home_path / "AGENTS.md", optional=True)
-            read("role", project / "TEAM.md", transform=lambda text: _section(text, "### " + staff_number))
-            read("project", project / "INDEX.md")
-        read("entry", home_path / "ENTRY.md")
-    todo_path = home_path / "TODO.md"
-    if stable:
-        todo_text = read("pinned", todo_path, transform=lambda t: _section(t, "# Pinned"), optional=True)
     else:
-        todo_text = read(
-            "current", todo_path,
-            transform=lambda t: "\n\n".join(
-                part for part in ("" if turn else _section(t, "# Pinned"), _section(t, "# Current")) if part
-            ),
-        )
-    related = []
-    if todo_text:
-        try:
-            todo = parse_todo(todo_text)
-        except TodoProblem as exc:
-            missing.append({"kind": "current", "path": str(todo_path), "reason": exc.code})
-        else:
-            todo_project_id = str(todo.get("project_id") or "")
-            related = list(todo["current"].get("context_refs", []))
-            if not task_id:
-                task_id, anchors = _current_task(todo)
-                if task_id and not stable:
-                    result["task_id"] = task_id
-                elif anchors and not task_id and not stable:
-                    result["task_selection"] = {
-                        "state": "unresolved",
-                        "context_refs": anchors,
-                    }
-                    documents.append(
-                        {
-                            "kind": "task_recovery",
-                            "path": str(todo_path),
-                            "version": next(d["version"] for d in documents if d["kind"] == "current"),
-                            "body": _section(todo_text, "# Tasks"),
-                        }
-                    )
-            if task_id:
-                task = next((t for t in todo["tasks"] if t["id"] == task_id), None)
-                if not task:
-                    missing.append({"kind": "task", "path": str(todo_path), "reason": "task_missing"})
-                else:
-                    task_source_refs = list(task["source_refs"])
-                    if not stable:
-                        rows = _section(todo_text, "# Tasks").splitlines(keepends=True)[1:]
-                        starts = task_beginnings(rows)
-                        start = starts[task_id]
-                        end = next((i for i in starts.values() if i > start), len(rows))
-                        task_body = "".join(rows[start:end]).strip()
-                        if brief and task.get("body"):
-                            # Only shorten our dated journal. Preserve the exact task header,
-                            # human prose, plan, links and all structured fields after the body.
-                            journal = task["body"]
-                            task_body = task_body.replace(journal, latest(journal), 1)
-                        documents.append(
-                            {
-                                "kind": "task",
-                                "path": str(todo_path),
-                                "version": next(d["version"] for d in documents if d["kind"] == "current"),
-                                "body": task_body,
-                            }
-                        )
-                    if not stable and not turn:
-                        note = note_of(home,task)
-                        if note != todo_path and note.suffix.lower()==".md":
-                            shared=note
-                            related.append(note.as_posix())
-                    related += task["source_refs"]
-                    if any(ref.startswith("team-plan:") for ref in task["source_refs"]):
-                        read("work_lead", project / "WORK-LEAD.md")
-    if turn:
-        references.extend(dict.fromkeys(ref for ref in related if not ref.startswith("task:")))
-        entry = home_path / "ENTRY.md"
-        navigation = [f"[本人 ENTRY](<{entry.as_posix()}>)"]
-        if not rooter:
-            navigation.append(f"[项目 INDEX](<{(project / 'INDEX.md').as_posix()}>)")
-        if guide_roots:
-            navigation.append(f"[System Guide](<{(guide_roots[0] / 'README.md').as_posix()}>)")
-        navigation.append('按需查方法：`paos library search "问题"`')
-        documents.append({"kind": "navigation", "path": str(entry),
-                          "body": " · ".join(navigation), "version": "1"})
+        guide = ctx.read("guide", ctx.project / "AGENTS.md")
+        if not ctx.rooter:
+            ctx.read("home_rules", ctx.folder / "AGENTS.md", optional=True)
+            team_text = ctx.read("role", ctx.project / "TEAM.md",
+                                  transform=lambda text: _section(text, "### " + staff_number))
+            ctx.read("project", ctx.project / "INDEX.md")
+        ctx.read("entry", ctx.folder / "ENTRY.md")
+
+    ctx.select_task(result, task_id, stable)
+    if ctx.turn:
+        ctx.navigation()
     else:
-        background = re.search(r"\[共同背景\]\((?:<([^>]+)>|([^)]+))\)", guide)
-        if background:
-            locator = background.group(1) or background.group(2)
-            path = local_source(project, locator)
-            if path is None:
-                missing.append({"kind": "background", "path": locator, "reason": "local_source_required"})
-            else:
-                read("background", path)
-        else:
-            # A fresh project has no shared history yet. A declared link above
-            # is still required and a lost file must remain visible.
-            omitted.append({
-                "kind": "background",
-                "path": str(project / "AGENTS.md"),
-                "reason": "background_locator_missing",
-            })
-
-    # Explicit inputs are required. Other external links remain references.
-    documents_roots = [*guide_roots, *([Path(workflow_root).resolve()] if workflow_root else [])]
-    for locator in dict.fromkeys([*sources, *related]):
-        raw, _, anchor = locator.partition("#")
-        candidate = None
-        file_ref = raw.removeprefix("file:")
-        if not re.match(r"^[\w-]+:", file_ref) or re.match(r"^[a-z]:[/\\]", file_ref, re.I):
-            candidate = local_source(project, file_ref)
-            if candidate is not None and guide_roots and candidate.parent == guide_roots[0]:
-                candidate = guide_path(guide_roots[0], candidate.name)
-        if candidate is not None and guide_is_reference(candidate, guide_roots):
-            if locator not in references:
-                references.append(locator)
-            continue
-        if turn:
-            if raw.startswith("workflow:"):
-                path = local_source(Path(workflow_root), raw.removeprefix("workflow:")) if workflow_root else None
-                scoped = path is not None and path.is_relative_to(Path(workflow_root).resolve())
-                if not scoped or path.suffix.lower() != ".md":
-                    missing.append({"kind": "work_guidance", "path": locator, "reason": "workflow_original_required"})
-                    continue
-            else:
-                path = candidate
-                scoped = path is not None and path.suffix.lower() == ".md" and any(
-                    path.is_relative_to(root) for root in documents_roots)
-            if scoped:
-                read("work_guidance", path, section=unquote(anchor),
-                     optional=locator not in sources and not locator.startswith("workflow:"))
-                continue
-            if locator not in sources:
-                continue
-        if locator.startswith("mail:"):
-            mid = locator.removeprefix("mail:").removesuffix(".md")
-            path = (
-                home_path / "mailbox" / (mid + ".md") if re.fullmatch(r"[A-Za-z0-9._-]+", mid) else None
-            )
-        elif re.match(r"^[a-z]+(?:-[a-z]+)*:", locator, re.I) and not re.match(
-            r"^[a-z]:[/\\]", locator, re.I
-        ):
-            path = None
-        else:
-            path = candidate
-        if path is None:
-            references.append(locator)
-            (missing if locator in sources else omitted).append(
-                {"kind": "input", "path": locator, "reason": "requires_original_reader"}
-            )
-            continue
-        if path.suffix.lower() not in {".md", ".txt"} or path.is_dir():
-            references.append(locator)
-            (missing if locator in sources else omitted).append(
-                {"kind": "input", "path": locator, "reason": "text_original_required"}
-            )
-            continue
-        before = len(documents)
-        # An explicitly requested original or named section is always complete.
-        excerpt = brief and path==shared and not anchor and locator not in sources
-        read("input", path, optional=locator not in sources, section=unquote(anchor),
-             transform=latest if excerpt else None)
-        if (locator in task_source_refs or path==shared) and len(documents) > before:
-            document = documents[-1]
-            if document["kind"] == "input":
-                task_input_texts.append(guidance_text(document["body"], original=True, journal=not anchor))
-
-    if not turn and not rooter:
-        linked_texts, linked_missing = (
-            _linked_task_texts(task_body, home_path, project, already_read=shared) if task_body else ([], [])
-        )
-        task_texts = ([task_body] if task_body else []) + task_input_texts + linked_texts
-        invalid_literals = [
-            issue["path"] for issue in [*missing, *omitted]
-            if issue.get("kind") in {"input", "work_guidance"}
-            and issue.get("reason") in {"missing", "requires_original_reader", "text_original_required"}
-            and (
-                re.match(r"^[A-Za-z]:[/\\]", issue["path"])
-                or not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", issue["path"])
-            )
-        ] + linked_missing
-        team_body = _team_context(
-            home, staff_number, project, guide_root, task_texts, invalid_literals,
-            project_fallback=todo_project_id, structured_refs=task_source_refs,
-        )
-        if team_body:
-            documents.append({
-                "kind": "team",
-                "path": str(project / "TEAM.md"),
-                "version": "1",
-                "body": team_body,
-            })
-    result["ok"] = not missing
+        ctx.background(guide or "")
+    inputs = ctx.inputs(sources, workflow_root)
+    if team_text is not None:
+        ctx.team(team_text, staff_number, guide_root, inputs)
+    result["ok"] = not ctx.missing
     return result
