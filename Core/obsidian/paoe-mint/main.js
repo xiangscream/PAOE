@@ -3,7 +3,7 @@
 const { Plugin, Notice, Modal, Setting } = require('obsidian');
 
 const KEY = 'mint';
-const TITLE = 'PAOE ??';
+const TITLE = 'PAOE Mint · 提醒';
 const DESCRIPTION = '按原 TODO 检查点定时回看，并查看工位有效提醒。';
 
 function reminderReport(result, project, home) {
@@ -129,8 +129,8 @@ class MintPlugin extends Plugin {
       return;
     }
     this.api = api;
-    if (this.managed) return;
-    this.managed = true;
+    if (this.managed === api) return;
+    this.managed = api;
     if (typeof api.manage === 'function') {
       api.manage(this, { key: KEY, title: TITLE, description: DESCRIPTION });
     } else {

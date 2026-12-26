@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import paos_inbox as inbox
 import json
+import sys
 import re
 from pathlib import Path
 from typing import Any
@@ -197,8 +198,12 @@ def load_driver_config(path: str | None) -> dict[str, Any]:
     p_path = str(path or "").strip()
     if not p_path:
         return {}
-    with open(p_path, "r", encoding="utf-8") as file_handle:
-        data = json.loads(file_handle.read())
+    # The plugin sends the same connection details without a temporary file.
+    if p_path == "-":
+        data = json.load(sys.stdin)
+    else:
+        with open(p_path, "r", encoding="utf-8-sig") as file_handle:
+            data = json.load(file_handle)
     if not isinstance(data, dict):
         raise CliError("driver-config JSON 必须是 object。", error_code="wake_driver_config_invalid")
     return data

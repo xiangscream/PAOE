@@ -73,7 +73,10 @@ module.exports=class Background {
     return Promise.all(keys.map(key=>this.stopOwned(key)))
   }
   disable(){
-    for(const key of this.items.keys())this.stopOwned(key)
+    for(const [key,spec] of this.items){
+      for(const mode of ['start','stop','status'])spec.plugin.removeCommand('paoe-worker-'+mode)
+      this.stopOwned(key)
+    }
     this.items.clear()
   }
 }

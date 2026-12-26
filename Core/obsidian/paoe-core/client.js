@@ -43,5 +43,8 @@ module.exports=function client(vault,dir,installation){
     return cfg.system_root&&path.relative(cfg.system_root,vault)===''&&
       path.relative(cfg.source_root,source)===''?cfg:null
   }
-  return {vault,plugins,dir,python,installation,source,cli,worker,current}
+  const prepareAgy=(who,session)=>invoke(python,
+    path.join(dir,'Project-Template','Workstations','_workstation','notices','antigravity.py'),
+    ['--installation-file',installation,'--home',who,'--session-id',session],installation)
+  return {vault,plugins,dir,python,installation,source,cli,worker,current,prepareAgy}
 }

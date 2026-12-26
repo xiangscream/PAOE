@@ -612,7 +612,7 @@ def _add_wake(sub: argparse._SubParsersAction) -> None:
     x.add_argument("--native-session-id")
     x.add_argument(
         "--driver-config",
-        help="Optional UTF-8 JSON file containing native target config (base_url/…)",
+        help="Native target config (UTF-8 JSON file or - for stdin)",
     )
     x.add_argument("--root")
 

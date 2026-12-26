@@ -151,24 +151,69 @@ function projectOf(data,who){
 }
 
 function bind(owner,runtime){
-  return form(owner,'绑定或唤醒原会话',(view,el,api,data)=>{
+  return form(owner,'原会话与唤醒',(view,el,api,data)=>{
     const options=contacts(data)
-    if(!Object.keys(options).length)return action(new Setting(el).setName('还没有工位'),'登记工位',()=>{view.close();return newHome(owner)})
-    const who=choice(el,'工位',options)
-    const host=choice(el,'绑定时使用',runtime?{[runtime]:labels[runtime]}:labels)
-    const session=line(el,'原会话 ID','只在新绑定时填写')
-    const config=line(el,'客户端连接文件','本机路径，按接入说明选择')
-    action(new Setting(el).setDesc('已登记的工位可以直接唤醒。'),'绑定原会话',async()=>{
-      const args=['wake','bind',projectOf(data,who()),who(),'--driver',host(),'--native-session-id',session()]
-      if(config())args.push('--driver-config',config())
-      await api.cli(args)
-      new Notice('已登记 '+who()+'，请在原会话核对真实回复')
-    })
+    if(!Object.keys(options).length)
+      return action(new Setting(el).setName('还没有工位'),'登记工位',()=>{view.close();return newHome(owner)})
+    const known=data.hosts[runtime]?.contacts.map(c=>c.home)||[]
+    const choices=Object.fromEntries([...known,...Object.keys(options)].map(k=>[k,options[k]]))
+    const who=choice(el,'工位',choices)
+    const status=new Setting(el).setName('原会话')
+    const inspect=async()=>{
+      const item=await api.cli(['wake','status',projectOf(data,who()),who()])
+      const message=[labels[item.runtime]||item.runtime||'尚未绑定',
+        item.stop_present?'已停止':item.configured?'已登记':'',
+        item.receiver?.state==='prepared'?'接收器已启动':'',
+        item.session_presence?.state==='active'?'本轮工作中':'',
+        item.session_presence?.state==='sleeping'?'已休眠':'']
+      status.setDesc(who()+' · '+message.filter(Boolean).join(' · '))
+    }
+    action(status,'查看状态',inspect)
     const prompt=line(el,'提醒内容','可直接给出原件位置','请在你的原会话回复这条接入提醒，说明当前工位。')
     action(new Setting(el),'只提醒这个工位',async()=>{
       const row=await api.cli(['wake','trigger',projectOf(data,who()),who(),'--prompt','-'],prompt())
       new Notice(who()+' · '+(row.state||row.reason||'请求已提交')+'。请看原会话的回复。')
     },true)
+    const extra=el.createEl('details')
+    extra.createEl('summary',{text:'登记新的会话地址'})
+    let host=runtime||'codex'
+    const hostRow=new Setting(extra).setName('客户端')
+    const session=line(extra,'原会话 ID','沿用已经打开的会话')
+    const fields=extra.createDiv()
+    let config=()=>({})
+    const draw=()=>{
+      fields.empty()
+      if(host==='dsh'){
+        const receiver=line(fields,'接收器位置','receiver.json',data.dsh_receiver)
+        config=()=>({receiver_file:receiver(),mode:'queue'})
+      }else if(host==='opencode'){
+        const address=line(fields,'本机服务地址','http://127.0.0.1:端口',data.opencode_server?.url||'')
+        const auth=line(fields,'服务的凭据文件','只填路径，不在这里填密码',data.opencode_server?.auth_file||'')
+        config=()=>({api_version:2,base_url:address(),auth_file:auth()})
+      }else{
+        fields.createEl('p',{cls:'setting-item-description',text:host==='codex'
+          ?'绑定后在对应的 Codex 原会话准备接收器。只有会话本人能完成这一步。'
+          :'沿用现有的 Antigravity 会话，登记与它配对的接收器。'})
+        config=()=>({})
+      }
+    }
+    hostRow.addDropdown(d=>d.addOptions(labels).setValue(host).onChange(value=>{host=value;draw()}))
+    draw()
+    action(new Setting(extra),'登记原会话',async()=>{
+      if(!session())throw Error('请填写原会话的 ID')
+      if(host==='antigravity'){
+        await api.prepareAgy(who(),session())
+      }else{
+        const detail=config()
+        if(host==='opencode'&&(!detail.base_url||!detail.auth_file))
+          throw Error('请填本机服务地址和凭据文件路径')
+        const args=['wake','bind',projectOf(data,who()),who(),'--driver',host,
+          '--native-session-id',session(),'--driver-config','-']
+        await api.cli(args,JSON.stringify(detail))
+      }
+      extra.open=false
+      await inspect()
+    })
   }).catch(explain)
 }
 
@@ -177,16 +222,17 @@ function write(owner){
     const options=contacts(data)
     if(!Object.keys(options).length)return action(new Setting(el).setName('还没有工位'),'登记工位',()=>{view.close();return newHome(owner)})
     const who=choice(el,'收件人',options)
+    const origin=Object.keys(data.projects)[0]
     const body=el.createEl('textarea',{placeholder:'直接写下想说的话。'})
     body.rows=6
     body.style.width='100%'
     let remind=true
     new Setting(el).setName('同时提醒').addToggle(t=>t.setValue(true).onChange(v=>remind=v))
     action(new Setting(el),'发送',async()=>{
-      const result=await api.cli(['agent','send',projectOf(data,who()),'--to',who(),'--sender-kind','human',
+      const result=await api.cli(['agent','send',projectOf(data,who())==='rooter'?origin:projectOf(data,who()),'--to',who(),'--sender-kind','human',
         '--sender-id','human','--subject','来自 Obsidian 的消息','--body','-',...(remind?['--remind']:[])],body.value)
       const receipt=result.reminders?.[0]?.state
-      new Notice(who()+' · 已入箱'+(receipt?' · 提醒 '+receipt:''))
+      new Notice(who()+' · '+(result.delivered?'已入箱':'请查收件记录')+(receipt?' · 提醒 '+receipt:''))
       view.close()
     },true)
   }).catch(explain)

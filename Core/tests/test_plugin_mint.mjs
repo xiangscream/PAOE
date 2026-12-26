@@ -95,7 +95,7 @@ workspace.accept(api);
 assert.equal(manageCalls.length, 1);
 assert.equal(manageCalls[0].owner, plugin);
 assert.deepEqual(manageCalls[0].options, {
-  key: 'mint', title: 'PAOE ??', description: '按原 TODO 检查点定时回看，并查看工位有效提醒。',
+  key: 'mint', title: 'PAOE Mint · 提醒', description: '按原 TODO 检查点定时回看，并查看工位有效提醒。',
 });
 workspace.accept(null);
 const noticesBefore = notices.length;
