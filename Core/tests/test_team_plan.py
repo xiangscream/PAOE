@@ -12,6 +12,7 @@ from paos_stage import render, task_snapshot
 from paos_team_plan_cli import accept_task
 from paos_team import (
     propose,
+    plan_view,
     read_action,
     enroll,
     live_role,
@@ -74,6 +75,50 @@ class PlanTests(unittest.TestCase):
         self.client = Mock()
         self.client.request.return_value = {"team": self.team}
         self.id = "ha-" + "1" * 32
+
+    def legacy_scope(self):
+        # Captured from the 0.3.49 fixture before changing its display title.
+        return dict(self.scope,
+                   content_version="13c7df884500d4cb7ee733072990e28f374df640aee6a05eff1ccbba57ed772c",
+                   version="39dd3ff288d340ba44ca2e6234be68377871ff99cb7eceb9f92a8125f64d225e")
+
+    def test_rename_keeps_old_and_new_approvals_but_not_changed_scope(self):
+        home = self.homes["S042"]
+        path, _, doc, task = task_snapshot(home, "T1")
+        task["title"] = "A clearer label"
+        path.write_bytes(render(doc).encode())
+        self.team.update(roles_receipt=self.id, revision=2)
+        self.role["approved"] = True
+        resolve = self.homes.__getitem__
+        self.assertEqual(plan_view(home, "S042", task)["plan"]["version"], self.scope["version"])
+        for approved in (self.legacy_scope(), self.scope):
+            with self.subTest(version=approved["version"]):
+                self.team["plan"] = approved
+                request = dict(owner="S042", task="T1", version=approved["version"])
+                current, _ = decision_subject("open-plan", request, resolve, self.client, approved=approved)
+                self.assertEqual(current, approved)
+                self.assertEqual(live_role(self.client, "room1", "S063", resolve)[1], self.role)
+                original = self.plan.read_bytes()
+                self.plan.write_text("## Scope\nDifferent goal", encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "S063"):
+                    live_role(self.client, "room1", "S063", resolve)
+                with self.assertRaises(ValueError):
+                    decision_subject("open-plan", request, resolve, self.client, approved=approved)
+                self.plan.write_bytes(original)
+
+    def test_roster_changes_affect_removed_member_not_continuing_role(self):
+        home = self.homes["S042"]
+        self.team.update(roles_receipt=self.id, revision=2)
+        self.role["approved"] = True
+        resolve = self.homes.__getitem__
+        propose(home, "S042", "T1", "plan.md#Scope", ["S042", "S063", "S064"], "owner")
+        live_role(self.client, "room1", "S063", resolve)
+        propose(home, "S042", "T1", "plan.md#Scope", ["S042"], "owner")
+        with self.assertRaisesRegex(ValueError, "S063"):
+            live_role(self.client, "room1", "S063", resolve)
+        propose(home, "S042", "T1", "plan.md#Scope", ["S042", "S063"], "human_confirm")
+        with self.assertRaisesRegex(ValueError, "验收方式"):
+            live_role(self.client, "room1", "S063", resolve)
 
     def test_generic_task_data_or_arbitrary_approved_flag_cannot_issue_a_receipt(self):
         args = {"owner": "S042", "task": "T1", "version": self.scope["version"], "approved": True}
@@ -150,6 +195,9 @@ class PlanTests(unittest.TestCase):
                 confirm(data, "accept-goal", self.id, evidence, self.homes.__getitem__, self.client)
         self.assertFalse((data / "human-actions").exists())
         subject, _ = decision_subject("accept-goal", evidence, self.homes.__getitem__, self.client)
+        path, _, doc, task = task_snapshot(home, "T1")
+        task["title"] = "Only the display name changed"
+        path.write_bytes(render(doc).encode())
         verify_goal(subject, subject, self.homes.__getitem__, "human_confirm")
         basis.write_bytes(b"third")
         with self.assertRaisesRegex(ValueError, "内容版本"):
@@ -159,6 +207,8 @@ class PlanTests(unittest.TestCase):
         home = self.homes["S042"]
         resolve = self.homes.__getitem__
         path, _, doc, task = task_snapshot(home, "T1")
+        self.team["plan"] = self.legacy_scope()
+        task["title"] = "Reworded after approval"
         doc["current"].update(context_refs=["task:T1", "plan.md"], inflight="awaiting review")
         path.write_text(render(doc), encoding="utf8")
         for name in ("a.md", "b.md"):
