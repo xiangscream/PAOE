@@ -23,7 +23,7 @@ from urllib.parse import unquote
 import test_headless
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "code" / "personal-agent-os" / "scripts"
+SCRIPTS = ROOT / "code" / "paoe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import paos
 from paos_todo import parse_todo, render_todo
@@ -275,13 +275,32 @@ class StageOneEntryTests(unittest.TestCase):
         if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
             self.skipTest("System distribution only")
         home = self.new_home()
-        for name in ("contact.py", "CONTACT.md", "STATUS.md", "notices/README.md",
-                     "notices/antigravity.py", "notices/codex.py", "notices/dsh.py",
-                     "notices/opencode.py", "notices/wake_entry.py"):
-            self.assertTrue((home / name).is_file(), name)
+        self.assertEqual(sorted(p.name for p in home.rglob("*.md")), ["ENTRY.md", "TODO.md"])
+        self.assertFalse(list(home.rglob("*.py")))
         todo = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))
         self.assertEqual([(row["id"], row["state"]) for row in todo["tasks"]],
                          [("T-001", "todo"), ("ONBOARD", "todo")])
+
+    def test_reserved_home_keeps_handwritten_entries_and_links_one_shared_guide(self):
+        if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
+            self.skipTest("System distribution only")
+        home = self.f.vault / "Workstations/3002-s003"
+        (home / "notices").mkdir(parents=True)
+        originals = [home / name for name in ("contact.py", "CONTACT.md", "notices/codex.py",
+                                                "notices/README.md", "notices/wake_entry.py")]
+        for path in originals:
+            path.write_bytes(b"preserve owner content")
+        with self.f.entry_template.open("a", encoding="utf8") as stream:
+            stream.write("\n{{onboarding_link}}\n")
+        self.new_home()
+        todo = (home / "TODO.md").read_text(encoding="utf8")
+        source = parse_todo(todo)["tasks"][1]["source_refs"][0]
+        self.assertIn(source, (home / "ENTRY.md").read_text(encoding="utf8"))
+        self.f.call("workstation", "init", "3002", "3002-s003", "--guide-root", str(self.guide))
+        self.assertEqual(todo, (home / "TODO.md").read_text(encoding="utf8"))
+        self.assertEqual(set(home.rglob("*.py")), {p for p in originals if p.suffix == ".py"})
+        for path in originals:
+            self.assertEqual(path.read_bytes(), b"preserve owner content")
 
     def test_one_cross_project_mail_records_read_then_links_onboard_without_closing_work(self):
         if not (Path(__file__).resolve().parents[2] / "Project-Template").is_dir():
@@ -293,13 +312,16 @@ class StageOneEntryTests(unittest.TestCase):
         call("project", "register", project, "--root", str(vault), "--coordinator", agent)
         call("workstation", "init", project, agent, "--guide-root", str(self.guide))
         home = vault / "Workstations" / agent
-        guide = (home / "notices/README.md").read_text(encoding="utf-8")
+        task = parse_todo((home / "TODO.md").read_text(encoding="utf-8"))["tasks"][1]
+        guide_path, anchor = task["source_refs"][0].split("#")
+        self.assertEqual(anchor, "入职")
+        guide = Path(guide_path).read_text(encoding="utf-8")
         for step in ("attention read", "attention source-status", "--task ONBOARD", "mail reply"):
             self.assertIn(step, guide)
         mid = "wake-onboard-fixture"
         marker = "READ-ONLY-IN-BODY"
         call("wake", "bind", project, agent, "--driver", "opencode", "--native-session-id", "fixture-chat")
-        with patch.object(paos, "native_inject", return_value={"accepted": True}) as send:
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as send:
             call("agent", "send", "3002", "--to", agent, "--sender-kind", "agent",
                  "--sender-id", "3002-s001", "--subject", "入职验收", "--body", marker,
                  "--message-id", mid, "--remind")
@@ -363,7 +385,7 @@ class StageOneEntryTests(unittest.TestCase):
         args = ("agent", "send", "3002", "--to", "rooter-001", "--sender-kind", "agent",
                 "--sender-id", "3002-s001", "--subject", "安装协助", "--body", "请按原工位检查入口。",
                 "--message-id", "stage1-rooter-help", "--remind")
-        with patch.object(paos, "native_inject", return_value={
+        with patch("paos_cli_wake.native_inject", return_value={
                 "accepted": True, "runtime": "opencode", "session_id": "ses_stage1_rooter"}) as inject:
             first = self.f.call(*args)[1]
             self.f.call(*args)
@@ -380,8 +402,8 @@ class StageOneEntryTests(unittest.TestCase):
     def test_changed_navigation_links_and_anchors_resolve(self):
         # Only live Source documentation belongs to this test.  System/Guide
         # has its own link check in the System release workflow.
-        paths = [ROOT / 'code/personal-agent-os/AGENTS.md',
-                 ROOT / 'code/personal-agent-os/README.md']
+        paths = [ROOT / 'code/paoe/AGENTS.md',
+                 ROOT / 'code/paoe/README.md']
         for path in paths:
             text = path.read_text(encoding="utf-8")
             # Code examples describe generated documents, not links in this file.

@@ -1,0 +1,481 @@
+"""任务笔记的读写语法。这里仅解释文本，不打开工位、发信或改变提醒。
+
+同一份笔记可以同时包含旧的单行任务和新任务。新任务的二级标题固定为短号，
+勾选行保留状态与名称。换名称不会改变 Obsidian 双链的目标。
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Iterable
+from urllib.parse import SplitResult, unquote, urlsplit
+
+TODO_SCHEMA = "paos-todo/v4"
+TASK_SCHEMA = "paos-todo-task/v1"
+TASK_MARKERS = {"todo": " ", "doing": "/", "waiting": "?", "done": "x", "cancelled": "-"}
+MARKER_STATES = {value: key for key, value in TASK_MARKERS.items()}
+TASK_STATES = frozenset(TASK_MARKERS)
+CURRENT_FIELDS = {
+    "objective": "Objective",
+    "doing": "Doing",
+    "next_action": "Next action",
+    "waiting": "Waiting",
+    "inflight": "Inflight",
+    "context_refs": "Context refs",
+    "result_refs": "Result refs",
+    "updated_at": "Updated at",
+}
+LIST_CURRENT_FIELDS = frozenset({"context_refs", "result_refs"})
+TASK_FIELDS = {
+    "plan": "Plan",
+    "present": "Present",
+    "waiting": "Waiting",
+    "result": "Result",
+    "artifact_ref": "Artifact",
+    "source_refs": "Source refs",
+    "acceptance_refs": "Acceptance refs",
+    "notify_after": "Notify after",
+    "checkpoints": "Checkpoints",
+}
+_TASK_LIST_FIELDS = {"source_refs", "acceptance_refs", "notify_after", "checkpoints"}
+_TASK_HEADER = re.compile(r"^- \[([ /?x-])\] \*\*([A-Za-z0-9][A-Za-z0-9._-]*)\*\* · (.+)$")
+_CURRENT_LINE = re.compile(r"^- \*\*([^*]+):\*\*(?: (.*))?$")
+_TASK_LINE = re.compile(r"^  - \*\*([^*]+):\*\*(?: (.*))?$")
+_NOTIFY_TO = re.compile(r"^    - \*\*To:\*\* (.+)$")
+_NOTIFY_FIELDS = {"When": "when", "Source": "source_ref", "Guide ref": "guide_ref", "Note": "note"}
+_NOTIFY_FIELD = re.compile(r"^      - \*\*([^*]+):\*\* (.*)$")
+GUIDANCE_FIELDS = ("guide_ref", "note")
+_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+class TodoProblem(RuntimeError):
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.details = dict(details or {})
+
+
+def _bad(message: str, *, line: int | None = None, code: str = "todo_invalid") -> None:
+    raise TodoProblem(code, message, {"line_no": line} if line is not None else {})
+
+
+def _scalar(value: Any, name: str, *, required: bool = False, max_chars: int = 2000) -> str:
+    if not isinstance(value, str):
+        _bad(f"{name} 必须是文本，不能自动把对象转换为字符串。")
+    if "\n" in value or "\r" in value or len(value) > max_chars:
+        _bad(f"{name} 只能是一行，最多 {max_chars} 字；长原文放 Pinned 或来源文件。")
+    value = value.strip()
+    if required and not value:
+        _bad(f"{name} 不能为空。")
+    return value
+
+
+def _refs(value: Any, name: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, (tuple, list)):
+        _bad(f"{name} 必须是引用列表。")
+    return [_scalar(item, name, required=True, max_chars=1000) for item in value]
+
+
+def _guidance_fields(item: dict, name: str) -> dict:
+    return {key: _scalar(item[key], f"{name}.{key}", required=True)
+            for key in GUIDANCE_FIELDS if key in item}
+
+
+def split_present(locator: str) -> tuple[str, SplitResult]:
+    """解析作者给出的展示地址，不查库、不打开文件。空项目号表示沿用任务所属库。"""
+    address = urlsplit(locator)
+    if address.scheme == "https":
+        if not address.hostname or address.username is not None:
+            _bad("呈现链接须有主机名且不能包含用户信息。")
+        return "", address
+    project = ""
+    path = address.path
+    if address.scheme == "project":
+        project, sep, path = path.partition("/")
+        if not sep or not re.fullmatch(r"[123][0-9]{3}", project):
+            _bad("跨库呈现入口请用 project:项目号/相对路径。")
+    elif address.scheme:
+        _bad("呈现入口须用项目相对路径、project:项目号/相对路径或 HTTPS。")
+    local = unquote(path).replace("\\", "/")
+    if address.netloc or not local or local.startswith("/") or ".." in local.split("/") or ":" in local:
+        _bad("呈现入口不能越出项目。")
+    return project, address._replace(path=local)
+
+
+def _control(row: str) -> re.Match | None:
+    """Only the task fields owned by the CLI are structural."""
+    match = _TASK_LINE.fullmatch(row)
+    return match if match and match[1] in TASK_FIELDS.values() else None
+
+
+def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(task, dict):
+        _bad("任务必须是对象。")
+    unknown = set(task) - {"schema", "id", "title", "state", "body", *TASK_FIELDS}
+    if unknown:
+        _bad(f"任务包含不支持的字段：{sorted(unknown)}。")
+    ident = _scalar(task.get("id"), "task.id", required=True, max_chars=120)
+    if not _TASK_ID.fullmatch(ident):
+        _bad(f"非法任务 ID：{ident}")
+    title = _scalar(task.get("title"), "task.title", required=True, max_chars=1000)
+    state = task.get("state", "todo")
+    if state not in TASK_STATES:
+        _bad(f"任务状态必须是 {sorted(TASK_STATES)} 之一。")
+    body = task.get("body", "")
+    if not isinstance(body, str) or any(_TASK_HEADER.fullmatch(row) or _control(row)
+                                        or row.startswith("# ") for row in body.splitlines()):
+        _bad("任务正文不能嵌入任务头、顶级标题或工具字段。")
+    present = _scalar(task.get("present", ""), "task.present")
+    if present:
+        split_present(present)
+    notify = task.get("notify_after") or []
+    if not isinstance(notify, list):
+        _bad("notify_after 必须是对象列表。")
+    normalized_notify = []
+    for item in notify:
+        if not isinstance(item, dict) or set(item) - {"to", "when", "source_ref", *GUIDANCE_FIELDS}:
+            _bad("notify_after 仅允许 to/when/source_ref/guide_ref/note 对象。")
+        normalized_notify.append({
+            "to": _scalar(item.get("to"), "notify_after.to", required=True),
+            "when": _scalar(item.get("when"), "notify_after.when", required=True),
+            "source_ref": _scalar(item.get("source_ref", ""), "notify_after.source_ref"),
+            **_guidance_fields(item, "notify_after"),
+        })
+    checkpoints = task.get('checkpoints') or []
+    if not isinstance(checkpoints, list):
+        _bad('checkpoints 必须为对象列表。')
+    points = []
+    from datetime import datetime
+    for point in checkpoints:
+        required = {'id', 'on', 'at', 'source_ref', 'armed', 'cancelled'}
+        if not isinstance(point, dict) or set(point) - set(GUIDANCE_FIELDS) != required:
+            _bad('检查点须含id/on/at/source_ref/armed/cancelled。')
+        ident_point = _scalar(point['id'], 'checkpoint.id', required=True)
+        entry = _scalar(point['on'], 'checkpoint.on', required=True)
+        if not _TASK_ID.fullmatch(ident_point) or entry not in {'manual', 'claim', 'doing', 'stage'}:
+            _bad('检查点ID或接入点无效。')
+        try:
+            due = datetime.fromisoformat(point['at'])
+            if due.tzinfo is None:
+                raise ValueError('timezone required')
+        except (TypeError, ValueError):
+            _bad('检查点at需要带时区的ISO日期时间。')
+        if type(point['armed']) is not bool or type(point['cancelled']) is not bool:
+            _bad('检查点armed/cancelled需要布尔值。')
+        points.append({**point, 'source_ref': _scalar(point['source_ref'], 'checkpoint.source_ref', required=True),
+                       **_guidance_fields(point, 'checkpoint')})
+    if len({p['id'] for p in points}) != len(points):
+        _bad('同Task的检查点ID不能重复。')
+    return {
+        "schema": TASK_SCHEMA, "id": ident, "title": title, "state": state,
+        "body": body.strip("\n"), "plan": _scalar(task.get("plan", ""), "task.plan"),
+        "present": present,
+        "waiting": _scalar(task.get("waiting", ""), "task.waiting"),
+        "result": _scalar(task.get("result", ""), "task.result"),
+        "artifact_ref": _scalar(task.get("artifact_ref", ""), "task.artifact_ref"),
+        "source_refs": _refs(task.get("source_refs", []), "task.source_refs"),
+        "acceptance_refs": _refs(task.get("acceptance_refs", []), "task.acceptance_refs"),
+        "notify_after": normalized_notify,
+        "checkpoints": points,
+    }
+
+
+def _validate_identity(home_kind: str, home_id: str, project_id: str) -> None:
+    if home_kind not in {"project_agent", "rooter"}:
+        _bad("home_kind 只允许 project_agent 或 rooter。")
+    _scalar(home_id, "home_id", required=True, max_chars=160)
+    _scalar(project_id, "project_id", max_chars=160)
+    if home_kind == "project_agent" and not project_id:
+        _bad("project_agent 必须有 project_id。")
+    if home_kind == "rooter" and project_id:
+        _bad("Rooter 是安装级工位，project_id 应为空。")
+
+
+def _current_lines(current: dict[str, Any]) -> list[str]:
+    output: list[str] = []
+    for key, label in CURRENT_FIELDS.items():
+        value = current.get(key, [] if key in LIST_CURRENT_FIELDS else "")
+        if key in LIST_CURRENT_FIELDS:
+            values = _refs(value, key)
+            if values:
+                output.append(f"- **{label}:**")
+                output.extend(f"  - {item}" for item in values)
+        else:
+            value = _scalar(value, key, required=key in {"objective", "next_action"})
+            if value:
+                output.append(f"- **{label}:** {value}")
+    return output
+
+
+def _task_lines(task: dict, *, heading: bool = False) -> list[str]:
+    """Keep editable Markdown above the structured fields of one task."""
+    lines = []
+    marker = TASK_MARKERS[task["state"]]
+    if heading:
+        lines.extend([f"## {task['id']}", f"- [{marker}] {task['title']}"])
+    else:
+        lines.append(f"- [{marker}] **{task['id']}** · {task['title']}")
+    lines.extend(task["body"].splitlines())
+    for key, label in TASK_FIELDS.items():
+        value = task[key]
+        if key in {"source_refs", "acceptance_refs"}:
+            if value:
+                lines += [f"  - **{label}:**"] + [f"    - {ref}" for ref in value]
+        elif key == "notify_after":
+            if value:
+                lines.append("  - **Notify after:**")
+                for notice in value:
+                    lines += [f"    - **To:** {notice['to']}", f"      - **When:** {notice['when']}"]
+                    for field, key in _NOTIFY_FIELDS.items():
+                        if key != "when" and notice.get(key):
+                            lines.append(f"      - **{field}:** {notice[key]}")
+        elif key == 'checkpoints':
+            if value:
+                lines.append('  - **Checkpoints:**')
+                lines += ['    - ' + json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in value]
+        elif value:
+            lines.append(f"  - **{label}:** {value}")
+    return lines
+
+
+def render_todo(*, home_kind: str, home_id: str, project_id: str = "",
+                pinned: str = "", objective: str, next_action: str,
+                doing: str = "", waiting: str = "", inflight: str = "",
+                context_refs: Iterable[str] = (), result_refs: Iterable[str] = (),
+                updated_at: str = "", tasks: Iterable[dict[str, Any]] = ()) -> str:
+    _validate_identity(home_kind, home_id, project_id)
+    if not isinstance(pinned, str):
+        _bad("Pinned 必须是 Markdown 文本。")
+    if any(line.strip() in {"# Pinned", "# Current", "# Tasks"} for line in pinned.splitlines()):
+        _bad("Pinned 内不能嵌套保留的一级标题；使用二级标题。")
+    current = dict(objective=objective, doing=doing, next_action=next_action, waiting=waiting,
+                   inflight=inflight, context_refs=list(context_refs or []),
+                   result_refs=list(result_refs or []), updated_at=updated_at)
+    task_rows = [normalize_task(t) for t in tasks]
+    ids = [t["id"] for t in task_rows]
+    if len(set(ids)) != len(ids):
+        _bad("任务 ID 不允许重复。")
+    lines = ["---", f"schema: {json.dumps(TODO_SCHEMA)}",
+             f"home_kind: {json.dumps(home_kind)}", f"home_id: {json.dumps(home_id, ensure_ascii=False)}",
+             f"project_id: {json.dumps(project_id)}", "---", "", "# Pinned", ""]
+    if pinned.strip("\n"):
+        lines += pinned.strip("\n").splitlines()
+    lines += ["", "# Current", ""] + _current_lines(current) + ["", "# Tasks", ""]
+    for task in task_rows:
+        lines.extend(_task_lines(task))
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _frontmatter(lines: list[str]) -> tuple[dict[str, str], int]:
+    if not lines or lines[0] != "---":
+        _bad("TODO 缺少 Obsidian frontmatter。", line=1)
+    meta: dict[str, str] = {}
+    for i in range(1, len(lines)):
+        if lines[i] == "---":
+            if set(meta) != {"schema", "home_kind", "home_id", "project_id"}:
+                _bad("frontmatter 只能并且必须包含 schema、home_kind、home_id、project_id。")
+            return meta, i + 1
+        if not lines[i].strip() or ":" not in lines[i]:
+            _bad("frontmatter 只能使用简单文本属性。", line=i+1)
+        key, val = lines[i].split(":", 1)
+        if key not in {"schema", "home_kind", "home_id", "project_id"} or key in meta:
+            _bad(f"重复或未知属性：{key}", line=i+1)
+        val = val.strip()
+        if val.startswith('"'):
+            try: val = json.loads(val)
+            except (ValueError, TypeError): _bad(f"frontmatter 属性 {key} 引号不完整。", line=i+1)
+        meta[key] = _scalar(val, key)
+    _bad("frontmatter 未闭合。")
+    raise AssertionError
+
+
+def _section_range(lines: list[str], begin: int, title: str) -> tuple[int, int]:
+    starts = [i for i in range(begin, len(lines)) if lines[i] == title]
+    if len(starts) != 1:
+        _bad(f"TODO 应有且只有一个 {title}。")
+    start = starts[0]
+    end = next((i for i in range(start+1, len(lines)) if lines[i].startswith("# ")), len(lines))
+    return start, end
+
+
+def _parse_current(rows: list[str], first_line: int) -> dict[str, Any]:
+    inverse = {value: key for key, value in CURRENT_FIELDS.items()}
+    current: dict[str, Any] = {}
+    active_list = None
+    for offset, line in enumerate(rows):
+        if not line.strip():
+            continue
+        if (match := _CURRENT_LINE.fullmatch(line)):
+            label, body = match.group(1), (match.group(2) or "")
+            if label not in inverse:
+                _bad(f"未知 Current 字段：{label}", line=first_line+offset)
+            key = inverse[label]
+            if key in current:
+                _bad(f"重复 Current 字段：{label}", line=first_line+offset)
+            if key in LIST_CURRENT_FIELDS:
+                if body:
+                    _bad(f"{label} 应使用缩进 Markdown 列表。", line=first_line+offset)
+                current[key] = []
+                active_list = key
+            else:
+                current[key] = _scalar(body, key, required=key in {"objective", "next_action"})
+                active_list = None
+            continue
+        if active_list and line.startswith("  - "):
+            current[active_list].append(_scalar(line[4:], active_list, required=True, max_chars=1000))
+            continue
+        _bad("Current 中只能写可识别的 Markdown 属性列表；长说明放 Pinned。", line=first_line+offset)
+    if not current.get("objective") or not current.get("next_action"):
+        _bad("Current 必须包含 Objective 和 Next action。")
+    return {**{"doing": "", "waiting": "", "inflight": "", "context_refs": [], "result_refs": [], "updated_at": ""}, **current}
+
+
+_SHORT = re.compile(r"^## (T[1-9]\d*)\s*$")
+_CHECK = re.compile(r"^- \[([ /?x-])\] (.+)$")
+
+
+def task_header_id(line: str, following: str = "") -> str | None:
+    """标题和勾选行相邻才算新任务。正文提及同号、单独一个二级标题都不切段。"""
+    if match := _TASK_HEADER.fullmatch(line.rstrip("\r\n")):
+        return match[2]
+    if (short := _SHORT.fullmatch(line)) and _CHECK.fullmatch(following.rstrip("\r\n")):
+        return short[1]
+    return None
+
+
+def task_beginnings(rows: list[str], start: int = 0) -> dict[str, int]:
+    """正文、更新、会话恢复共用同一组边界。数字和旧式任务号都按原样返回。"""
+    found = {}
+    for i in range(start, len(rows)):
+        key = task_header_id(rows[i], rows[i+1] if i+1 < len(rows) else "")
+        if key:
+            if key in found:
+                _bad(f"任务 ID 重复：{key}")
+            found[key] = i
+    return found
+
+
+def _task_rows(rows: list[str]) -> Iterable[tuple[int, str]]:
+    """把两种标题映射到同一个解析流程。只合并内存视图，不改作者的原文。"""
+    i = 0
+    while i < len(rows):
+        line = rows[i]
+        if i+1 < len(rows) and (heading := _SHORT.fullmatch(line)) and (check := _CHECK.fullmatch(rows[i+1])):
+            yield i, f"- [{check[1]}] **{heading[1]}** · {check[2]}"
+            i += 2
+        else:
+            yield i, line
+            i += 1
+
+
+def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
+    inverse = {v: k for k, v in TASK_FIELDS.items()}
+    tasks: list[dict[str, Any]] = []
+    task: dict[str, Any] | None = None
+    current_list: str | None = None
+    current_notice: dict[str, str] | None = None
+    prose = False
+    for offset, line in _task_rows(rows):
+        if not line.strip():
+            if prose:
+                task["body"] += line + "\n"
+            continue
+        if match := _TASK_HEADER.fullmatch(line):
+            if task is not None:
+                tasks.append(normalize_task(task))
+            marker, ident, title = match.groups()
+            task = {"id": ident, "title": title, "state": MARKER_STATES[marker], "body": ""}
+            prose = True
+            current_list = None
+            current_notice = None
+            continue
+        if task is None:
+            _bad("Tasks 仅支持 Markdown checkbox 任务；格式为 - [ ] **T-001** · 标题。", line=first_line+offset)
+        field = _TASK_LINE.fullmatch(line)
+        if field and field[1] not in inverse:
+            # Handwritten Markdown can follow machine fields. Keep it with
+            # the task body, including any following continuation lines.
+            prose = True
+            current_list = current_notice = None
+            task["body"] += line + "\n"
+            continue
+        if prose and not field:
+            # A Markdown link, wikilink or bold phrase is ordinary prose.
+            # Reserve checkbox rows and the colon-bearing field syntax.
+            if (re.match(r"^- \[[^\[\]]?\](?:\s|$)", line)
+                    or re.match(r"^  - \*\*[^*]+:", line)):
+                _bad(f"任务 {task['id']} 的任务头或工具字段不完整。", line=first_line+offset)
+            task["body"] += line + "\n"
+            continue
+        prose = False
+        if match := field:
+            label, val = match.group(1), match.group(2) or ""
+            key = inverse[label]
+            if key in task:
+                _bad(f"重复任务字段：{label}", line=first_line+offset)
+            if key in _TASK_LIST_FIELDS:
+                if val:
+                    _bad(f"{label} 应为缩进列表。", line=first_line+offset)
+                task[key] = []
+                current_list = key
+            else:
+                task[key] = _scalar(val, key)
+                current_list = None
+            current_notice = None
+            continue
+        if current_list == "notify_after" and (m := _NOTIFY_TO.fullmatch(line)):
+            current_notice = {"to": m.group(1).strip()}
+            task["notify_after"].append(current_notice)
+            continue
+        if current_list == "notify_after" and current_notice is not None:
+            if (m := _NOTIFY_FIELD.fullmatch(line)) and (key := _NOTIFY_FIELDS.get(m.group(1))):
+                if key in current_notice:
+                    _bad(f"重复通知字段：{m.group(1)}。", line=first_line+offset)
+                current_notice[key] = m.group(2).strip()
+                continue
+        if current_list == 'checkpoints' and line.startswith('    - '):
+            try:
+                task['checkpoints'].append(json.loads(line[6:]))
+            except json.JSONDecodeError:
+                _bad('检查点条目需要JSON对象。', line=first_line+offset)
+            continue
+        if current_list in {"source_refs", "acceptance_refs"} and line.startswith("    - "):
+            task[current_list].append(_scalar(line[6:], current_list, required=True, max_chars=1000))
+            continue
+        _bad("任务内容不符合既有 Markdown 列表合同。", line=first_line+offset)
+    if task is not None:
+        tasks.append(normalize_task(task))
+    ids = [t["id"] for t in tasks]
+    if len(ids) != len(set(ids)):
+        _bad("任务 ID 重复。")
+    return tasks
+
+
+def parse_todo(text: str) -> dict[str, Any]:
+    """按原文提取工位身份、当前焦点和全部任务。旧号不会因解析而重新编号。"""
+    if not isinstance(text, str):
+        _bad("TODO 必须是 UTF-8 文本。")
+    lines = text.splitlines()
+    meta, start = _frontmatter(lines)
+    if meta["schema"] != TODO_SCHEMA:
+        _bad(f"TODO schema 必须为 {TODO_SCHEMA}。", code="todo_schema_invalid")
+    _validate_identity(meta["home_kind"], meta["home_id"], meta["project_id"])
+    pinned_begin, pinned_end = _section_range(lines, start, "# Pinned")
+    current_begin, current_end = _section_range(lines, start, "# Current")
+    tasks_begin, tasks_end = _section_range(lines, start, "# Tasks")
+    if not (start <= pinned_begin < current_begin < tasks_begin and
+            pinned_end == current_begin and current_end == tasks_begin and tasks_end == len(lines)):
+        _bad("TODO 必须依次包含 # Pinned、# Current、# Tasks，且无额外顶级区段。")
+    if any(line.strip() for line in lines[start:pinned_begin]):
+        _bad("frontmatter 与 Pinned 之间不能有未登记正文。")
+    pinned = "\n".join(lines[pinned_begin+1:pinned_end]).strip("\n")
+    current = _parse_current(lines[current_begin+1:current_end], current_begin+2)
+    tasks = _parse_tasks(lines[tasks_begin+1:tasks_end], tasks_begin+2)
+    counts = {state: sum(t["state"] == state for t in tasks) for state in sorted(TASK_STATES)}
+    counts["total"] = len(tasks)
+    return {"schema": TODO_SCHEMA, "home_kind": meta["home_kind"],
+            "home_id": meta["home_id"], "project_id": meta["project_id"],
+            "pinned": pinned, "current": current, "tasks": tasks, "counts": counts}

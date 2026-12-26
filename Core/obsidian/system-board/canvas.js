@@ -24,8 +24,9 @@ module.exports=function mount(root,api){
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
  let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,tap,epoch=0,history=[],dead=false
  let signal={nodes:[],set:new Set(),note:''}
+ let linked=null
  const zoom=button('100%',()=>magnify(1))
- nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
+ nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('记忆',()=>api.memory()),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
    button('−',()=>magnify(scale/1.16)),zoom,button('＋',()=>magnify(scale*1.16)),button('全览',fit))
  foot.append(count,el('span','hint','拖动留白平移　·　Ctrl 多选　·　F 全览'))
  function transform(){
@@ -39,6 +40,7 @@ module.exports=function mount(root,api){
  }
  function fit(){
    if(!cards.size)return
+   stage.scrollTo(0,0)
    const rows=[...cards.values()]
    const left=Math.min(...rows.map(c=>c.x)),upper=Math.min(...rows.map(c=>c.y))
    const w=Math.max(...rows.map(c=>c.x+c.node.offsetWidth))-left+60
@@ -48,13 +50,38 @@ module.exports=function mount(root,api){
    y=(stage.clientHeight-h*scale)/2+(30-upper)*scale
    transform()
  }
- function locate(key){
+ function locate(key,choose=true){
    const c=cards.get(key)
    if(!c)throw Error('节点暂不可读')
+   // Tab navigation can scroll the clipping viewport as well as the scene.
+   stage.scrollTo(0,0)
    scale=Math.min(1,(stage.clientWidth-30)/400)
    x=(stage.clientWidth-400*scale)/2-c.x*scale
    y=Math.max(14,(stage.clientHeight-c.node.offsetHeight*scale)/2)-c.y*scale
-   transform();select(key,false)
+   transform()
+   if(choose)select(key,false)
+ }
+ // A shared link navigates only. Recipients, Current and saved CLI highlights
+ // belong to their original actions and must survive a jump.
+ function focusTarget(target){
+   const [who,task,...extra]=target.split('/')
+   const matches=people.filter(p=>p.id===who||p.staff===who)
+   if(!who||matches.length!==1||matches[0].error)throw Error('无法定位成员 · '+who)
+   const p=matches[0]
+   if(extra.length||task!==undefined&&!p.tasks.some(t=>t.id===task))throw Error('未找到在办任务 · '+target)
+   if(!panel.hidden)close()
+   linked={id:p.id,task}
+   if(task)open.add(p.id)
+   if(!cards.has(p.id))pinned.add(p.id)
+   render()
+   locate(p.id,false)
+   if(!task)return
+   const row=cards.get(p.id).node.querySelector('.linked-task')
+   const detail=row.parentElement
+   detail.scrollTop=row.offsetTop-detail.offsetTop
+   // A short pane may show only the member header. Bring the task title up.
+   const top=row.getBoundingClientRect().top-stage.getBoundingClientRect().top
+   if(top>stage.clientHeight/2){y+=stage.clientHeight/3-top;transform()}
  }
  function select(key,add){
    const remove=selected.has(key)
@@ -63,7 +90,10 @@ module.exports=function mount(root,api){
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
  }
  function applyHighlight(){
-   for(const [id,c] of cards)c.node.classList.toggle('highlighted',signal.set.has(id)||(!id.startsWith('work:')&&signal.set.has(c.label)))
+   for(const [id,c] of cards){
+     c.node.classList.toggle('highlighted',id===linked?.id||signal.set.has(id)||(!id.startsWith('work:')&&signal.set.has(c.label)))
+     for(const row of c.node.querySelectorAll('.entry'))row.classList.toggle('linked-task',id===linked?.id&&row.dataset.task===linked.task)
+   }
    highlightNote.textContent=signal.note
    highlightNote.hidden=!signal.note.trim()
  }
@@ -75,6 +105,7 @@ module.exports=function mount(root,api){
    applyHighlight()
  }
  function clearHighlight(){
+   if(linked){linked=null;applyHighlight();return}
    if(!signal.nodes.length&&!signal.note.trim())return
    showHighlight({nodes:[],note:''})
    if(api.highlightClear)Promise.resolve().then(()=>api.highlightClear()).catch(error)
@@ -240,12 +271,17 @@ module.exports=function mount(root,api){
      const key='paoe.system.cat.'+room.id
      const draft=JSON.parse(api.legacy.getItem(key)||'{}')
      const body=el('textarea'),log=el('div'),status=el('div','line'),quote=el('div','row')
+     const notice=el('label','row cat-notice'),notify=el('input')
+     notify.type='checkbox'
+     notice.append(notify,'同时提醒房内参与者')
      body.value=draft.body||'';body.placeholder='在当前房间继续讨论…'
      let pending=draft.id||'',reply=draft.reply||''
      function save(){
        if(body.value||pending||reply)api.legacy.setItem(key,JSON.stringify({body:body.value,id:pending,reply}))
        else api.legacy.removeItem(key)
        body.readOnly=!!pending;send.disabled=!!pending||!body.value.trim()
+       notify.disabled=!!pending
+       send.textContent=notify.checked?'发送并提醒房内参与者':'发送到原房间 · 不提醒'
        quote.replaceChildren()
        if(reply){
          quote.append('回复 '+reply)
@@ -271,16 +307,22 @@ module.exports=function mount(root,api){
        }
        save()
      }
-     const send=button('发送到原房间 · 不提醒',async()=>{
+     const send=button('',async()=>{
        if(pending||!body.value.trim())return
+       // An offline draft has never been submitted. Do not freeze it as pending.
+       api.requireCat()
+       // Reminder consent applies to one send only, never to a restored draft.
+       const remind=notify.checked
+       notify.checked=false
        pending='board-'+win.crypto.randomUUID().replaceAll('-','')
        save()
        status.textContent='核对原号 '+pending
-       await api.ask('cat_post',{id:pending,room:room.id,body:body.value,reply})
+       await api.ask('cat_post',{id:pending,room:room.id,body:body.value,reply,notify:remind})
        await read()
      })
      body.oninput=save
-     thread.body.append(button('刷新原房',read),log,quote,body,send,status)
+     notify.onchange=save
+     thread.body.append(button('刷新原房',read),log,quote,body,notice,send,status)
      save();await read()
    }))
  }
@@ -336,19 +378,43 @@ module.exports=function mount(root,api){
      body.append(group)
    }
  }
+ // Interpret standalone Obsidian block IDs only in Markdown prose. A fenced
+ // example, an inline caret or quoted text is part of the author's words.
+ function* markdownLines(text){
+   let fence=''
+   for(const raw of text.split(/\r?\n/)){
+     const marker=raw.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/)
+     if(fence||marker){
+       if(!fence)fence=marker[1]
+       else if(marker&&marker[1].startsWith(fence)&&!marker[2].trim())fence=''
+       yield {line:raw,code:true}
+       continue
+     }
+     const anchor=raw.match(/^ {0,3}(\^[a-zA-Z0-9-]+)[ \t]*$/)
+     if(anchor){yield {anchor:anchor[1]};continue}
+     const heading=raw.match(/^ {0,3}(#{1,6})[ \t]+(.+)/)
+     yield {line:heading?heading[2]:raw,level:heading?.[1].length}
+   }
+ }
  function markdown(body,d,scope){
-   const nodes=[]
-   for(const line of d.text.split(/\r?\n/)){
-     const row=el(/^#/.test(line)?'h3':'div','line')
+   let previous,target
+   for(const {line,level,anchor,code} of markdownLines(d.text)){
+     if(anchor){
+       if(anchor===d.anchor)target=previous
+       continue
+     }
+     const row=el(level?'h3':'div','line')
+     if(line.trim())previous=row
+     if(code){row.textContent=line;body.append(row);continue}
      let end=0
      for(const m of line.matchAll(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
        row.append(line.slice(end,m.index),button(m[1],()=>preview(d.pid,m[2].replace(/^<|>$/g,''),d.name,scope)))
        end=m.index+m[0].length
      }
-     row.append(line.slice(end));body.append(row);nodes.push(row)
+     row.append(line.slice(end));body.append(row)
+     if(d.anchor&&!target&&row.textContent===d.anchor)target=row
    }
    if(d.anchor){
-     const target=nodes.find(n=>n.textContent.replace(/^#+\s*/,'')===d.anchor)
      if(target)target.scrollIntoView({block:'nearest'})
      else body.prepend(el('p','','未找到原章节 · '+d.anchor))
    }
@@ -359,9 +425,10 @@ module.exports=function mount(root,api){
    box.append(el('summary','',label),content);parent.append(box)
    box.ontoggle=async()=>{
      if(!box.open)return
+     const top=box.scrollTop
      const part=el('div','', '正在读取…')
      content.replaceChildren(part)
-     try{await load(part)}catch(e){part.textContent=e.message||String(e)}
+     try{await load(part,top)}catch(e){part.textContent=e.message||String(e)}
    }
    return box
  }
@@ -369,15 +436,19 @@ module.exports=function mount(root,api){
  function story(host,d){
    if(d.kind!=='md'){host.append(el('div','line',d.text));return}
    let block=host
-   for(const line of d.text.split(/\r?\n/)){
-     if(!line.trim())continue
-     const heading=line.match(/^(#{1,6})\s+(.+)/)
-     if(heading){
-       if(heading[1]==='##'){
+   for(const {line,level,code,anchor} of markdownLines(d.text)){
+     if(anchor||!line.trim())continue
+     if(code){block.append(el('p','line',line));continue}
+     if(level){
+       // task log writes dated sections. A response can itself end with
+       // another heading (for example a list of references).
+       const journal=(level===2||level===3)&&/^(\d{4}-\d\d-\d\dT\S+|\d+ 月 \d+ 日)/.exec(line)
+       if(level===2||journal){
          block=el('section','turn')
+         if(journal)block.dataset.record=journal[1]
          host.append(block)
        }
-       block.append(el(heading[1]==='#'?'h2':'h3','',heading[2]))
+       block.append(el(level===1?'h2':'h3','',line))
        continue
      }
      const row=el(line.startsWith('>')?'blockquote':'p','line')
@@ -405,6 +476,7 @@ module.exports=function mount(root,api){
    if(!remaining.size)return
    function quote(c){
      const row=el('div','prompt')
+     row.dataset.at=c.at
      row.append(el('small','','你 · '+c.at.slice(0,19).replace('T',' ')),el('blockquote','line',c.text))
      return row
    }
@@ -430,33 +502,54 @@ module.exports=function mount(root,api){
    // Keep fresh prompts visible before the author has updated the draft.
    group.firstElementChild.after(...[...remaining.values()].reverse().map(quote))
  }
+ // Group only current manuscripts, never tasks or recipients. The reader has
+ // already resolved each local path. File URLs escape literal '#' and '?'.
+ function draftKey(draft){return draft.url.split(/[?#]/,1)[0]}
+ function manuscripts(authors){
+   const groups=new Map()
+   for(const a of authors){
+     const current=a.drafts.at(-1)
+     const key=current?draftKey(current):a
+     if(!groups.has(key))groups.set(key,[])
+     groups.get(key).push(a)
+   }
+   return groups.values()
+ }
  async function intent(body,source){
    const authors=await api.ask('intent',source)
    body.replaceChildren()
    if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
-   for(const a of authors){
+   for(const contributors of manuscripts(authors)){
+     const a=contributors[0]
+     const staff=[...new Set(contributors.map(c=>c.staff))].join(' · ')
+     const titles=[...new Set(contributors.map(c=>c.title))].join(' · ')
      const group=el('section','intent')
+     group.dataset.author=contributors.map(c=>c.staff+'/'+c.task).join(' · ')
+     group.dataset.title=titles
      body.append(group)
-     group.append(el('div','byline',a.staff+'　/　'+a.title))
-     if(a.unreadable_projects?.length)
-       group.append(el('p','quiet','以下项目的批注暂时无法读取：'+a.unreadable_projects.join('、')))
+     group.append(el('div','byline',staff+'　/　'+titles))
+     const missing=new Set(contributors.flatMap(c=>c.unreadable_projects||[]))
+     if(missing.size)group.append(el('p','quiet','以下项目的批注暂时无法读取：'+[...missing].join('、')))
      const current=a.drafts.at(-1)
      if(current){
        const main=el('div','story','正在读取原稿…')
        group.append(main)
        await readDraft(main,current).catch(e=>{main.textContent=e.message})
      }else{
-       if(a.body)group.append(el('div','line',a.body))
+       if(a.body)group.append(el('div','line',[...markdownLines(a.body)].filter(r=>!r.anchor).map(r=>r.line).join('\n')))
        if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
        group.append(el('p','quiet','作者尚未关联独立稿。'))
      }
-     placePrompts(group,a)
-     for(const doc of a.drafts){
-       if(doc!==current)fold(group,doc.name.split('/').pop(),part=>readDraft(part,doc))
+     const comments=contributors.flatMap(c=>c.comments||[]).sort((l,r)=>l.at.localeCompare(r.at))
+     placePrompts(group,{staff,comments})
+     const earlier=new Map()
+     for(const c of contributors)for(const draft of c.drafts.slice(0,-1)){
+       if(draftKey(draft)!==draftKey(current))earlier.set(draftKey(draft),draft)
      }
-     if(a.stages.length)fold(group,'交付时的原文',part=>{
+     for(const draft of earlier.values())fold(group,draft.name.split('/').pop(),part=>readDraft(part,draft))
+     for(const c of contributors)if(c.stages.length)fold(group,contributors.length===1?'交付时的原文':c.staff+'/'+c.task+' · 交付时的原文',part=>{
        part.replaceChildren()
-       for(const {snapshot,result,file} of a.stages){
+       for(const {snapshot,result,file} of c.stages){
          fold(part,result,async text=>{
            const saved=await api.ask('intent',{...source,snapshot})
            text.replaceChildren(el('small','',file),el('div','line',saved.text))
@@ -470,7 +563,56 @@ module.exports=function mount(root,api){
    view.body.textContent='正在读取…'
    return intent(view.body,source)
  }
+ // Navigate within the selected manuscript in source order. Archived
+ // deliveries are separate and never determine the most recent exchange.
+ function comparison(reading,source){
+   let initial=true
+   const box=fold(reading,'意图稿',async (part,top)=>{
+     await intent(part,source)
+     if(!box.open||!box.contains(part))return
+     const previous=author.value
+     author.replaceChildren()
+     for(const group of part.querySelectorAll('.intent')){
+       const option=el('option','',group.dataset.author+' · '+group.dataset.title)
+       option.value=group.dataset.author
+       author.append(option)
+     }
+     const firstDraft=part.querySelector('.intent:has(.story)')
+     author.value=previous||firstDraft?.dataset.author||author.value
+     if(author.selectedIndex<0&&author.length)author.selectedIndex=0
+     author.hidden=author.length<2
+     controls.hidden=!author.length
+     if(initial&&author.length)jump(true)
+     else box.scrollTop=top
+     initial=false
+   })
+   const summary=box.querySelector('summary'),controls=el('span','jumps'),author=el('select')
+   author.setAttribute('aria-label','选择作者和任务')
+   author.onchange=()=>jump(true)
+   controls.hidden=true
+   controls.append(author,button('最初',()=>jump(false)),button('最近',()=>jump(true)))
+   summary.append(controls)
+   function jump(latest){
+     const group=box.querySelectorAll('.intent')[author.selectedIndex]
+     if(!group)return
+     const story=group.querySelector(':scope > .story')
+     const prompt=group.querySelector(':scope > .prompt')
+     const records=story?.querySelectorAll(':scope > .turn[data-record]')
+     const record=records?.[records.length-1]
+     const section=record||story?.querySelector(':scope > .turn:last-of-type')
+     const recent=prompt&&record&&Date.parse(prompt.dataset.at)>Date.parse(record.dataset.record)?prompt:record
+     // Without section headings the end of the text is the only known boundary.
+     const target=latest?(recent||prompt||section||story||group):group
+     const rect=target.getBoundingClientRect()
+     if(latest&&!prompt&&!section&&rect.height>box.clientHeight-summary.offsetHeight)
+       box.scrollTop+=rect.bottom-box.getBoundingClientRect().bottom+6
+     else box.scrollTop+=rect.top-summary.getBoundingClientRect().bottom-6
+   }
+   return box
+ }
  async function preview(pid,ref,base='',scope=null,compare=false){
+   // These buttons are explicit user clicks. Vault navigation is not a Works file.
+   if(/^obsidian:/i.test(ref))return api.open({url:ref})
    const d=await api.ask('preview',{pid,ref,base})
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
    let onRecorded
@@ -478,7 +620,7 @@ module.exports=function mount(root,api){
      // Keep the original preview and comment form mounted while comparing.
      const reading=el('div',compare?'reading compare':'reading')
      const source=scope.task?{task:scope.task}:{work:scope.work}
-     const draft=fold(reading,'意图稿',part=>intent(part,source))
+     const draft=comparison(reading,source)
      view.body.replaceWith(reading)
      reading.append(view.body)
      draft.open=compare
@@ -543,6 +685,7 @@ module.exports=function mount(root,api){
    const box=el('div','detail')
    for(const task of p.tasks){
      const section=el('section','entry')
+     section.dataset.task=task.id
      section.append(el('div','meta',task.id+' · '+(task.state==='waiting'?'等待':'未完')),el('h3','',task.title))
      for(const value of [task.plan,task.waiting,task.result])if(value)section.append(el('p','',value))
      for(const link of task.links){
@@ -573,7 +716,8 @@ module.exports=function mount(root,api){
    const node=el('section','node'),main=el('div','main'),art=el('div','art'),content=el('div')
    art.innerHTML=api.cat(p.staff)
    const identity=el('div','identity'),label=el('span')
-   label.append(el('b','',p.staff),el('i','role',p.role||p.pid));label.title=p.role
+   const role=[p.pid||'System',p.role].filter(Boolean).join(' · ')
+   label.append(el('b','',p.staff),el('i','role',role));label.title=role
    const state=p.error?'不可读':p.presence==='active'?'活跃':p.presence==='sleeping'?(p.tasks.some(t=>t.waiting)?'休眠 · 等待':'休眠'):'未自报'
    identity.append(label,el('small','',state))
    const focus=p.tasks.find(t=>t.id===p.focus)
@@ -712,36 +856,34 @@ module.exports=function mount(root,api){
    const old=cards.size?new Map(cards):null
    cards.clear()
    const proposed=new Map(),byStaff=new Map(active.map(p=>[p.staff,p.id]))
-   let line=0
-   const group=(key,col,offset)=>{
-     if(proposed.has(key))return
-     const left=col*475
-     let y=line+offset
-     proposed.set(key,{left,y})
-     y+=255
-     for(const [k,d] of docs){
-       if(proposed.has(k)||byStaff.get([...d.people][0])!==key)continue
-       proposed.set(k,{left,y});y+=122
+   // Keep collaborators together in a row, with work below its first author.
+   // Size the row for the viewport aspect ratio instead of stacking projects.
+   // Only new cards use proposed coordinates. Existing positions win in put().
+   const pitch=475,aspect=stage.clientWidth/stage.clientHeight
+   const area=pitch*(active.length*255+docs.size*122)
+   const columns=Math.max(cols,Math.round(Math.sqrt(area*aspect)/pitch))
+   let line=0,bottom=0,column=0
+   function group(members){
+     if(column+members.length>columns){column=0;line=bottom+42}
+     for(const key of members){
+       const left=column++*pitch
+       let y=line
+       proposed.set(key,{left,y})
+       y+=255
+       for(const [k,d] of docs){
+         if(byStaff.get([...d.people][0])!==key)continue
+         proposed.set(k,{left,y});y+=122
+       }
+       bottom=Math.max(bottom,y)
      }
-     return y
    }
-   // Place connected people before unrelated roster entries. Every new work
-   // starts under an actual contributor. Saved geometry always wins.
    for(const p of active){
      if(proposed.has(p.id))continue
      const peers=active.filter(a=>a.id!==p.id&&!proposed.has(a.id)&&graph.some(e=>e[0]===p.id&&e[1]===a.id))
      if(!peers.length)continue
-     const center=cols===3?1:0
-     const ys=[group(p.id,center,0)]
-     let sides=[...Array(cols).keys()].filter(k=>k!==center)
-     for(const col of sides)if(peers.length)ys.push(group(peers.shift().id,col,cols===3?202:0))
-     line=Math.max(...ys)+42
+     group(peers.length>1&&columns>=3?[peers[0].id,p.id,peers[1].id]:[p.id,peers[0].id])
    }
-   let ends=[]
-   for(const p of active)if(!proposed.has(p.id)){
-     ends.push(group(p.id,ends.length,0))
-     if(ends.length===cols){line=Math.max(...ends)+42;ends=[]}
-   }
+   for(const p of active)if(!proposed.has(p.id))group([p.id])
    function put(id,node,label,index){
      const pos=data.layout[id]||old?.get(id)
      let left=pos?.x,upper=pos?.baseY??pos?.y
@@ -782,7 +924,9 @@ module.exports=function mount(root,api){
      if(!prev||['label','height','width','links'].some(k=>JSON.stringify(prev[k])!==JSON.stringify(row[k])))measure.push(row)
    }
    if(measure.length)api.ask('measure',measure).then(rows=>{if(!dead)position(rows)}).catch(error)
-   count.textContent=active.length+' 位成员　／　'+docs.size+' 件成果'
+   const projects=Object.keys(data.roots)
+   count.textContent=projects.length+' 个项目　／　'+active.length+' 位成员　／　'+docs.size+' 件成果'
+   count.title=projects.join(' · ')
    if(first&&cards.size){first=false;scale=Math.min(1,(stage.clientWidth-30)/400);x=(stage.clientWidth-((cols-1)*475+400)*scale)/2;transform()}
  }
  function update(snapshot){
@@ -845,5 +989,5 @@ module.exports=function mount(root,api){
    if(e.key==='Escape')close()
    if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
  }
- return {update,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
 }

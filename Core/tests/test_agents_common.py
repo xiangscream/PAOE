@@ -14,7 +14,7 @@ from unittest.mock import patch
 import test_headless
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'code' / 'personal-agent-os' / 'scripts'
+SCRIPTS = ROOT / 'code' / 'paoe' / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import paos_agents_common as sync
 

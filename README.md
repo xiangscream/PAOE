@@ -4,11 +4,26 @@
 
 在 PAOE 里，项目首页写当前结论，负责人的待办保留你的原话、打算和下一步。校对的人接下意见、改完交回，你在画板上点开同一份稿件就能继续讨论。换到另一家客户端时，接手者还可以从这些文件恢复工作。
 
-[快速开始](#quick-start) · [术语表](Learning/GLOSSARY.md) · [安装与升级](UPGRADE.md) · [从一封校对意见读源码](Core/code/personal-agent-os/CODE-TOUR.md)
+[快速开始](#quick-start) · [术语表](Learning/GLOSSARY.md) · [安装与升级](UPGRADE.md) · [从一封校对意见读源码](Core/code/paoe/CODE-TOUR.md)
 
 ## Quick Start
 
-先在本机跑一次校稿交接。Windows 上准备 Python 3.10 或更高版本和 Git，打开 PowerShell。演练只用 Python 标准库，无需配置模型、Obsidian 或已有个人资料。
+在 Windows 上从 [Releases](https://github.com/xiangscream/PAOE/releases/latest) 下载 `PAOE-Obsidian-<版本>-windows-x64.zip`。将其中五个目录解压到一个 Obsidian 库的 `.obsidian/plugins/`，重载后在第三方插件中启用 **PAOE 主体**。打开设置，接入这个库并登记工位。Mint、CAT、画板和 Dot 桥可按需启用。[第一次安装和旧版升级](UPGRADE.md)
+
+先用一份你手里的稿子。下面假定工位是 `S001`，项目里有 `Works/初稿.md`，命令入口取默认安装位置。
+
+```powershell
+$paos = "$HOME\.paos\bin\paos.cmd"
+& $paos task new S001 --title '校稿' --quote '开头直接讲结果' --next '改第一段' --present 'Works/初稿.md'
+& $paos task log S001 --body '第一段写结果，原因保留在第二段。' --next '请同事校对'
+& $paos task resume S001    # 看原话、最近一次修改、下一步与作品
+```
+
+打开「System 画板」，点作品上的「对照」。左边读稿，右边看原话和处理。向同事批注时，直接勾选收件人。关闭画板后，工位仍能从原任务继续。
+
+## 想先读代码
+
+可以在临时目录跑一次双人校稿。Windows 上准备 Python 3.10 或更高版本和 Git，打开 PowerShell。演练只用 Python 标准库，无需配置模型、Obsidian 或已有个人资料。
 
 ```powershell
 git clone https://github.com/xiangscream/PAOE.git
@@ -50,8 +65,8 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_mail_claim.py -v
 | EXM | 有价值的原话、经历和判断依据 | 保留原始出处及引用关系 |
 | Data 与库外历史 | 登记、收件库、提醒记录与旧稿 | 仅复制 Markdown 会漏掉运行记录。先读[收件记录迁移](UPGRADE.md#0337-收件记录迁移) |
 
-完整的个人环境需要自己的项目、方法库和会话绑定。这里公开的是协作程序、模板与示例。想了解工作约定可读[公共指南](Guide/AGENTS.md)，想接着开发可读[工程原则](Core/code/personal-agent-os/docs/DEVELOPMENT-PRINCIPLES.md)。
+完整的个人环境需要自己的项目、方法库和会话绑定。这里公开的是协作程序、模板与示例。想了解工作约定可读[公共指南](Guide/AGENTS.md)，想接着开发可读[工程原则](Core/code/paoe/docs/DEVELOPMENT-PRINCIPLES.md)。
 
 ## 许可
 
-PAOE 自有代码和文档采用 [MIT 许可](LICENSE)。随附依赖保留各自许可，见[前端依赖](Core/front/THIRD-PARTY-NOTICES.md)、[Markdown 渲染器](Core/front/vendor/MARKDOWN-IT-LICENSE)和 [Obsidian 类型声明](Core/obsidian/types/OBSIDIAN-API-LICENSE)。
+PAOE 自有代码和文档采用 [MIT 许可](LICENSE)。

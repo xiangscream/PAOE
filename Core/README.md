@@ -46,7 +46,7 @@ python portable.py doctor
 ```sh
 export PAOS_INSTALLATION_FILE="$PWD/config/local/installation.json"
 export PAOS_LIBRARY_ROOTS_CONFIG="$PWD/config/local/library-roots.json"
-python code/personal-agent-os/scripts/paos.py --json health
+python code/paoe/scripts/paos.py --json health
 ```
 
 Windows PowerShell 使用 `$env:PAOS_INSTALLATION_FILE` 和
@@ -56,17 +56,16 @@ Windows PowerShell 使用 `$env:PAOS_INSTALLATION_FILE` 和
 
 ## 开发与学习
 
-- [源码说明](code/personal-agent-os/README.md)：运行核心 CLI。
-- [源码导读](code/personal-agent-os/CODE-TOUR.md)：模块调用链与学习练习。
-- [开发准则](code/personal-agent-os/docs/DEVELOPMENT-PRINCIPLES.md)：
+- [源码说明](code/paoe/README.md)：运行核心 CLI。
+- [源码导读](code/paoe/CODE-TOUR.md)：模块调用链与学习练习。
+- [开发准则](code/paoe/docs/DEVELOPMENT-PRINCIPLES.md)：
   状态归属、冲突保护与测试要求。
 
 ```sh
-python code/personal-agent-os/scripts/verify.py
-node --test tests/cat-ui.test.mjs tests/cat-content.test.mjs tests/cat-drafts.test.mjs
+python code/paoe/scripts/verify.py
+node tests/system-board/methods.cjs
+node tests/system-board/open.cjs
 ```
 
-统一工作台为可选功能，用 `python portable.py serve` 启动；发行包已含静态资源。
-前端开发、构建和组件测试见 [工作台说明](front/README.md)与[前端工程](front/ui/README.md)。
-日常文件操作可直接使用 CLI，无需启动画板或旧 HTTP Dashboard。
+[System 画板](obsidian/system-board/README.md)随发行包提供，在 Obsidian 中按需启用。关闭画板后，命令行仍可直接读取工作原件。
 Windows 安装、原生唤醒、CAT 接入和项目采用，由 Rooter 分别在实际机器上验证。

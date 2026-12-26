@@ -23,11 +23,11 @@
 │   └── <Sxxx>/
 │       ├── ENTRY.md    # 工位运行入口、环境恢复与职责导航
 │       ├── TODO.md     # 唯一生效行动状态机（Pinned / Current / Tasks）
-│       ├── mailbox/    # 接收的 Durable Mail 原件
-│       ├── notices/    # 输入处理记录与唤醒器脚本（README / codex / opencode / dsh / antigravity / wake_entry）
-│       └── Contact     # 本人工位公开联系包（按 OPS 生成）
+│       └── mailbox/    # 接收的 Durable Mail 原件与共享收件选择标记
 └── Archive/            # 库内历史简短导航；大批历史正文置于库外
 ```
+
+旧工位已有的 `Contact`、`notices/` 等本机文件暂时沿用；新工位不再生成逐席私有联系文件或本地 `notices/README.md`，共享入职说明与宿主入口统一指向本库母版。
 
 ### 母本职责对照表（SSOT）
 
@@ -39,8 +39,8 @@
 | [TEAM](TEAM.md) | 项目成员职责、专长、Harness 与工位索引 | 按真实分工维护，修改后刷新 PROJECTS 聚合 |
 | [HISTORY](HISTORY.md) | 按业务主题汇总的阶段成果、关键判断与经验 | 由合成人从成员已完成 TODO 和成果归并 |
 | [ENTRY](Workstations/_workstation/ENTRY.md) | 工位环境恢复命令与本人工位导航 | `workstation init` 初始化展开，后续保留人工配置 |
-| [TODO](Workstations/_workstation/TODO.md) | TODO v4 结构规范与样例 | 本人用 `task update` 按号维护打算与成果，用 `attention todo-update` 更新当前一步 |
-| [入职与唤醒说明](Workstations/_workstation/notices/README.md) | 入职四项要求及各 Harness 唤醒配置 | 新工位初始化时自动带入，保留人工编辑 |
+| [TODO](Workstations/_workstation/TODO.md) | TODO v4 结构规范与样例 | 新事用 `task new` 分配短 T1/T2；用 `task log` 记原话/处理（`--mail` 入稿收原信，`--note` 共用一份稿），用 `task resume` 接续；明确阶段与验收仍用原命令 |
+| [入职与唤醒说明](Workstations/_workstation/notices/README.md) | 入职、共享宿主接入与旧工位兼容入口 | 新工位只读 System 共享文件，不复制本地副本；旧工位已有本地文件暂时沿用 |
 
 ---
 
@@ -54,7 +54,9 @@
 
 ## 新项目和工位的创建
 
-1. **建立 Vault**：Human 明确授权建立目录与 Obsidian 库，使用母版初始化 AGENTS、WORK-LEAD、INDEX、TEAM、HISTORY。
+新版本的发行是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用主体后，按主人实际使用的宿主接入；其他组件按需启用，CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务。
+
+1. **建立 Vault**：Human 明确授权建立或复用空的 Obsidian 库，使用母版初始化 AGENTS、WORK-LEAD、INDEX、TEAM、HISTORY。
 2. **登记项目与成员**：
    - 为新成员选定全局未使用的员工号（如 S070）。
    - 新项目执行 `paos project register`，加入已有项目执行 `paos project home-add`。
@@ -63,10 +65,10 @@
    ```powershell
    paos workstation init '<project-id>' '<本人Sxxx>' --root '<项目根绝对路径>' --objective '<本人目标>'
    ```
-   从 0.3.40 起，初始化新工位时先在安装 Data 建好收件库，再开放收件。初始化失败时先排除原因并重试。已有工位重入不切换收件方式，旧工位按[升级说明](../UPGRADE.md#0337-收件记录迁移)检查和迁移。
-4. **配置原生提醒**　新工位自动带入联系文件、notices 工具与 ONBOARD。本人沿 notices/README.md 在实际使用的原会话配置、启用并核对接收器。已有工位重入保留原稿。
-5. **入职验证**：
-   本人从原会话执行 ENTRY 中的恢复命令，核验方法与工具入口，完成首封 Mail 验收后回告。
+   新工位只创建 `ENTRY.md`、`TODO.md`、`mailbox/` 与共享收件选择标记，不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有文件暂时沿用。从 0.3.40 起，初始化新工位时先在安装 Data 建好收件库，再开放收件。初始化失败时先排除原因并重试。已有工位重入不切换收件方式，旧工位按[升级说明](../UPGRADE.md#0337-收件记录迁移)检查和迁移。
+4. **按需接入宿主提醒**　本人按实际使用的 Harness 沿[共享入职说明](Workstations/_workstation/notices/README.md#入职)接入；PAOE 主体 GUI 可登记工位、配置各端、查看 `wake status` 与触发消息，无需手写 JSON。未接入不影响 `task new/log/resume` 与普通消息直发，不要求 Rooter 代办或预设账号。已有工位重入保留原稿。
+5. **入职与首次验证**：
+   本人从原会话用 `task resume <本人Sxxx>` 接回当前任务；新事用 `task new`，来信或原话用 `task log`（来信用 `--mail` 入稿并收原信），普通消息直接 `agent send`。真实入职与验收按[共享入职说明](Workstations/_workstation/notices/README.md#入职)保留原流程，不要求强制认领。
 
 ---
 
@@ -75,7 +77,7 @@
 修改公共母版或关联规则后，交付前执行一致性检查：
 
 ```powershell
-python -X utf8 -B .\Core\code\personal-agent-os\scripts\paos_template_check.py --system-root . --installation-file .\Core\config\local\installation.json
+python -X utf8 -B .\Core\code\paoe\scripts\paos_template_check.py --system-root . --installation-file .\Core\config\local\installation.json
 ```
 
 - 检查范围包括：母版实际展开有效性、TODO v4 结构、本地 Markdown 链接有效性、项目公共区是否过期。

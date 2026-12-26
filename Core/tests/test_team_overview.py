@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+SCRIPTS = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
 sys.path.insert(0, str(SCRIPTS))
 from paos_agent_numbers import NumbersProblem
 from paos_contact import _team_heading_home
@@ -53,6 +53,22 @@ class TeamOverviewTests(unittest.TestCase):
     def call(self, mode):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return main(self.args + [mode])
+
+    def test_previous_members_are_searchable_without_advertising_the_old_job(self):
+        self.team.write_text(
+            '## 已交接成员\n### 3002-s001\n- 原职责：整理原件，现已移交\n'
+            '- Harness：OpenCode\n', encoding='utf-8')
+        line = next(s for s in render_overview(self.install, self.output).splitlines()
+                    if '整理原件' in s)
+        self.assertIn('已交接', line)
+        self.assertIn('OpenCode', line)
+
+        # A restored assignment should take precedence over the historical entry.
+        self.team.write_text('## 当前成员\n### 3002-s001\n- 职责：新工作\n' +
+                             self.team.read_text(encoding='utf-8'), encoding='utf-8')
+        current = render_overview(self.install, self.output)
+        self.assertIn('新工作', current)
+        self.assertNotIn('整理原件', current)
 
     def test_contact_links_follow_the_installed_cli_guide(self):
         self.assertIn('(Guide/ops-entry.md#联系同事与-rooter)', render_overview(self.install, self.output))

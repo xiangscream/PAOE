@@ -18,14 +18,14 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / 'code' / 'personal-agent-os' / 'scripts'
+SCRIPTS = ROOT / 'code' / 'paoe' / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import paos
 from paos_installation import write_installation_descriptor
 from paos_library import ensure_workflow_library, ensure_skill_library, register_library_roots
 from paos_todo import render_todo, parse_todo
 from paos_registry import ProjectRegistry, RegistryProblem
-import runtime_injection
+from runtime_transports import base
 
 
 class HeadlessTests(unittest.TestCase):
@@ -78,7 +78,7 @@ class HeadlessTests(unittest.TestCase):
         self.env.start(); self.addCleanup(self.env.stop)
         self.net = patch('socket.create_connection',side_effect=AssertionError('network forbidden'))
         self.net.start();self.addCleanup(self.net.stop)
-        self.http = patch.object(paos,'urlopen',side_effect=AssertionError('Core HTTP forbidden'))
+        self.http = patch("urllib.request.urlopen",side_effect=AssertionError('Core HTTP forbidden'))
         self.http.start();self.addCleanup(self.http.stop)
 
     def make_home(self,path,sid,pid):
@@ -119,7 +119,7 @@ class HeadlessTests(unittest.TestCase):
         before_todo = (home / 'TODO.md').read_bytes()
         before_mail = sorted((home / 'mailbox').glob('*'))
         before_notices = sorted((home / 'notices').glob('*'))
-        with patch.object(paos, '_read_orient_inputs',
+        with patch("paos_cli_entry._read_orient_inputs",
                           side_effect=AssertionError('summary path must not be called')):
             result = self.call('orient', '3002', '3002-s001', '--read')[1]
         documents = {item['key']: item for item in result['recovery']['documents']}
@@ -247,7 +247,7 @@ class HeadlessTests(unittest.TestCase):
         self.assertFalse((rooter/'private-data/contact/native-targets.json').exists())
         self.assertNotIn('project_id',result['target'])
         self.assertEqual(self.call('wake','status','rooter','rooter-001')[1]['agent_id'],'rooter-001')
-        with patch.object(paos,'_inject_from_contact_store',return_value={'accepted':True}) as inject:
+        with patch("paos_cli_wake._inject_from_contact_store",return_value={'accepted':True}) as inject:
             paos._remind_via_native(root=self.vault,project={},agent_id='rooter-001',
                 message_id='fixture',sender_id='3002-s001',subject='安装接续',installation_path=self.install)
         self.assertEqual(inject.call_args.args[0],rooter)
@@ -354,13 +354,13 @@ class HeadlessTests(unittest.TestCase):
         self.assertFalse(list((home/'notices'/'.read').glob('*.json')))
 
     def test_reminder_replay_never_submits_twice(self):
-        with patch.object(paos,'_remind_via_native',return_value={'agent_id':'3002-s002','state':'accepted','accepted':True}) as inject:
+        with patch("paos_cli_wake._remind_via_native",return_value={'agent_id':'3002-s002','state':'accepted','accepted':True}) as inject:
             self.send('mail-remind-001','--remind')
             self.send('mail-remind-001','--remind')
             self.assertEqual(inject.call_count,1)
 
     def test_uncertain_reminder_keeps_mail_and_no_replay(self):
-        with patch.object(paos,'_remind_via_native',return_value={'agent_id':'3002-s002','state':'delivery_uncertain','accepted':None,'retry':False}) as inject:
+        with patch("paos_cli_wake._remind_via_native",return_value={'agent_id':'3002-s002','state':'delivery_uncertain','accepted':None,'retry':False}) as inject:
             first=self.send('mail-unknown-001','--remind')
             self.send('mail-unknown-001','--remind')
             self.assertEqual(inject.call_count,1)
@@ -519,7 +519,7 @@ class HeadlessTests(unittest.TestCase):
 
         args = ("agent", "send", "3002", "--to", staff, "--subject", "跨项目提醒",
                 "--body", "邮件正文标记", "--message-id", message_id, "--remind")
-        with patch.object(runtime_injection, "_request", side_effect=sidecar) as request:
+        with patch.object(base, "request", side_effect=sidecar) as request:
             result = self.call(*args)[1]
             self.call(*args)
         self.assertEqual(request.call_count, 1)
@@ -866,9 +866,8 @@ class HeadlessTests(unittest.TestCase):
         self.call('agent', 'send', '3002', '--to', 'S841', '--subject', 'first',
                   '--message-id', 'first-contact', '--body', 'original')
         self.assertFalse(list((home / 'mailbox').glob('*.md')))
-        # The System kit adds only its README. Notices still live exclusively in SQLite.
-        expected = ['README.md'] if (Path(__file__).resolve().parents[2] / 'Project-Template').is_dir() else []
-        self.assertEqual([f.name for f in (home / 'notices').glob('*.md')], expected)
+        # Onboarding is shared. Mail and notices stay in the recipient store.
+        self.assertFalse(list((home / 'notices').glob('*.md')))
         self.assertIn('original', self.call('mail', 'read', '3002', 'S841', 'first-contact')[1]['markdown'])
         notice = self.call('attention', 'source-status', '3002', 'S841',
                            '--source-kind', 'mail', '--source-ref', 'first-contact')[1]['notice']
@@ -892,8 +891,8 @@ class HeadlessTests(unittest.TestCase):
                   '--subject', 'subject', '--body', 'first')
         self.assertFalse(list((home / 'mailbox').glob('*.md')))
         if (Path(__file__).resolve().parents[2] / 'Project-Template').is_dir():
-            for name in ('contact.py', 'STATUS.md', 'CONTACT.md', 'notices/antigravity.py', 'notices/README.md'):
-                self.assertTrue((home / name).is_file(), name)
+            self.assertFalse(list(home.rglob('*.py')))
+            self.assertEqual(sorted(p.name for p in home.rglob('*.md')), ['ENTRY.md', 'TODO.md'])
             self.assertIn('ONBOARD', (home / 'TODO.md').read_text(encoding='utf8'))
         self.assertFalse(list((home / 'notices').glob('notice-*.md')))
         self.assertIn('first', self.call('mail', 'read', '3003', 'S842', 'first-in-project')[1]['markdown'])

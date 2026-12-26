@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "code" / "personal-agent-os" / "scripts"))
+sys.path.insert(0, str(ROOT / "code" / "paoe" / "scripts"))
 
 import test_headless
 from paos_todo import render_todo

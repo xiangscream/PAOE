@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/paoe/scripts"))
 from paos_phase_stop import executable_tasks, on_stop
 from paos_todo import parse_todo, render_todo
 

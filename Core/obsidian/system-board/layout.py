@@ -7,8 +7,23 @@ from pathlib import Path
 import tempfile
 from contextlib import contextmanager
 
-FILE = Path(__file__).with_name('layout.json')
-HIGHLIGHT = Path(__file__).with_name('highlight.json')
+def state_dir(data_root: Path) -> Path:
+    """Keep view state with this installation. Never write the old plugin files."""
+    folder = data_root / 'runtime' / 'system-board'
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ('layout.json', 'highlight.json'):
+        source = Path(__file__).with_name(name)
+        target = folder / name
+        if target.exists() or not source.is_file():
+            continue
+        saved = source.read_bytes()
+        try:
+            with target.open('xb') as output:
+                output.write(saved)
+        except FileExistsError:
+            # Another view may have already restored or moved the node.
+            continue
+    return folder
 
 
 @contextmanager
@@ -25,11 +40,11 @@ def editing(path):
         yield
 
 
-def layout(path=FILE):
+def layout(path: Path):
     return json.loads(path.read_text('utf8')) if path.exists() else {}
 
 
-def patch(measured=None, move=None, path=FILE):
+def patch(measured=None, move=None, *, path: Path):
     """A late measurement may update size, never another writer's coordinates."""
     with editing(path):
         nodes = layout(path)
@@ -50,9 +65,8 @@ def patch(measured=None, move=None, path=FILE):
         return nodes
 
 
-def highlight(nodes=(), note='', clear=False, path=None):
+def highlight(nodes=(), note='', clear=False, *, path: Path):
     """Write or clear the local highlight signal without touching layout or tasks."""
-    path = HIGHLIGHT if path is None else Path(path)
     if clear:
         if nodes or note:
             raise ValueError('highlight --clear 不能同时指定节点或备注')
@@ -88,6 +102,8 @@ def near(nodes, key):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--installation-file',type=Path,
+                        default=Path(os.environ.get('PAOS_INSTALLATION_FILE',Path.home()/'.paos/installation.json')))
     commands=parser.add_subparsers(dest='action',required=True)
     commands.add_parser('layout').add_argument('--near')
     move=commands.add_parser('place')
@@ -99,14 +115,17 @@ if __name__ == '__main__':
     mark.add_argument('--note', default='')
     mark.add_argument('--clear', action='store_true')
     args=parser.parse_args()
+    install=json.loads(args.installation_file.read_text('utf-8-sig'))
+    folder=state_dir(Path(install['data_root']).expanduser())
+    positions=folder/'layout.json'
     if args.action=='layout':
-        rows=layout()
+        rows=layout(positions)
         result=near(rows,args.near) if args.near else rows
     elif args.action=='place':
-        result=patch(move=(args.node,args.x,args.y))[args.node]
+        result=patch(move=(args.node,args.x,args.y),path=positions)[args.node]
     else:
         try:
-            result=highlight(args.nodes,args.note,args.clear)
+            result=highlight(args.nodes,args.note,args.clear,path=folder/'highlight.json')
         except ValueError as e:
             parser.error(str(e))
     print(json.dumps(result,ensure_ascii=False))

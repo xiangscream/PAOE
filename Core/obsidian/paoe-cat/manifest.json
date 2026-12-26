@@ -1,0 +1,9 @@
+{
+  "id": "paoe-cat",
+  "name": "PAOE CAT 圆桌",
+  "version": "0.4.0",
+  "minAppVersion": "1.8.0",
+  "isDesktopOnly": true,
+  "author": "PAOE",
+  "description": "独立圆桌：查看房间、读原房并发言，不依赖画板。"
+}

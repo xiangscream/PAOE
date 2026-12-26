@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Wake receiver">
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#12233a"/>
+  <circle cx="76" cy="132" r="13" fill="#7fd1ff"/>
+  <path d="M104 104a40 40 0 0 1 0 56" fill="none" stroke="#7fd1ff" stroke-width="12" stroke-linecap="round"/>
+  <path d="M136 80a76 76 0 0 1 0 104" fill="none" stroke="#4fa8e0" stroke-width="12" stroke-linecap="round" opacity="0.85"/>
+  <path d="M168 56a112 112 0 0 1 0 152" fill="none" stroke="#2f7fb8" stroke-width="12" stroke-linecap="round" opacity="0.6"/>
+</svg>

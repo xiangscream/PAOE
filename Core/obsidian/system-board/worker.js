@@ -2,8 +2,11 @@ const {spawn}=require('child_process')
 
 // One pipe per visible view. IDs let panel, graph and presence reads overlap.
 // Only explicit submissions invoke mail or feedback. Never replay a failed request.
-module.exports=function openReader(script){
- const child=spawn('python',['-B','-X','utf8',script,'--serve'],{windowsHide:true})
+module.exports=function openReader(script,core){
+ // Only the child gets this installation. Other vault windows share the host.
+ const child=spawn(core.python,['-B','-X','utf8',script,'--serve'],{
+   windowsHide:true,env:{...process.env,PAOS_INSTALLATION_FILE:core.installation}
+ })
  const pending=new Map()
  let seq=0,buffer='',diagnostic='',ended
  function close(reason=Error('画板读取已停止')){

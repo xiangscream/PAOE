@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 
-SOURCE = Path(__file__).resolve().parents[1] / "code/personal-agent-os"
+SOURCE = Path(__file__).resolve().parents[1] / "code/paoe"
 sys.path.insert(0, str(SOURCE / "scripts"))
 from paos_todo import render_todo, update_todo_current
 

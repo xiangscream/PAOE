@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateContact } from '../code/personal-agent-os/adapters/opencode/index.mjs'
+import { validateContact } from '../code/paoe/adapters/opencode/index.mjs'
 
 const target = { project: '3004', home: 'S042' }
 const base = { configured: true, runtime: 'opencode', native_session_id: 'ses_ok' }
@@ -28,7 +28,7 @@ test('wrong session and runtime are rejected', () => {
 })
 
 test('native execution pairs survive fast endings, interruption and model failure without CAT', async () => {
-  const { executionPresence } = await import('../code/personal-agent-os/adapters/opencode/index.mjs')
+  const { executionPresence } = await import('../code/paoe/adapters/opencode/index.mjs')
   const calls = []
   const core = { presence: async (...args) => { calls.push(args) } }
   const state = { target }

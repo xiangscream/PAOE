@@ -18,6 +18,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify file-backed Portable
-        run: python code/personal-agent-os/scripts/verify.py
-      - name: Check optional board display helpers
-        run: node --test tests/board-ui.test.mjs
+        run: python code/paoe/scripts/verify.py
+      - name: Check the reference catalog in the shipped plugin
+        run: node tests/system-board/methods.cjs

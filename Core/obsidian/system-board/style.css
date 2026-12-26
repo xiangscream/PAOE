@@ -29,6 +29,7 @@ nav button[aria-pressed=true]{background:#171717;color:white}
 .ops button{padding:0;min-width:0}
 .ops{margin-top:6px!important}
 .node .detail{max-height:430px;overflow:auto;overscroll-behavior:contain}
+.entry.linked-task .meta{background:#ffdf87;color:#171717;padding:3px 6px;overflow-wrap:anywhere}
 .node .detail button{padding:4px 0;justify-content:flex-start;text-align:left;overflow-wrap:anywhere;text-decoration:underline;margin-right:12px}
 .detail p{font-size:15px}
 .entry small{color:#ddd}
@@ -53,6 +54,10 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .panel .reading{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .panel .reading>details{flex:none;max-height:42%;padding:0;overflow:auto;overscroll-behavior:contain}
 .panel .reading>details>summary{position:sticky;top:0;background:white;z-index:1;padding:10px 20px}
+.reading>details>summary:has(.jumps){line-height:32px;border-bottom:1px solid #eee}
+.jumps:not([hidden]){float:right;display:flex;align-items:center;gap:4px;font-size:13px}
+.jumps select{max-width:min(15cqw,155px);text-overflow:ellipsis}
+.jumps button{padding:0 5px;text-decoration:underline;text-underline-offset:4px}
 .panel .reading>details>div{padding:0 20px 16px;overflow-wrap:anywhere;line-height:1.7}
 .panel .reading>article{flex:none;min-height:0;overflow:visible}
 .panel .reading>.comment{flex:none;margin:20px}
@@ -97,7 +102,8 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .alert:empty{display:none}
 @container (max-width:700px){header,footer{gap:3px;padding:4px 8px}nav{gap:0}button{padding:0 5px}.panel.wide{width:100%}.hint{display:none}.panel article{padding:12px}.panel .reading>.comment{margin:16px 12px 20px}}
 .comment{margin:20px 0;border-top:2px solid #171717}
-.comment input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
+.cat-notice{margin:8px 0;font-size:13px}
+:is(.cat-notice,.comment) input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
 .comment .row{flex-wrap:wrap;gap:6px;justify-content:flex-end;margin:10px 0}
 .comment textarea{margin-top:8px}
 .comment .primary{background:#171717;color:white}
@@ -134,7 +140,8 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .intent .turn:last-child{border-color:transparent;padding-bottom:0}
 .intent .turn h3{position:relative;font-size:16px;margin:0 0 8px}
 .intent .turn h3:first-child:before{content:"";position:absolute;left:-29px;top:.6em;width:7px;height:7px;border:1px solid #333;border-radius:50%;background:white}
-.intent .turn:last-child h3:first-child:before{background:#222}
+.intent .story:not(:has([data-record])) .turn:last-child h3:first-child:before,
+.intent .turn[data-record]:not(:has(~ [data-record])) h3:first-child:before{background:#222}
 .intent blockquote.line{font-weight:550;border:0;border-left:2px solid #444;padding:2px 0 2px 14px;margin:8px 0;white-space:pre-wrap}
 .intent .turn p.line{margin:7px 0 0;color:#454545}
 .intent+.intent{border-top:1px solid #ddd;padding-top:20px}

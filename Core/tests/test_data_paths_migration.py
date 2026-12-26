@@ -10,7 +10,7 @@ from unittest.mock import patch
 import subprocess
 
 PACKAGE = Path(__file__).resolve().parents[1]
-SCRIPTS = PACKAGE / "code/personal-agent-os/scripts"
+SCRIPTS = PACKAGE / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_data_paths import (
     contact_store_path, mail_dispatch_db_path, mail_dispatch_dir, project_scope, ui_board_path,
@@ -36,7 +36,7 @@ class DataMigrationTests(unittest.TestCase):
         self.rooter = self.base / "rooter"
         self.rooter.mkdir()
         write_installation_descriptor(
-            self.install, source_root=str(PACKAGE / "code/personal-agent-os"),
+            self.install, source_root=str(PACKAGE / "code/paoe"),
             data_root=str(self.data), library_roots_config=str(self.base / "libs.json"),
             rooter_home=str(self.rooter))
         self.registry = ProjectRegistry(self.install)

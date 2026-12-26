@@ -8,7 +8,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/paoe/scripts'))
 import test_history_archive as fixtures
 from paos_mint import MintRunner, arrange, cat_event, ledger
 from paos_wake_delivery import deliver as deliver_reminder
@@ -159,7 +159,7 @@ class MintTests(unittest.TestCase):
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text(json.dumps({self.ident: {'runtime': 'codex', 'session_id': 'session-one'}}),
                          encoding='utf-8')
-        scripts = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+        scripts = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
         def invoke(*args):
             return subprocess.run([sys.executable, '-B', '-X', 'utf8', str(scripts / 'paos.py'),
                 '--installation-file', str(self.f.install), '--json', 'mint', 'presence', self.ident,
@@ -723,7 +723,7 @@ class MintTests(unittest.TestCase):
         target = {"runtime": "opencode", "session_id": "test-session", "stop_file": str(stop)}
         self.point()
         with patch("paos_mint.load_native_targets", return_value={self.ident: target}), \
-             patch("runtime_injection._opencode") as native:
+             patch("runtime_transports.opencode.send") as native:
             row, = MintRunner(self.f.install).step(self.now)
         native.assert_not_called()
         self.assertEqual(row["receipt"]["reason"], "stopped")
@@ -830,7 +830,7 @@ def wake(*args):
     return {'accepted': False}
 MintRunner(Path(sys.argv[2]), wake=wake).step(datetime(2030,1,1,tzinfo=timezone.utc))
 '''
-        scripts = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+        scripts = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
         for state, waiting, count in [('doing', '', 1), ('waiting', 'Owner', 1),
                                       ('doing', '', 2), ('doing', '', 2)]:
             doc = read_todo(self.path / 'TODO.md')
@@ -868,7 +868,7 @@ def wake(*args):
     return {'accepted': False}
 MintRunner(Path(sys.argv[2]), wake=wake).step(datetime(2030,1,1,tzinfo=timezone.utc), request_id=sys.argv[4])
 '''
-        scripts = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+        scripts = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
         for request in ('', 'A', 'B', 'A'):
             result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', program, str(scripts),
                 str(self.f.install), str(counter), request], capture_output=True, text=True, encoding='utf-8', timeout=20)
@@ -915,14 +915,15 @@ def submit(*args, **kwargs):
     with Path(sys.argv[3]).open('a', encoding='utf-8') as stream:
         stream.write('submitted\\n')
     return {'accepted':True}
-paos.native_inject=submit
+import paos_cli_wake
+paos_cli_wake.native_inject=submit
 installation=Path(sys.argv[2])
 project=ProjectRegistry(installation).read('3002')
 print(json.dumps(paos._remind_via_native(root=Path(project['root_path']), project=project,
     agent_id='3002-s002', message_id='PAUSED-DELIVERY', sender_id='3002-s001',
     subject='Actual explicit input', installation_path=installation)))
 '''
-        scripts = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+        scripts = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
         for n in (1, 2):
             result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', program, str(scripts),
                 str(self.f.install), str(calls)], capture_output=True, text=True, encoding='utf-8', timeout=20)
@@ -977,7 +978,7 @@ class MintObserverTests(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         numbers = f.root / 'numbers.json'
         numbers.write_text('{}', encoding='utf-8')
-        write_installation_descriptor(f.install, source_root=str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os'),
+        write_installation_descriptor(f.install, source_root=str(Path(__file__).resolve().parents[1] / 'code/paoe'),
             data_root=str(f.data), library_roots_config=str(f.root / 'libraries.json'),
             rooter_home=str(f.rooter), agent_numbers_config=str(numbers))
         project_home = f.project / 'Workstations/S031'

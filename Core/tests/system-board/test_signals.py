@@ -9,8 +9,7 @@ import unittest
 from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(CORE / "tests/board"))
-from verify import fixture
+from vault_fixture import fixture
 sys.path.insert(0, str(CORE / "obsidian/system-board"))
 
 
@@ -23,9 +22,7 @@ class BoardSignalTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = fixture(Path(temp.name))
         from reader import Reader
-        from reader import layout
         self.Reader = Reader
-        self.layout = layout
         self.reader = Reader(self.root / ".paos/installation.json")
         self.a = self.root / "项目 2101"
 
@@ -131,8 +128,7 @@ class BoardSignalTests(unittest.TestCase):
             version=r.preview(target)["version"], kind="意见",
             tasks=[], text="保留原话", to=["S902"], notify=[], target=target,
         )
-        with patch.object(self.layout, "FILE", self.root / "layout.json"), \
-                patch.object(r.signals, "annotation", side_effect=OSError("disk full")):
+        with patch.object(r.signals, "annotation", side_effect=OSError("disk full")):
             result = r.request("feedback", op)
         self.assertEqual(result["deliveries"][0]["state"], "delivered")
         self.assertIn("信号日志未写入", result["signal_error"])
@@ -150,8 +146,7 @@ class BoardSignalTests(unittest.TestCase):
             tasks=["S901/copy"], text="保留转弯\n不要提前切镜",
             to=["S902"], notify=[], target=target,
         )
-        with patch.object(self.layout, "FILE", self.root / "layout.json"):
-            r.request("feedback", op)
+        r.request("feedback", op)
         events = r.signals.read()["events"]
         self.assertEqual(len(events), 1)
         item = events[0]
@@ -171,8 +166,7 @@ class BoardSignalTests(unittest.TestCase):
             op, id="board-" + "b" * 32, kind="撤回意见",
             previous=op["id"], text="暂缓修改，保留开场", to=[], tasks=[],
         )
-        with patch.object(self.layout, "FILE", self.root / "layout.json"):
-            r.request("feedback", withdraw)
+        r.request("feedback", withdraw)
         events = r.signals.read(after=item["seq"])["events"]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["annotation_kind"], "撤回意见")

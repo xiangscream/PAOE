@@ -15,7 +15,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import test_codex_context_hook as fixture_module
 import paos_codex_hook_install as install
 
-SCRIPTS = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+SCRIPTS = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
 
 
 def breakaway_restriction():
@@ -145,6 +145,75 @@ class SelectedHookTests(unittest.TestCase):
                     dict(hook_event_name='UserPromptSubmit', session_id=session, prompt='private'),
                     dict(hook_event_name='Stop', session_id=session, turn_id='turn-one', stop_hook_active=False)]
 
+    def test_new_profile_opt_in_review_upgrade_and_exact_removal(self):
+        self.hooks.unlink()
+        config = self.hooks.with_name("config.toml")
+        original = b'[hooks.state]\n'
+        config.write_bytes(original)
+        with self.assertRaises(FileNotFoundError):
+            self.prepare()
+        result = install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install,
+                                 first_install=True)
+        self.assertTrue(result['trust_review_required'])
+        self.assertFalse(self.hooks.exists())
+        install.apply(self.packet)
+        first = self.hooks.read_bytes()
+        hooks = json.loads(first)
+        self.assertEqual(set(hooks['hooks']), {'SessionStart', 'UserPromptSubmit'})
+        self.assertEqual(self.invoke(hooks, self.events('another')[0]), [{}])
+        self.fixture.stop.touch()
+        self.assertIn('STOP', str(self.invoke(hooks, self.events('own-session')[0])))
+        second = self.root / 'next'
+        install.prepare(self.hooks, second, ['own-session', 's052-example'], self.fixture.install,
+                        upgrade_from=self.packet)
+        install.apply(second)
+        self.assertEqual(len(json.loads(self.hooks.read_bytes())['hooks']['SessionStart']), 1)
+        install.apply(second, restore=True)
+        self.assertEqual(self.hooks.read_bytes(), first)
+        install.apply(self.packet, restore=True)
+        self.assertFalse(self.hooks.exists())
+        self.assertEqual(config.read_bytes(), original)
+
+    def test_new_profile_preserves_existing_bytes_and_rejects_legacy(self):
+        with self.assertRaises(ValueError):
+            install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install,
+                            first_install=True)
+        for index, config in enumerate(({}, {'hooks': {'Stop': self.original['hooks']['Stop']}})):
+            original = json.dumps(config).encode() + b'\r\n'
+            self.hooks.write_bytes(original)
+            packet = self.root / f'first-{index}'
+            install.prepare(self.hooks, packet, ['own-session'], self.fixture.install, first_install=True)
+            install.apply(packet)
+            self.assertEqual(json.loads(self.hooks.read_bytes())['hooks'].get('Stop'),
+                             config.get('hooks', {}).get('Stop'))
+            install.apply(packet, restore=True)
+            self.assertEqual(self.hooks.read_bytes(), original)
+
+    def test_new_profile_never_overwrites_an_intervening_file_or_edit(self):
+        self.hooks.unlink()
+        install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install, first_install=True)
+        self.hooks.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            install.apply(self.packet)
+        self.assertEqual(self.hooks.read_bytes(), b'{}')
+        self.hooks.unlink()
+        install.apply(self.packet)
+        edited = self.hooks.read_bytes() + b'\n'
+        self.hooks.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            install.apply(self.packet, restore=True)
+        self.assertEqual(self.hooks.read_bytes(), edited)
+
+    def test_reconnect_before_apply_requires_regenerating_the_packet(self):
+        self.hooks.write_bytes(b'{}')
+        install.prepare(self.hooks, self.packet, ['own-session'], self.fixture.install, first_install=True)
+        descriptor = json.loads(self.fixture.install.read_bytes())
+        descriptor['source_root'] = str(self.root / 'another checkout')
+        self.fixture.install.write_bytes(install.encode(descriptor))
+        with self.assertRaisesRegex(ValueError, 'source_root'):
+            install.apply(self.packet)
+        self.assertEqual(self.hooks.read_bytes(), b'{}')
+
     def test_before_after_restore_selected_and_other_sessions(self):
         selected_before = [self.invoke(self.original, e) for e in self.events('own-session')]
         log = self.fixture.runtime.with_name('runtime.json.lifecycle.jsonl')
@@ -193,14 +262,37 @@ class SelectedHookTests(unittest.TestCase):
         candidate = json.loads((self.packet / 'candidate.json').read_bytes())
         self.fixture.stop.write_text('Human STOP')
         for event in self.events('own-session')[:4]:
-            active = [r for r in self.invoke(candidate, event) if 'continue' in r]
+            results = self.invoke(candidate, event)
+            self.assertFalse(any('continue' in r for r in results))
+            active = [r for r in results if 'STOP' in r.get('hookSpecificOutput', {}).get('additionalContext', '')]
             self.assertEqual(len(active), 1)
-            self.assertFalse(active[0]['continue'])
-            self.assertIn('STOP', active[0]['stopReason'])
+            self.assertNotIn('continue', active[0])
+            self.assertIn('STOP', active[0]['hookSpecificOutput']['additionalContext'])
         self.fixture.stop.unlink()
         self.env['CODEX_THREAD_ID'] = 'different-owner'
         active = [r for r in self.invoke(candidate, self.events('own-session')[0]) if 'continue' in r]
         self.assertFalse(active[0]['continue'])
+
+    def test_selected_timeout_warns_on_read_without_requesting_a_continuation(self):
+        import io
+        from types import SimpleNamespace
+        import paos_codex_selected_hook as router
+
+        for event in self.events('own-session'):
+            with self.subTest(event=event['hook_event_name']):
+                output = io.BytesIO()
+                with patch.object(sys, 'argv', ['router', '--session', 'own-session',
+                                               '--installation-file', str(self.fixture.install)]), \
+                     patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode()))), \
+                     patch.object(sys, 'stdout', SimpleNamespace(buffer=output)), \
+                     patch.object(router.subprocess, 'run', side_effect=subprocess.TimeoutExpired('read', 25)):
+                    self.assertEqual(router.main(), 0)
+                response = json.loads(output.getvalue())
+                if event['hook_event_name'] == 'Stop':
+                    self.assertFalse(response['continue'])
+                else:
+                    self.assertNotIn('continue', response)
+                    self.assertIn('未能启动或读完', response['hookSpecificOutput']['additionalContext'])
 
     def test_unreviewed_append_preserves_trusted_definitions_and_positions(self):
         self.prepare()
@@ -329,24 +421,12 @@ class SelectedHookTests(unittest.TestCase):
                 stop_windows_instance(pid, process['identity'])
         self.addCleanup(dispose)
         [first] = self.invoke(candidate, self.events('own-session')[0])
-        self.assertIn('receiver_prepare_started: S010 PID ', first['systemMessage'])
-        pid = int(re.search(r'PID (\d+)', first['systemMessage'])[1])
-
-        def wait_ready(expected_pid, runtime_file=self.fixture.runtime):
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if runtime_file.is_file():
-                    try:
-                        value = json.loads(runtime_file.read_bytes())
-                    except json.JSONDecodeError:
-                        pass  # Exclusive publication is still being written by the child.
-                    else:
-                        if value['pid'] == expected_pid:
-                            return value
-                time.sleep(0.02)
-            self.fail('Isolated receiver did not publish readiness')
-
-        runtime = wait_ready(pid)
+        self.assertNotIn('systemMessage', first)
+        self.assertIn('Original entry', first['hookSpecificOutput']['additionalContext'])
+        # When automatic startup returns, the selected receiver has published its record.
+        # Do not wait on a file: an early success must fail this assertion.
+        runtime = json.loads(self.fixture.runtime.read_bytes())
+        pid = runtime['pid']
         self.assertEqual(runtime['pid'], pid)
         self.assertEqual(runtime['session_id'], 'own-session')
         status = build_opener(ProxyHandler({})).open(Request(
@@ -358,7 +438,7 @@ class SelectedHookTests(unittest.TestCase):
         original = self.fixture.runtime.read_bytes()
         for event in self.events('own-session')[1:4]:
             [result] = self.invoke(candidate, event)
-            self.assertIn(f'receiver_prepare_reused: S010 PID {pid}', result['systemMessage'])
+            self.assertNotIn('systemMessage', result)
             self.assertNotIn('[PAOE 接收器]', result['hookSpecificOutput']['additionalContext'])
         self.assertEqual(self.fixture.runtime.read_bytes(), original)
         self.assertNotIn('CODEX_THREAD_ID', self.env)
@@ -367,9 +447,11 @@ class SelectedHookTests(unittest.TestCase):
         publisher_runtime = Path(contacts['S052']['extension']['receiver_runtime_file'])
         self.addCleanup(dispose, None, publisher_runtime, Path(contacts['S052']['stop_file']))
         [publisher] = self.invoke(candidate, self.events('s052-example')[1])
-        self.assertIn('receiver_prepare_started: S052 PID ', publisher['systemMessage'])
-        publisher_pid = int(re.search(r'PID (\d+)', publisher['systemMessage'])[1])
-        wait_ready(publisher_pid, publisher_runtime)
+        self.assertNotIn('systemMessage', publisher)
+        self.assertTrue(publisher_runtime.is_file())
+        self.assertFalse(list(self.root.rglob('*.prepare-*')))
+        logs = (self.fixture.data / 'logs/codex-start').glob('*.stderr.log')
+        self.assertEqual({p.name for p in logs}, {'S010.stderr.log','S052.stderr.log'})
         self.assertEqual(self.fixture.runtime.read_bytes(), original)
         request = Request(runtime['endpoint'] + '/send', method='POST',
                           headers={'Authorization': 'Bearer ' + runtime['token'], 'Content-Type': 'application/json'},
@@ -382,7 +464,7 @@ class SelectedHookTests(unittest.TestCase):
         self.assertTrue(status_body['application_transport'])
         self.assertEqual(self.fixture.runtime.read_bytes(), original)
         [resumed] = self.invoke(candidate, self.events('own-session')[1])
-        self.assertIn(f'receiver_prepare_reused: S010 PID {pid}', resumed['systemMessage'])
+        self.assertNotIn('systemMessage', resumed)
         self.env['CODEX_THREAD_ID'] = 'another-owner'
         [result] = self.invoke(candidate, self.events('own-session')[1])
         self.assertFalse(result['continue'])

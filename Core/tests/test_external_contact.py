@@ -81,7 +81,7 @@ class ExternalContactTests(TestCase):
 
     def test_send_and_notify_reuse_the_same_mail_request_in_all_orders(self):
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as sender, \
-                patch.object(paos, "native_inject", side_effect=AssertionError("duplicate wake")):
+                patch("paos_cli_wake.native_inject", side_effect=AssertionError("duplicate wake")):
             for first in ("send", "notify"):
                 if first == "notify":
                     self.send(first)
@@ -167,6 +167,24 @@ class ExternalContactTests(TestCase):
         status = self.f.call("wake", "status", "rooter", "rooter-001",
                              "--request-id", result["remind"]["request_id"])[1]
         self.assertEqual(status["recent_deliveries"][0]["request_id"], result["remind"]["request_id"])
+
+    def test_shared_entry_preserves_grants_and_replay_without_local_script(self):
+        from paos_contact_entry import main
+
+        def shared(args):
+            return main(["--installation-file", str(self.f.install), "--home", self.sid, *args])
+
+        before = self.call(["status"])
+        first = self.send("shared-replay")
+        launcher = self.home / "contact.py"
+        launcher.unlink()
+        self.assertEqual(self.call(["status"], main=shared)["home"], before["home"])
+        self.assertEqual(self.send("shared-replay", main=shared)["result"]["message_id"],
+                         first["result"]["message_id"])
+        self.set_grant(targets=["rooter:rooter-001"])
+        denied = self.send("forbidden", main=shared, status=2)
+        self.assertEqual(denied["state"], "rejected")
+        self.assertFalse(launcher.exists())
 
     def test_generated_contact_keeps_status_and_prepare_removes_wake(self):
         status = self.call(["status"])

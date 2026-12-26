@@ -31,14 +31,14 @@ flowchart LR
 
 | 目录 | 内容 |
 | --- | --- |
-| `Core/` | 程序、机器配置、Project Registry。实现文件在维护或开发时查阅。 |
+| `.obsidian/plugins/` | 主体和可选插件的程序。运行数据、项目登记与会话地址留在库外。 |
 | `rooter/` | README 是公共入口；ENTRY、TODO、Mail、Notice、Contact 与 Records 属于每机实例。 |
 | `Guide/` | 按需专题操作说明；公共运行正文唯一编辑母本是 `Project-Template/AGENTS.md`。 |
 | `Project-Template/` | 新项目库母版；实际项目在各自目录登记。 |
 | `CAT/` | 聊天室入口；服务与房间按本机实际配置。 |
 | `Learning/` | 学习路线与个人笔记。 |
 
-根目录五页负责日常阅读；实体目录各自保存原件。历史备份集中在 `.backups/`。
+从 [HOME](HOME.md) 进入各页。历史备份留在库外。
 
 ## 一份事实放在哪里
 

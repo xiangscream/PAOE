@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -31,9 +32,9 @@ def validate_path(name: str) -> None:
         raise ValueError(f'private/generated path is tracked: {name}')
     if name.startswith(('Core/config/local/', 'Core/data/', 'rooter/')) and name != 'rooter/README.md':
         raise ValueError(f'machine state is tracked: {name}')
-    if name.startswith('Core/obsidian/paoe-board-readonly/') and path.name in {
+    if name.startswith('Core/obsidian/') and path.name in {
             'data.json', 'workspace.json', 'installation.json', 'library-roots.json'}:
-        raise ValueError(f'project board settings are local: {name}')
+        raise ValueError(f'plugin settings are local: {name}')
     if name.startswith('Core/obsidian/system-board/') and (
             path.name in {'layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json'} or 'legacy-windows' in path.parts):
         raise ValueError(f'System board layout and migration records belong to this machine: {name}')
@@ -44,39 +45,30 @@ def validate_path(name: str) -> None:
 # Exact, reviewed examples only; no directory-wide Core exception.
 # Split drive literals keep this table from being mistaken for deployed paths.
 EXAMPLE_PATHS = {
-    # Minified conditional before the file extension regexp in the board reader.
-    'Core/obsidian/paoe-board-readonly/main.js': {'P:' + r'/\.'},
-    'Core/code/personal-agent-os/adapters/opencode/README.md': {
-        'D:' + '/path/to/paired/Core/code/personal-agent-os/adapters/opencode',
-        'D:' + '/path/to/installation.selected.json'},
-    'Core/code/personal-agent-os/docs/CODEX-SELECTED-HOOK.md': {
+    'Core/code/paoe/docs/CODEX-SELECTED-HOOK.md': {
         'C:' + '/Users/' + 'USER/.codex/hooks.json',
         'D:' + '/review/codex-selected', 'D:' + '/review/installation.selected.json',
         'D:' + '/review/codex-global', 'D:' + '/review/installation.global.json',
         'D:' + '/review/codex-selected/configuration'},
-    'Core/code/personal-agent-os/docs/CONTENT-WATCH.md': {'C:' + '/path/installation.json'},
-    'Core/obsidian/types/obsidian.d.ts': {
-        'C:' + '/Users/' + 'John/Documents/ObsidianVault/foo/bar.md',
-        'C:' + r'\Users\John\Documents\ObsidianVault\foo\bar.md'},
-    'Core/front/ui/tests/markdown.test.ts': {'C:' + '/example/Doc.md'},
-    'Core/code/personal-agent-os/docs/RUNTIME-INJECTION.md': {
+    'Core/code/paoe/docs/CONTENT-WATCH.md': {'C:' + '/path/installation.json'},
+    'Core/code/paoe/docs/RUNTIME-INJECTION.md': {
         'C:' + '/path/to/product-authorized-extension/.runtime.json',
         'C:' + '/原目标的STOP路径', 'C:' + '/实际Python/python.exe',
         'C:' + '/本机私有目录/opencode-server-auth.json'},
-    'Core/code/personal-agent-os/scripts/paos_cat_relay_windows.py': {
+    'Core/code/paoe/scripts/paos_cat_relay_windows.py': {
         'C:' + '/path', 'C:' + r'\Windows\System32\wsl.exe', 'C:' + r'\\path'},
-    'Core/code/personal-agent-os/scripts/paos_library.py': {'C:' + '/...'},
-    'Core/code/personal-agent-os/scripts/paos_workstation.py': {
+    'Core/code/paoe/scripts/paos_library.py': {'C:' + '/...'},
+    'Core/code/paoe/scripts/paos_workstation.py': {
         'C:' + '//...', 'C:' + '/…', 'C:' + r'\...'},
-    'Core/code/personal-agent-os/scripts/tests/test_codex_session_start_guard.py': {
+    'Core/code/paoe/scripts/tests/test_codex_session_start_guard.py': {
         'C:' + '/PAOS/receiver/runtime.json', 'C:' + '/Python/python.exe', 'C:' + r'\\PAOS\\receiver\\STOP'},
-    'Core/code/personal-agent-os/scripts/tests/test_codex_windows_execution.py': {
+    'Core/code/paoe/scripts/tests/test_codex_windows_execution.py': {
         'C:' + '/Python/python.exe', 'C:' + '/private/runtime.json',
         'C:' + '/安装目录/paos', 'C:' + r'\\安装目录\\paos\\scripts\\runtime_injection.py'},
-    'Core/code/personal-agent-os/scripts/tests/test_opencode_v2_injection.py': {
+    'Core/code/paoe/scripts/tests/test_opencode_v2_injection.py': {
         'C:' + '/PAOS', 'C:' + '/Python/python.exe', 'C:' + '/private/opencode-auth.json',
         'C:' + '/work', 'C:' + '/工作区'},
-    'Core/code/personal-agent-os/scripts/wakeup_native/workbuddy_extension/test.cjs': {
+    'Core/code/paoe/scripts/wakeup_native/workbuddy_extension/test.cjs': {
         'D:' + '/work/WorkBuddy/resources/app.asar.unpacked/main/preload/fork-preload.cjs'},
     'Core/tests/test_stage1_entry.py': {'C:' + '/Users/' + 'remo', '/home/' + 'remo'},
 }
@@ -111,6 +103,7 @@ def collect(ref: str):
     commit = git('rev-parse', '--verify', ref + '^{commit}').decode().strip()
     payload = {}
     modes = {}
+    objects = []
     for row in git('ls-tree', '-r', '-z', commit).split(b'\0'):
         if not row:
             continue
@@ -120,11 +113,18 @@ def collect(ref: str):
         validate_path(name)
         if kind != 'blob' or mode not in {'100644', '100755'}:
             raise ValueError(f'ordinary files required; no submodule or symlink: {name}')
-        payload[name] = git('cat-file', 'blob', oid)
+        objects.append(oid)
         modes[name] = int(mode, 8)
-    required = {'Core/obsidian/paoe-board-readonly/main.js',
-                'Core/obsidian/paoe-board-readonly/manifest.json',
-                'Core/obsidian/board/build.cjs',
+    # Read exactly the blobs of the requested tree in one Git process. Size
+    # framing preserves binary files, empty files, and newlines in a filename.
+    stream = BytesIO(subprocess.check_output(
+        ['git','-C',str(ROOT),'cat-file','--batch'],
+        input=('\n'.join(objects)+'\n').encode('ascii')))
+    for name in modes:
+        size = int(stream.readline().split()[2])
+        payload[name] = stream.read(size)
+        stream.read(1)  # Git writes one newline after each binary payload.
+    required = {'paos.cmd', '记忆.md', 'Core/obsidian/memory/总览.base',
                 'VERSION', 'SOURCE.lock.json', 'README.md', 'UPGRADE.md', 'HOME.md',
                 'SYSTEM.md', 'PROJECTS.md', 'RESOURCES.md', 'MAINTENANCE.md',
                 'rooter/README.md', 'Core/portable.py', 'Guide/README.md', 'release.py',
@@ -132,17 +132,13 @@ def collect(ref: str):
                 'Project-Template/AGENTS.md', 'Project-Template/INDEX.md',
                 'Project-Template/TEAM.md', 'Project-Template/Workstations/_workstation/ENTRY.md',
                 'Project-Template/Workstations/_workstation/TODO.md'}
-    # The System plugin runs directly from source. A valid project plugin
-    # cannot stand in for a missing worker, UI module or shared catalog.
-    required.add('Core/obsidian/board/methods.mjs')
-    required.update('Core/obsidian/system-board/' + filename for filename in (
-        'manifest.json', 'main.js', 'worker.js', 'canvas.js', 'opinion.js', 'cat.js', 'open.js',
-        'reader.py', 'feedback.py', 'board_signals.py', 'layout.py', 'style.css', 'card.css', 'README.md'))
+    # Build, activation and packaging share the plugin's plain file list.
+    board_root = 'Core/obsidian/system-board/'
+    names = payload[board_root + 'runtime.txt'].decode('utf-8').splitlines()
+    required.update(board_root + name for name in names)
+    required.update(board_root + name for name in ('build.py', 'README.md', 'manifest.json', 'main.js'))
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
-    board = json.loads(payload['Core/obsidian/paoe-board-readonly/manifest.json'])
-    if board.get('id') != 'paoe-board-readonly' or not board.get('version'):
-        raise ValueError('unexpected project board manifest')
     system_board = json.loads(payload['Core/obsidian/system-board/manifest.json'])
     if system_board.get('id') != 'system-board' or not system_board.get('version'):
         raise ValueError('unexpected System board manifest')
@@ -182,15 +178,24 @@ def build(ref: str, output: Path) -> dict:
         raise ValueError('release output must be outside the source checkout')
     output.mkdir(parents=True, exist_ok=True)
     target = output / f'PAOE-System-{version}.zip'
+    digest = write_archive(target, payload, modes, prefix=f'PAOE-System-{version}/')
+    (output / 'FILES.json').write_bytes(payload['FILES.json'])
+    return {'archive': str(target), 'sha256': digest, 'files': len(manifest['files']),
+            'system_commit': manifest['system_commit'], 'version': version}
+
+
+def write_archive(target: Path, payload: dict, modes: dict, *, prefix: str = '') -> str:
+    """Publish fixed bytes and checksum once. A version cannot silently change."""
+    output = target.parent
     with tempfile.NamedTemporaryFile(dir=output, prefix='.system-release-', suffix='.tmp', delete=False) as stream:
         staged = Path(stream.name)
     try:
         # Stored ZIP avoids compressor-version differences; all other metadata is fixed.
         with zipfile.ZipFile(staged, 'w', compression=zipfile.ZIP_STORED) as archive:
             for name, data in sorted(payload.items()):
-                info = zipfile.ZipInfo(f'PAOE-System-{version}/' + name, (1980, 1, 1, 0, 0, 0))
+                info = zipfile.ZipInfo(prefix + name, (1980, 1, 1, 0, 0, 0))
                 info.create_system = 3
-                info.external_attr = modes[name] << 16
+                info.external_attr = modes.get(name, 0o100644) << 16
                 info.compress_type = zipfile.ZIP_STORED
                 archive.writestr(info, data)
         digest = hashlib.sha256(staged.read_bytes()).hexdigest()
@@ -198,10 +203,8 @@ def build(ref: str, output: Path) -> dict:
             raise ValueError('same version already has different archive bytes; do not overwrite a release')
         if not target.exists():
             staged.replace(target)
-        (output / 'FILES.json').write_bytes(payload['FILES.json'])
         (output / (target.name + '.sha256')).write_text(digest + '  ' + target.name + '\n', encoding='ascii')
-        return {'archive': str(target), 'sha256': digest, 'files': len(manifest['files']),
-                'system_commit': manifest['system_commit'], 'version': version}
+        return digest
     finally:
         staged.unlink(missing_ok=True)
 

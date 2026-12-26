@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/paoe/scripts'))
 import test_same_home_cleanup as fixtures
 from paos_input_cleanup import read_deleted
 from paos_notice import create_notice, mark_notice_read, handle_notice

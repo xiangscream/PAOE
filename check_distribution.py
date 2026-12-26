@@ -1,5 +1,6 @@
 """Exercise the exact System ZIP in a disposable directory, without live Homes."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -14,6 +15,9 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_dsh_wake_receiver.DshWakeReceiverTests.test_chinese_space_path_auth_stop_and_duplicate_request_id",
+    "test_dsh_wake_receiver.DshWakeReceiverTests.test_unbound_session_and_port_reclamation_on_unload",
+    "test_dsh_wake_receiver.DshWakeReceiverTests.test_non_loopback_host_rejected",
     "test_default_completion_cleanup.DefaultCompletionTests.test_five_claimed_letters_only_finish_the_named_source",
     "test_phase_stage.StageCliTests.test_stage_keeps_main_plan_artifact_and_parallel_export",
     "test_phase_stage.StageCliTests.test_interruption_before_todo_keeps_reservation_for_identical_retry",
@@ -72,6 +76,13 @@ REQUIRED = (
     "test_system_release.SystemReleaseTests.test_machine_scan_covers_core_and_neutral_projects",
     "test_system_release.SystemReleaseTests.test_fresh_install_has_no_fake_home_and_reinit_preserves_bytes",
     "test_system_release.SystemReleaseTests.test_existing_registry_homes_libraries_and_stop_survive_repointing",
+    "test_task_journal.Journal.test_new_task_and_old_commands_share_same_file",
+    "test_task_journal.Journal.test_interruption_after_shared_note_does_not_lose_or_repeat_letter",
+    "test_task_journal.Journal.test_resume_sees_latest_two_and_can_jump_to_something_earlier",
+    "test_memory.Recall.test_change_remove_rename_and_rebuild_are_local",
+    "test_workspace.Workspace.test_separate_install_and_original_note_survive_reopening",
+    "test_receiver_ready.Startup.test_parent_checks_ready_exactly_once_and_does_not_kill_a_late_child",
+    "test_obsidian_setup.InstallTests.test_dynamic_runtime_update_private_preservation_and_rollback",
 )
 
 
@@ -86,13 +97,160 @@ def required_checks(root):
         raise SystemExit("Required distribution checks missing, skipped or failed")
 
 
-def check(path, commit):
+def check_reconnect(plugins, env):
+    """Move only the disposable plugin tree. Execute the original Home command unchanged."""
+    import json
+    import re
+    import shutil
+
+    vault = plugins.parent.parent
+    root = vault.parent
+    install = root / '个人 设置/installation.json'
+    project = root / '临时 项目'
+    project.mkdir()
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('Node required on the build host for the two host adapters')
+    system = Path(env['SystemRoot']) / 'System32'
+    # The Windows launcher uses chcp. Keep OS utilities, not the build host's Python.
+    env = dict(env, PATH=str(system))
+
+    def cli(*args):
+        result = subprocess.run(
+            [core / 'python/python.exe', '-B', '-X', 'utf8', core / 'Core/code/paoe/scripts/paos.py',
+             '--installation-file', install, '--json', *args],
+            env=env, cwd=root, capture_output=True, encoding='utf8', timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    core = plugins / 'paoe-core'
+    # The desktop grants its special import only to main.js, not to its children.
+    entry_test = Path(__file__).resolve().parent / 'Core/tests/plugin_core.cjs'
+    subprocess.run([node, entry_test, plugins], env=dict(
+        env, PAOS_INSTALLATION_FILE=str(root / '桌面入口/installation.json')
+    ), cwd=root, timeout=45, check=True)
+    launcher = cli('install', 'connect', vault)['cli']
+    cli('project', 'register', '3003', '--root', project, '--coordinator', 'S842')
+    cli('workstation', 'init', '3003', 'S842', '--prepare-project')
+    cli('project', 'home-add', '3003', 'S843')
+    cli('workstation', 'init', '3003', 'S843', '--prepare-project', '--role', '校对原文')
+    for staff in ('S842', 'S843'):
+        cli('orient', '3003', staff, '--read')
+        if cli('context', 'read', staff, '--reason', 'resume')['missing']:
+            raise ValueError('New workstation cannot read its project')
+    if list(project.rglob('*.py')):
+        raise ValueError('The project should not contain copies of the program')
+    home = project / 'Workstations/S842'
+    entry = (home / 'ENTRY.md').read_text('utf8')
+    command = re.search(r'```powershell\n([^\n]+)', entry)
+    if not command or launcher not in command[1]:
+        raise ValueError('ENTRY must use the installation launcher')
+    moved = vault / '.alternate settings/plugins'
+    moved.parent.mkdir()
+    plugins.rename(moved)
+    core = moved / 'paoe-core'
+    cli('install', 'connect', vault)
+    # The step runs in a read-only CI job against a newly generated fixture.
+    ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
+    subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command',
+                    "$ErrorActionPreference='Stop'; " + command[1] + " --json project show 3003; exit $LASTEXITCODE"],
+                   env=env, cwd=home, check=True, stdout=subprocess.DEVNULL, timeout=30)
+    adapter = core / 'Core/code/paoe/adapters/dsh/paos-core.mjs'
+    subprocess.run([node, '--input-type=module', '-e', """
+        import {pathToFileURL} from 'node:url'
+        const [file, installation] = process.argv.slice(1)
+        const {PaosCore} = await import(pathToFileURL(file))
+        await new PaosCore({installation}).cli(['project', 'show', '3003'])
+        // A bad explicit choice must fail, not silently switch interpreters.
+        const explicit = new PaosCore({installation, python: 'missing-explicit-python.exe'})
+        await explicit.cli(['install', 'show']).then(
+          () => { throw Error('ignored explicit Python') },
+          error => { if (error.code !== 'ENOENT') throw error })
+    """, adapter, install], env=env, cwd=root, check=True, timeout=30)
+
+
+def check_plugins(path: Path, version: str):
+    """Exercise only shipped files, with no Python or Git on the child PATH."""
+    import json
+    from obsidian_release import PLUGINS
+
+    with tempfile.TemporaryDirectory(prefix='PAOE 安装 ') as folder:
+        root = Path(folder).resolve()
+        plugins = root / '新库/.obsidian/plugins'
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                release.validate_path(name)
+            archive.extractall(plugins)
+        if {p.name for p in plugins.iterdir()} != set(PLUGINS):
+            raise ValueError('Expected exactly five plugin directories')
+        for plugin in PLUGINS:
+            directory = plugins / plugin
+            manifest = json.loads((directory / 'manifest.json').read_bytes())
+            if manifest['id'] != plugin or not (directory / 'main.js').stat().st_size:
+                raise ValueError('Wrong plugin entry: ' + plugin)
+        core = plugins / 'paoe-core'
+        if (core / 'VERSION').read_text().strip() != version:
+            raise ValueError('Wrong bundled version')
+        source = core / 'Core/code/paoe'
+        # The host loads the exported adapter files, not the source test tree.
+        adapter = source / 'adapters/dsh-wake'
+        package = json.loads((adapter / 'package.json').read_bytes())
+        for pattern in package['files']:
+            if not any(p.is_file() for p in adapter.glob(pattern)):
+                raise ValueError('Missing DSH receiver file: ' + pattern)
+        descriptor = root / 'installation.json'
+        workspace = root / '工作区'
+        env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
+        env.update(PATH='', USERPROFILE=folder, HOME=folder, TEMP=folder, TMP=folder)
+
+        def cli(*args):
+            run = subprocess.run(
+                [core / 'python/python.exe', '-B', '-X', 'utf8', source / 'scripts/paos.py',
+                 '--installation-file', descriptor, '--json', *args],
+                cwd=root, env=env, capture_output=True, encoding='utf-8', timeout=60)
+            if run.returncode:
+                raise RuntimeError(run.stderr or run.stdout)
+            result = json.loads(run.stdout)
+            if not result['ok']:
+                raise ValueError(result)
+            return result
+
+        if cli('install', 'workspace', workspace)['action'] != 'created':
+            raise ValueError('Fresh installation did not create a workspace')
+        config = json.loads(descriptor.read_bytes())
+        if Path(config['source_root']).resolve() != source or Path(config['system_root']).resolve() != workspace / 'System':
+            raise ValueError('Installation did not select the bundled Core and fresh workspace')
+        note = workspace / 'System/HOME.md'
+        note.write_text('保留已有笔记', encoding='utf8')
+        if cli('install', 'workspace', workspace)['action'] != 'reused' or note.read_text('utf8') != '保留已有笔记':
+            raise ValueError('Existing workspace was not preserved')
+        cli('install', 'show')
+        cli('install', 'detect')
+        with zipfile.ZipFile(path) as archive:
+            if {p.relative_to(plugins).as_posix() for p in plugins.rglob('*') if p.is_file()} != set(archive.namelist()):
+                raise ValueError('Installation changed the plugin file set')
+            for name in archive.namelist():
+                if (plugins / name).read_bytes() != archive.read(name):
+                    raise ValueError('Installation modified ' + name)
+        check_reconnect(plugins, env)
+        print('Five plugins verified, embedded CLI created and reopened workspace', version)
+
+
+def check(path, commit, plugins=None):
     info = release.verify(path)
     if info["system_commit"] != commit or path.stem != "PAOE-System-" + info["version"]:
         raise ValueError("Wrong commit or filename")
     expected = info["sha256"] + "  " + path.name
     if path.with_suffix(".zip.sha256").read_text("ascii").strip() != expected:
         raise ValueError("Checksum file mismatch")
+    if plugins:
+        if plugins.name != f"PAOE-Obsidian-{info['version']}-windows-x64.zip":
+            raise ValueError("Wrong plugin bundle version")
+        checksum = hashlib.sha256(plugins.read_bytes()).hexdigest() + "  " + plugins.name
+        if plugins.with_suffix(".zip.sha256").read_text("ascii").strip() != checksum:
+            raise ValueError("Plugin checksum mismatch")
+        check_plugins(plugins, info["version"])
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch) / path.stem
         with zipfile.ZipFile(path) as archive:
@@ -102,18 +260,26 @@ def check(path, commit):
         python = [sys.executable, "-B", "-X", "utf8"]
         subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
                        cwd=root, check=True)
-        subprocess.run([*python, "Core/tests/board/verify.py"], cwd=root, check=True)
+        # Exercise the exact plugin installed in a fresh vault. Accessing a
+        # file next to build.py would hide a missing file in the runtime list.
+        bundle = subprocess.check_output(
+            [*python, "Core/obsidian/system-board/build.py", scratch],
+            cwd=root, text=True, encoding="utf-8").strip()
+        fresh = Path(scratch) / "vault/.obsidian/plugins"
+        with zipfile.ZipFile(bundle) as archive:
+            archive.extractall(fresh)
+        plugin = fresh / "system-board"
+        plugin_env = {**os.environ, "BOARD_PLUGIN": str(plugin)}
         # Exercise the unpacked files, including the catalog that the
         # browser-only interaction fixture substitutes with sample data.
         print("System board: packaged reader, local open and offline interactions", flush=True)
-        subprocess.run(["node", "--check", "Core/obsidian/system-board/main.js"], cwd=root, check=True)
-        subprocess.run(["node", "-e", "const {methods} = require('./Core/obsidian/board/methods.mjs');"
-                        "require('node:assert/strict').equal(typeof methods,'function')"], cwd=root, check=True)
+        subprocess.run(["node", "--check", str(plugin / "main.js")], cwd=root, check=True)
+        subprocess.run(["node", "Core/tests/system-board/methods.cjs"], cwd=root, env=plugin_env, check=True)
         for suite in ("test_system.py", "test_highlight.py", "test_signals.py"):
             subprocess.run([*python, "Core/tests/system-board/" + suite, "-v"], cwd=root, check=True)
         subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
-        subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, check=True)
-        subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],
+        subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, env=plugin_env, check=True)
+        subprocess.run([*python, "Core/code/paoe/scripts/verify.py"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)
 
@@ -125,5 +291,6 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("archive", type=Path)
         parser.add_argument("--commit", required=True)
+        parser.add_argument("--plugins", type=Path)
         args = parser.parse_args()
-        check(args.archive.resolve(), args.commit)
+        check(args.archive.resolve(), args.commit, args.plugins)

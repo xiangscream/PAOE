@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_context_search import QmdUnavailable, search_context
 from paos import main
@@ -103,7 +103,7 @@ class OriginalSearchTests(unittest.TestCase):
 
     def test_system_search_rejects_original_outside_installed_system(self):
         system = self.project.parent / "system"
-        self.descriptor["source_root"] = str(system / "Core/code/personal-agent-os")
+        self.descriptor["source_root"] = str(system / "Core/code/paoe")
         guide = system / "Guide" / "mint-checkpoints.md"
         guide.parent.mkdir(parents=True)
         guide.write_text("# Checkpoints", encoding="utf-8")

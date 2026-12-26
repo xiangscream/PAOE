@@ -1,0 +1,74 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - or:
+        - 'file.inFolder("Background")'
+        - 'file.inFolder("Projects")'
+        - 'file.inFolder("Topics")'
+        - 'file.inFolder("心得")'
+        - 'file.inFolder("Daily")'
+        - 'file.inFolder("Sessions")'
+        - 'file.inFolder("Materials")'
+        - 'file.inFolder("Autonomous")'
+        - 'file.path == "HISTORY.md"'
+
+properties:
+  file.name:
+    displayName: 名称
+  file.folder:
+    displayName: 所在目录
+  file.mtime:
+    displayName: 最后修改
+
+views:
+  - type: table
+    name: 项目与主题
+    filters:
+      or:
+        - 'file.inFolder("Projects")'
+        - 'file.inFolder("Topics")'
+        - 'file.inFolder("Background")'
+        - 'file.inFolder("心得")'
+    groupBy:
+      property: file.folder
+      direction: ASC
+    order:
+      - file.name
+      - file.mtime
+    sort:
+      - property: file.mtime
+        direction: DESC
+  - type: table
+    name: 日期
+    filters:
+      and:
+        - 'file.inFolder("Daily")'
+        - 'file.name != "README"'
+    order:
+      - file.name
+      - file.mtime
+    sort:
+      - property: file.name
+        direction: DESC
+  - type: table
+    name: 原话与出处
+    filters:
+      or:
+        - 'file.inFolder("Sessions")'
+        - 'file.inFolder("Materials")'
+    order:
+      - file.name
+      - file.folder
+      - file.mtime
+    sort:
+      - property: file.mtime
+        direction: DESC
+  - type: table
+    name: 最近修改
+    order:
+      - file.name
+      - file.folder
+      - file.mtime
+    sort:
+      - property: file.mtime
+        direction: DESC

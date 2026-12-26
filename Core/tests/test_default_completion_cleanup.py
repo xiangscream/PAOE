@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/paoe/scripts'))
 import test_input_cleanup as fixtures
 from paos_input_cleanup import cleanup_task, read_deleted
 from paos_stage import render

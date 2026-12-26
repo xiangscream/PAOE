@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import test_headless
-SCRIPTS = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+SCRIPTS = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
 sys.path.insert(0,str(SCRIPTS))
 import paos_template_check as checks
 import paos_agents_common as common
@@ -93,7 +93,7 @@ class TemplateSyncTests(unittest.TestCase):
                 self.assertEqual(before,self.snapshot())
 
     def test_standard_system_inference_uses_the_external_mother(self):
-        source=self.system/'Core/code/personal-agent-os';source.mkdir(parents=True)
+        source=self.system/'Core/code/paoe';source.mkdir(parents=True)
         text=render_fixed_entry(project={'id':'3002'},session={'id':'3002-s001'},
              workstation_path=self.f.vault/'Workstations/3002-s001',source_root=str(source),installation_file=str(self.f.install))
         self.assertIn('# Fixture 3002-s001',text)

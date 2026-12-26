@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_content import list_changes, original_version, read_change
 from paos_content_watch import ContentScope, ContentWatcher, single_watcher
@@ -230,7 +230,7 @@ class ContentWatchTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows public entry")
     def test_public_registration_entry_stop_and_missing_installation(self):
         from paos_agents_common import START, END
-        source = self.root / "System/Core/code/personal-agent-os"
+        source = self.root / "System/Core/code/paoe"
         source.mkdir(parents=True)
         templates = source.parents[2] / "Project-Template"
         templates.mkdir()

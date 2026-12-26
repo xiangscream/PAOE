@@ -12,7 +12,7 @@ from threading import Event, Thread
 import time
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "code" / "paoe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from paos_agents_common import CommonError, END, START, inspect_document, managed_section, source_block
@@ -31,7 +31,7 @@ class RulesSyncTests(unittest.TestCase):
         self.home = Path(temporary.name).resolve()
         self.data = self.home / "Data"
         system = self.home / "System"
-        source = system / "Core" / "code" / "personal-agent-os"
+        source = system / "Core" / "code" / "paoe"
         source.mkdir(parents=True)
         self.templates = system / "Project-Template"
         self.templates.mkdir()

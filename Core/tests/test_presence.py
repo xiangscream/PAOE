@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/paoe/scripts'))
 from paos_presence import (acknowledge_reload, pending_reload, read, register_node, register_reload, report,
                            runnable_node, set_earliest, time_eligible)
 from paos_todo import parse_todo, render_todo

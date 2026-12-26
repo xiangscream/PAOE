@@ -1,0 +1,4 @@
+- insert:
+    - id: wake-receiver
+      name: '@local/dsh-wake-receiver'
+      config: {}

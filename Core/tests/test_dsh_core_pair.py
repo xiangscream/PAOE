@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_installation import write_installation_descriptor
 from paos_registry import ProjectRegistry

@@ -8,7 +8,7 @@
 /rooter/*
 !/rooter/README.md
 /.obsidian/
-/Core/obsidian/paoe-board-readonly/data.json
+/Core/obsidian/system-board/data.json
 /.backups/
 /Learning/NOTES/*
 !/Learning/NOTES/README.md

@@ -8,10 +8,12 @@ import sqlite3
 import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
+# Embedded Python's ._pth omits the directory of the launched script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import layout
 from board_signals import BoardSignals
 
-INSTALL = Path(os.environ.get('PAOS_INSTALLATION_FILE',Path.home()/'.paos/installation.json'))
+INSTALL = Path(os.environ['PAOS_INSTALLATION_FILE'])
 SCRIPTS = Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scripts'
 sys.path.insert(0,str(SCRIPTS))
 from paos_agent_numbers import load_numbers, resolve_numbers_path
@@ -41,6 +43,7 @@ class Reader:
         self.cfg = load_installation_descriptor(install)
         self.registry = ProjectRegistry(install)
         self.data = effective_data_root(self.cfg)
+        self.layout_file = layout.state_dir(self.data) / 'layout.json'
         self.registration = self.data/'project-registry/projects'
         self.names = load_numbers(resolve_numbers_path(None, install, self.cfg))
         self.roots, self.people, self.files = {}, {}, {}
@@ -170,7 +173,7 @@ class Reader:
         snapshot=dict(people=list(self.people.values()),errors=self.errors,
                     roots={pid:str(root) for pid,root in self.roots.items()},
                     watch={who:str(f) for who,f in self.files.items()},
-                    registration=str(self.registration),reads=self.reads,layout=layout.layout())
+                    registration=str(self.registration),reads=self.reads,layout=layout.layout(self.layout_file))
         try:
             self.signals.observe(snapshot, self.roots, changed=None if full else set(homes))
         except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -388,17 +391,20 @@ class Reader:
                 items.append(item)
         return items
 
-    def cat(self, room: str, post: dict | None = None) -> dict:
+    def cat(self, url: str, room: str, post: dict | None = None) -> dict:
         """Read the existing room or send one explicit reply. Body stays off argv."""
+        if not url:
+            raise ValueError('当前库的 CAT 未启用')
         args=['read',room,'--after','0'] if room else ['list']
         if post:
             if not post['body'].strip() or not room:
                 raise ValueError('请填写消息并指定原房间')
-            args=['send',room,'--from','human','--body','-','--message-id',post['id'],'--no-notify']
+            reminder='--notify' if post.get('notify') is True else '--no-notify'
+            args=['send',room,'--from','human','--body','-','--message-id',post['id'],reminder]
             if post.get('reply'):
                 args+=['--reply-to',post['reply']]
         p=subprocess.run([sys.executable,'-B','-X','utf8',str(SCRIPTS/'paos.py'),
-                          '--installation-file',str(self.install),'--json','cat',*args],
+                          '--installation-file',str(self.install),'--json','cat','--url',url,*args],
                          input=post['body'] if post else None,capture_output=True,timeout=12,encoding='utf8')
         if p.returncode:
             raise ValueError(p.stderr.strip() or p.stdout.strip() or 'CAT 暂不可用')
@@ -417,15 +423,15 @@ class Reader:
         if op in ('feedback','history','receipt','resend','remind'):
             return self.feedback.handle(op,value)
         if op=='legacy':return self.legacy(value)
-        if op=='cat':return self.cat(value)
-        if op=='cat_post':return self.cat(value['room'],value)
+        if op=='cat':return self.cat(value['url'],value['room'])
+        if op=='cat_post':return self.cat(value['url'],value['room'],value)
         if op=='windows':
             folder=Path(__file__).with_name('legacy-windows')
             return [dict(name=f.stem,**json.loads(f.read_text('utf-8-sig')))
                     for f in sorted(folder.glob('*.json')) if f.resolve()==f]
-        if op=='place':return layout.patch(move=(value['id'],value['x'],value['y']))
-        if op=='measure':return layout.patch(measured=value)
-        if op=='layout':return layout.layout()
+        if op=='place':return layout.patch(move=(value['id'],value['x'],value['y']),path=self.layout_file)
+        if op=='measure':return layout.patch(measured=value,path=self.layout_file)
+        if op=='layout':return layout.layout(self.layout_file)
         raise ValueError('未知画板操作')
 
 

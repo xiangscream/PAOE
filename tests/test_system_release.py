@@ -69,7 +69,7 @@ class SystemReleaseTests(unittest.TestCase):
         release = importlib.util.module_from_spec(spec); spec.loader.exec_module(release)
         for settings in ('data.json', 'installation.json', 'workspace.json'):
             with self.assertRaises(ValueError):
-                release.validate_path('Core/obsidian/paoe-board-readonly/' + settings)
+                release.validate_path('Core/obsidian/system-board/' + settings)
         for local in ('layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json', 'legacy-windows/draft.json'):
             with self.assertRaises(ValueError):
                 release.validate_path('Core/obsidian/system-board/' + local)
@@ -78,7 +78,7 @@ class SystemReleaseTests(unittest.TestCase):
                 with self.subTest(name=name,value=value), self.assertRaises(ValueError):
                     release.scan_machine_paths(name,value.encode())
         release.scan_machine_paths('Core/tests/test_stage1_entry.py',('C:'+'/Users/' + 'remo').encode())
-        sdk = 'Core/obsidian/types/obsidian.d.ts'
+        sdk = 'Core/obsidian/system-board/reader.py'
         release.scan_machine_paths(sdk, (ROOT/sdk).read_bytes())
         with self.assertRaises(ValueError):
             release.scan_machine_paths(sdk, ('C:'+'/Users/'+'Someone/private').encode())
@@ -96,17 +96,17 @@ class SystemReleaseTests(unittest.TestCase):
 
     def installation(self):
         system = self.temp/'fresh system'
-        for directory in ('Core','Guide','Project-Template','rooter','CAT'):
+        for directory in ('Core','Guide','Project-Template','rooter','CAT','Learning'):
             shutil.copytree(ROOT/directory,system/directory,
                 ignore=shutil.ignore_patterns('.git','__pycache__','node_modules','local','data'))
         for name in ('README.md','UPGRADE.md','HOME.md','SYSTEM.md',
-                     'PROJECTS.md','RESOURCES.md','MAINTENANCE.md'):
+                     'PROJECTS.md','RESOURCES.md','MAINTENANCE.md','记忆.md'):
             shutil.copyfile(ROOT/name,system/name)
         core = system/'Core'; config = core/'config/local/installation.json'
         env = {**os.environ,'PAOS_INSTALLATION_FILE':str(config),
                'PAOS_LIBRARY_ROOTS_CONFIG':str(core/'config/local/library-roots.json'),
                'PYTHONDONTWRITEBYTECODE':'1','PYTHONIOENCODING':'utf-8'}
-        cli = core/'code/personal-agent-os/scripts/paos.py'
+        cli = core/'code/paoe/scripts/paos.py'
         prefix = [sys.executable,'-X','utf8','-B',str(cli),'--installation-file',str(config),'--json']
         workflow = self.temp/'external libraries/workflow'; skill = self.temp/'external libraries/skill'
         for kind,path in [('workflow',workflow),('skill',skill)]:
@@ -120,7 +120,7 @@ class SystemReleaseTests(unittest.TestCase):
     def test_fresh_install_has_no_fake_home_and_reinit_preserves_bytes(self):
         system,core,config,env,prefix,portable,external = self.installation()
         data = json.loads(config.read_text('utf-8'))
-        self.assertEqual(Path(data['source_root']).resolve(),(core/'code/personal-agent-os').resolve())
+        self.assertEqual(Path(data['source_root']).resolve(),(core/'code/paoe').resolve())
         self.assertEqual(Path(data['data_root']).resolve(),(core/'data').resolve())
         self.assertEqual(data['rooter_home'],'')
         self.assertFalse((core/'data/project-registry').exists())
@@ -132,7 +132,7 @@ class SystemReleaseTests(unittest.TestCase):
         run(portable+['init'],cwd=self.temp,env=env)
         self.assertEqual(before,snapshot(core/'config/local'))
         self.assertEqual(external,snapshot(self.temp/'external libraries'))
-        check = core/'code/personal-agent-os/scripts/paos_template_check.py'
+        check = core/'code/paoe/scripts/paos_template_check.py'
         run([sys.executable,'-X','utf8','-B',str(check),'--system-root',str(system),
              '--installation-file',str(config),'--templates-only'],cwd=self.temp,env=env)
 
@@ -142,7 +142,7 @@ class SystemReleaseTests(unittest.TestCase):
         project = legacy/'Project'; home = project/'Workstations/1999-s001'; rooter = legacy/'rooter'
         for path in (home,rooter,data/'project-registry/projects'):
             path.mkdir(parents=True)
-        scripts = core/'code/personal-agent-os/scripts'; sys.path.insert(0,str(scripts))
+        scripts = core/'code/paoe/scripts'; sys.path.insert(0,str(scripts))
         from paos_todo import render_todo
         (home/'ENTRY.md').write_text('# Original project identity\n','utf-8')
         (home/'TODO.md').write_text(render_todo(home_kind='project_agent',home_id='1999-s001',
@@ -157,7 +157,7 @@ class SystemReleaseTests(unittest.TestCase):
             'schema':'paos-project-registry/v1','id':'1999','root_path':str(project),
             'homes':['1999-s001'],'coordinator_home_id':'1999-s001'}),'utf-8')
         before = snapshot(legacy)
-        run(prefix+['install','configure','--source-root',str(core/'code/personal-agent-os'),
+        run(prefix+['install','configure','--source-root',str(core/'code/paoe'),
             '--data-root',str(data),'--library-roots-config',str(core/'config/local/library-roots.json'),
             '--rooter-home',str(rooter)],cwd=self.temp,env=env)
         self.assertTrue(json.loads(run(portable+['doctor'],cwd=self.temp,env=env).stdout)['configuration_ok'])

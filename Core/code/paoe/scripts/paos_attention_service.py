@@ -1,0 +1,1602 @@
+"""Compose a read view over Home TODO, Mail/Notice and optional CAT inputs.
+
+This module is an application facade: it calls canonical writers and merges
+their results but does not own a parallel status database. Reading multiple
+files is best-effort; fingerprint checks make concurrent changes visible.
+Native wake and delivery outcomes belong to explicit transport adapters.
+"""
+
+from __future__ import annotations
+
+import paos_inbox as inbox
+import hashlib
+import os
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from paos_installation import resolve_installation_path
+from paos_agent_numbers import load_numbers
+
+from paos_cat_activation import (
+    CatActivationProblem,
+    persist_cat_agent_message,
+    verify_cat_exchange_source,
+)
+from paos_home import (
+    HomeProblem,
+    normalize_home_ref,
+    project_agent_home,
+    todo_path,
+)
+from paos_mail import (
+    MailProblem,
+    dispatch_status,
+    expected_mail_sha,
+    _sha256_text,
+    mail_metadata,
+    parse_mail_frontmatter,
+    read_mail_archive_home,
+    send_mail,
+    _atomic_create,
+    _render_mail,
+)
+from paos_notice import (
+    NoticeProblem,
+    activation_candidates,
+    create_notice,
+    handle_notice,
+    input_identity,
+    list_notices,
+    mark_notice_read,
+    organize_notice,
+    notice_id_for,
+    persist_mail_dispatch_notices,
+    read_notice,
+    request_notice_activation,
+)
+from paos_todo import (
+    TodoProblem, fingerprint_todo, parse_todo, read_todo,
+    render_todo, update_todo_current, write_todo,
+    CURRENT_FIELDS, LIST_CURRENT_FIELDS, validate_current_updates,
+)
+from paos_todo_groups import project_groups
+from paos_workstation import locator_like, posix_windows_drive_locator
+
+
+# 旧调用方仍从服务入口导入公开操作；各模块只依赖更底层的定位和存储。
+from paos_attention_home import (
+    AttentionServiceProblem, _map_problem,
+    _registry_projects_root, _runtime_root, resolve_home_by_registry,
+    resolve_project_home, resolve_rooter_home,
+)
+from paos_mail_lookup import (
+    mail_handling, mail_row, _find_mail_item, _mail_item_source_ref, _read_mail_item_file, _read_mail_notice,
+)
+from paos_input_history import archive_input, archive_rooter_input, read_history_input
+
+ATTENTION_SERVICE_SCHEMA = "paos-attention-service/v1"
+HOME_READ_MODEL_SCHEMA = "paos-home-read/v1"
+
+
+def _deliver_external_mail_copy(
+    *,
+    home_ref: dict[str, Any],
+    project: dict[str, Any],
+    envelope: dict[str, Any],
+    message_id: str,
+    request_activation: bool,
+    activation_request_id: str,
+) -> dict[str, Any]:
+    """Write one immutable mail copy + optional Notice into a resolved Home
+    outside the invoked Project（跨 Project 员工或 Rooter）。"""
+    home_path = Path(str(home_ref["home_path"]))
+    recipient_id = str(home_ref["home_id"])
+    target_mailbox = home_path / "mailbox"
+    mail_path = target_mailbox / f"{message_id}.md"
+    from paos_input_cleanup import read_deleted
+    if read_deleted(home_path, "mail", message_id):
+        return {"recipient": recipient_id, "home_kind": str(home_ref["home_kind"]),
+                "project_id": str(home_ref.get("project_id") or ""), "mail_path": str(mail_path),
+                "mail_state": "deleted", "notice_id": "", "notice_state": "", "created": False}
+    archived = read_mail_archive_home(home_path, recipient_id, message_id)
+    if archived is not None:
+        return {
+            "recipient": recipient_id,
+            "home_kind": str(home_ref["home_kind"]),
+            "project_id": str(home_ref.get("project_id") or ""),
+            "mail_path": str(mail_path),
+            "mail_state": "archived",
+            "history_root": str(archived.get("history_root") or ""),
+            "notice_id": "",
+            "notice_state": "",
+            "created": False,
+        }
+    target_mailbox.mkdir(parents=True, exist_ok=True)
+    mail_text = _render_mail(
+        message_id=message_id,
+        project_id=str(project.get("id") or ""),
+        recipient_id=recipient_id,
+        created_at=str(envelope.get("created_at") or ""),
+        sender_kind=str(envelope.get("sender_kind") or ""),
+        sender_id=str(envelope.get("sender_id") or ""),
+        subject=str(envelope.get("subject") or ""),
+        body=str(envelope.get("body") or ""),
+        audience=str(envelope.get("audience") or "targeted"),
+    )
+    # 既有不可变 Mail 合同：复用 paos_mail._atomic_create 一次原子创建；
+    # 并发 TOCTOU 不覆写（两个投递同时见到不存在，只有一个 link 实际落盘，
+    # 落败者读到既有内容再比对）。同内容同 ID 幂等收束；异内容同 ID 是
+    # 真实冲突，直接抛错，不 overwrite 伪装成功。无新锁/框架/fallback。
+    mail_created = _atomic_create(mail_path, mail_text)
+    mail_state = "delivered"
+    if not mail_created:
+        existing_text = inbox.text(mail_path)
+        if existing_text != mail_text:
+            raise AttentionServiceProblem(
+                "attention_external_mail_conflict",
+                f"跨 Project Mail 副本 {mail_path.name} 已存在且内容不一致，拒绝覆写。",
+                {
+                    "message_id": message_id,
+                    "recipient": recipient_id,
+                    "mail_path": str(mail_path),
+                },
+            )
+        # 同 ID 同内容重放：报告已在该 Home 常驻（不是新投递），无重复 Notice。
+        mail_state = "already_delivered"
+    notice = create_notice(
+        home_path=home_path,
+        home_kind=str(home_ref["home_kind"]),
+        home_id=recipient_id,
+        # 归属按既有 Home/source-status 合同：Notice 属于收件人 Home 自己的
+        # 项目身份（跨 Project 时是对方 Project，不是发送方），正式
+        # source-status 才能按稳定身份命中；原错误归属 Notice 原件保留。
+        project_id=str(home_ref.get("project_id") or ""),
+        source_kind="mail",
+        source_ref=message_id,
+        summary=str(envelope.get("subject") or message_id),
+        activation_request_id=activation_request_id if request_activation else "",
+    )
+    return {
+        "recipient": recipient_id,
+        "home_kind": str(home_ref["home_kind"]),
+        "project_id": str(home_ref.get("project_id") or ""),
+        "mail_path": str(mail_path),
+        "mail_state": mail_state,
+        "notice_id": str(notice.get("notice_id") or ""),
+        # Real persisted Notice state for this recipient's Home copy (created or
+        # pre-existing on idempotent replay); the CLI read face reports it
+        # instead of guessing pending from Mail delivery.
+        "notice_state": str(notice.get("state") or ""),
+        "created": bool(notice.get("created")),
+    }
+
+
+def _same_project_home(
+    home_ref: dict[str, Any],
+    project: dict[str, Any],
+    root: Path,
+) -> bool:
+    """True only when the resolved Home is exactly this invoked Project's
+    `<root>/Workstations/<agent_id>` fixed workstation. Rooter and cross-
+    project Homes must take the registry delivery branch."""
+    if str(home_ref.get("home_kind") or "") != "project_agent":
+        return False
+    agent_id = str(home_ref.get("home_id") or "")
+    if agent_id and agent_id != str(home_ref.get("home_id") or ""):
+        return False
+    for item in project.get("sessions") or []:
+        if isinstance(item, dict) and str(item.get("id") or "") == agent_id:
+            expected = Path(posix_windows_drive_locator(str(root))).expanduser() / "Workstations" / agent_id
+            return Path(str(home_ref.get("home_path") or "")).resolve() == expected.resolve()
+    return False
+
+
+def _stable_initial_activation_request_id(
+    *,
+    source_kind: str,
+    source_ref: str,
+    targets: Iterable[str],
+) -> str:
+    target_text = "\0".join(sorted(str(value) for value in targets))
+    digest = hashlib.sha256(
+        f"{source_kind}\0{source_ref}\0{target_text}".encode("utf-8")
+    ).hexdigest()[:32]
+    return f"activation-initial-{digest}"
+
+
+def new_activation_request_id() -> str:
+    return f"activation-{uuid.uuid4().hex}"
+
+
+def _home_read_iso_from_mtime(path: Path) -> str | None:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _home_read_todo_fingerprint(path: Path) -> str | None:
+    try:
+        return fingerprint_todo(path)
+    except (OSError, ValueError):
+        return None
+
+
+def _home_read_notice_tree(path: Path, *, collect: dict[str, bytes] | None = None, fingerprint_only: bool = False) -> dict[str, Any]:
+    directory = Path(path)
+    snapshot = inbox.notice_snapshot(directory.parent)
+    if snapshot is not None:
+        digest = hashlib.sha256()
+        latest = None
+        for key, (raw, timestamp) in snapshot.items():
+            digest.update(key.encode() + b"\0" + raw + b"\0")
+            if collect is not None:
+                collect[key] = raw
+            latest = max(latest or 0, timestamp)
+        return {"available": True, "status_basis": "recipient_store",
+                "path": str(inbox.database(directory.parent)), "file_count": len(snapshot),
+                "fingerprint_sha256": digest.hexdigest(), "error": None,
+                "filesystem_updated_at": datetime.fromtimestamp(latest / 1e9, tz=timezone.utc).isoformat()
+                if latest else None}
+    if not directory.is_dir():
+        return {
+            "available": False,
+            "status_basis": "not_registered",
+            "path": str(directory),
+            "fingerprint_sha256": None,
+            "file_count": 0,
+            "filesystem_updated_at": None,
+            "error": None,
+        }
+    digest = hashlib.sha256()
+    file_count = 0
+    latest_mtime: float | None = None
+    try:
+        # One scandir walk; the tree is fully observed twice (before/after).
+        # Directory links are not followed, but the file predicate keeps the
+        # original Path.is_file() follow behavior so linked ordinary files in
+        # the registered tree remain in scope.
+        paths: list[Path] = []
+        stack = [directory]
+        while stack:
+            current = stack.pop()
+            with os.scandir(current) as iterator:
+                for entry in iterator:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file():
+                        paths.append(Path(entry.path))
+        ordered = sorted(paths, key=lambda item: item.relative_to(directory).as_posix())
+
+        def read_chunk(chunk: list[Path]) -> list[tuple[bytes, float | None]]:
+            result: list[tuple[bytes, float | None]] = []
+            for item in chunk:
+                raw = item.read_bytes()
+                if fingerprint_only:
+                    result.append((raw, None))
+                    continue
+                try:
+                    mtime = item.stat().st_mtime
+                except OSError:
+                    mtime = None
+                result.append((raw, mtime))
+            return result
+
+        workers = 64
+        size = max(1, (len(ordered) + workers - 1) // workers)
+        chunks = [ordered[index:index + size] for index in range(0, len(ordered), size)]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            observed = [item for part in pool.map(read_chunk, chunks) for item in part]
+        for item, (raw, mtime) in zip(ordered, observed):
+            relative = item.relative_to(directory).as_posix()
+            if collect is not None:
+                collect[relative] = raw
+            digest.update(relative.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(raw)
+            digest.update(b"\0")
+            file_count += 1
+            if mtime is not None and (latest_mtime is None or mtime > latest_mtime):
+                latest_mtime = mtime
+    except (OSError, ValueError) as exc:
+        return {
+            "available": False,
+            "status_basis": "read_error",
+            "path": str(directory),
+            "fingerprint_sha256": None,
+            "file_count": file_count,
+            "filesystem_updated_at": None,
+            "error": type(exc).__name__,
+        }
+    return {
+        "available": True,
+        "status_basis": "raw_bytes_tree",
+        "path": str(directory),
+        "fingerprint_sha256": digest.hexdigest(),
+        "file_count": file_count,
+        "filesystem_updated_at": (
+            datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            if latest_mtime is not None
+            else None
+        ),
+        "error": None,
+    }
+
+
+def _notice_recovery(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """一次归类，保持原排序。读信与办结独立，已办未读仍需展示。"""
+    groups = {"unread_pending": [], "read_pending": [], "handled_unread": []}
+    fields = ("notice_id", "source_kind", "source_ref", "summary", "state", "read",
+              "read_at", "handled", "handled_at", "activation_request_id", "path")
+    for item in items:
+        state = item.get("state")
+        if state == "pending":
+            key = "read_pending" if item.get("read") else "unread_pending"
+        elif state == "handled" and not item.get("read"):
+            key = "handled_unread"
+        else:
+            continue
+        groups[key].append({field: item.get(field) for field in fields})
+    return {"counts": {key: len(rows) for key, rows in groups.items()}, **groups}
+
+
+def _home_read_consistency(
+    before_todo: str | None,
+    after_todo: str | None,
+    before_notices: dict[str, Any],
+    after_notices: dict[str, Any],
+) -> str:
+    if (
+        before_todo is not None
+        and after_todo is not None
+        and before_todo != after_todo
+    ):
+        return "changed_during_read"
+    before_notice_fp = before_notices.get("fingerprint_sha256")
+    after_notice_fp = after_notices.get("fingerprint_sha256")
+    if (
+        before_notice_fp is not None
+        and after_notice_fp is not None
+        and before_notice_fp != after_notice_fp
+    ):
+        return "changed_during_read"
+    if (
+        before_notices.get("status_basis") == "read_error"
+        or after_notices.get("status_basis") == "read_error"
+    ):
+        return "source_fingerprint_unknown"
+    if before_todo is None or after_todo is None:
+        return "source_fingerprint_unknown"
+    return "best_effort_multi_file"
+
+
+def read_home_state(home_ref: dict[str, Any]) -> dict[str, Any]:
+    """Assemble a read view, reporting torn multi-file reads instead of lying.
+
+    A single filesystem does not give atomic snapshots across TODO + Notice
+    files. Read before/after fingerprints and return the consistency basis.
+    This is not a lock and should not be presented as a transaction.
+    """
+    try:
+        ref = normalize_home_ref(home_ref)
+        todo_file = todo_path(ref)
+        notices_dir = Path(ref["home_path"]) / "notices"
+        todo_before = _home_read_todo_fingerprint(todo_file)
+        blobs: dict[str, bytes] = {}
+        notices_before = _home_read_notice_tree(notices_dir, collect=blobs)
+        todo = read_todo(todo_file)
+        notices = list_notices(Path(ref["home_path"]), blobs=blobs)
+        todo_after = _home_read_todo_fingerprint(todo_file)
+        notices_after = _home_read_notice_tree(notices_dir, fingerprint_only=True)
+        before_fp = notices_before.get("fingerprint_sha256")
+        after_fp = notices_after.get("fingerprint_sha256")
+        if before_fp is not None and after_fp is not None and before_fp == after_fp:
+            # Unchanged bytes: keep the first observation's complete fields
+            # (filesystem timestamp, file count) instead of the lean pass.
+            notices_after = notices_before
+    except (HomeProblem, TodoProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+
+    todo["groups"] = project_groups(todo.get("tasks") or [])
+    current = dict(todo.get("current") or {})
+    observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    todo_updated_at = str(current.get("updated_at") or "").strip() or None
+    read_model = {
+        "schema": HOME_READ_MODEL_SCHEMA,
+        "observed_at": observed_at,
+        "home": ref,
+        "current": current,
+        "tasks": list(todo.get("tasks") or []),
+        "sources": {
+            "todo": {
+                "path": str(todo_file),
+                "version": str(todo.get("schema") or "unknown"),
+                "fingerprint_sha256": todo_after,
+                "semantic_updated_at": todo_updated_at,
+                "semantic_updated_at_basis": (
+                    "current.updated_at" if todo_updated_at else "unknown"
+                ),
+                "filesystem_updated_at": _home_read_iso_from_mtime(todo_file),
+                "available": True,
+            },
+            "notices": {
+                **notices_after,
+                "version": "paos-notice/v1",
+                "semantic_updated_at": None,
+                "semantic_updated_at_basis": "unknown",
+            },
+        },
+        "reachability": {
+            "home": "readable",
+            "todo": "readable",
+            "notices": "readable" if notices_after.get("available") else "missing_or_unreadable",
+            "mailbox": "not_read",
+        },
+        "filter_scope": {
+            "home": "exact resolved Home only",
+            "todo": "exact Home/TODO.md only",
+            "notices": "Home/notices tree; semantic items are Notice files and recognized read/handled/activation/organization sidecars; unknown files are not parsed",
+            "mailbox": "not scanned by this read model",
+            "history": "not scanned by this read model",
+            "project_store": "not scanned by this local read model",
+        },
+        "consistency": _home_read_consistency(
+            todo_before,
+            todo_after,
+            notices_before,
+            notices_after,
+        ),
+        "recovery": _notice_recovery(notices.get("items") or []),
+    }
+    return {
+        "schema": ATTENTION_SERVICE_SCHEMA,
+        "home": ref,
+        "todo": todo,
+        "notices": notices,
+        "read_model": read_model,
+    }
+
+
+def list_home_notices(home_ref: dict[str, Any]) -> dict[str, Any]:
+    try:
+        ref = normalize_home_ref(home_ref)
+        notices = list_notices(Path(ref["home_path"]))
+    except (HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return {
+        "schema": ATTENTION_SERVICE_SCHEMA,
+        "home": ref,
+        "notices": notices,
+    }
+
+
+def write_home_todo(
+    *,
+    home_ref: dict[str, Any],
+    text: str,
+    expected_fingerprint: str | None = None,
+    closeout_data=None,
+    installation_file=None,
+) -> dict[str, Any]:
+    """Validate identity before atomically replacing the Home owner's TODO v4."""
+    try:
+        ref = normalize_home_ref(home_ref)
+        candidate = parse_todo(text)
+    except (HomeProblem, TodoProblem) as problem:
+        raise _map_problem(problem) from problem
+
+    if (
+        candidate.get("home_kind") != ref["home_kind"]
+        or candidate.get("home_id") != ref["home_id"]
+    ):
+        raise AttentionServiceProblem(
+            "attention_todo_home_mismatch",
+            "TODO v4 Home identity 与目标 Home 不一致；原文件未修改。",
+            {
+                "target_home": ref,
+                "todo_home_kind": candidate.get("home_kind"),
+                "todo_home_id": candidate.get("home_id"),
+            },
+        )
+    if (
+        ref["home_kind"] == "project_agent"
+        and candidate.get("project_id") != ref["project_id"]
+    ):
+        raise AttentionServiceProblem(
+            "attention_todo_project_mismatch",
+            "TODO v4 project_id 与目标 Home 不一致；原文件未修改。",
+            {
+                "target_project_id": ref["project_id"],
+                "todo_project_id": candidate.get("project_id"),
+            },
+        )
+
+    # A full write saves the original Markdown bytes. Verify that our renderer
+    # could still represent every managed fact (including Pinned) before publish.
+    current = candidate["current"]
+    try:
+        normalized = render_todo(
+            home_kind=candidate["home_kind"], home_id=candidate["home_id"],
+            project_id=candidate["project_id"], pinned=candidate["pinned"],
+            objective=current["objective"], doing=current["doing"], next_action=current["next_action"],
+            waiting=current.get("waiting", ""), inflight=current.get("inflight", ""),
+            context_refs=current.get("context_refs", []),
+            result_refs=current.get("result_refs", []),
+            updated_at=current.get("updated_at", ""), tasks=candidate["tasks"],
+        )
+        roundtrip = parse_todo(normalized)
+    except TodoProblem as problem:
+        raise _map_problem(problem) from problem
+    for field in ("home_kind", "home_id", "project_id", "pinned", "current", "tasks"):
+        if candidate[field] != roundtrip[field]:
+            raise AttentionServiceProblem(
+                "attention_todo_write_unrenderable",
+                f"TODO 字段 {field} 无法往返渲染；原文件未修改。",
+                {"todo_path": str(todo_path(ref))},
+            )
+    path = todo_path(ref)
+    try:
+        hints = write_todo(path, text, expected_fingerprint=expected_fingerprint,
+                           closeout_data=closeout_data, start_home=ref if closeout_data is not None else None,
+                           installation_file=installation_file)
+        todo = read_todo(path)
+    except TodoProblem as problem:
+        raise _map_problem(problem) from problem
+    return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref, "todo": todo,
+            "written_sha_tier": "semantic", **hints}
+
+
+# Current is only short-lived responsibility; long requirements live in Pinned
+# or in the one authoritative project alignment document.
+TODO_CURRENT_FIELDS = tuple(CURRENT_FIELDS)
+TODO_LIST_FIELDS = LIST_CURRENT_FIELDS
+
+
+def update_home_todo_fields(
+    *, home_ref: dict[str, Any], updates: dict[str, Any],
+    expected_fingerprint: str | None = None, dry_run: bool = False,
+) -> dict[str, Any]:
+    if not updates or set(updates) - set(TODO_CURRENT_FIELDS):
+        raise AttentionServiceProblem("attention_todo_update_unknown_field",
+            "只能更新 Current 中明确支持的短期责任字段。",
+            {"valid_fields": list(TODO_CURRENT_FIELDS)})
+    try:
+        ref = normalize_home_ref(home_ref)
+        path = todo_path(ref)
+        existing = read_todo(path)
+    except (HomeProblem, TodoProblem) as problem:
+        raise _map_problem(problem) from problem
+    if existing["home_kind"] != ref["home_kind"] or existing["home_id"] != ref["home_id"] or (
+        ref["home_kind"] == "project_agent" and existing["project_id"] != ref["project_id"]
+    ):
+        raise AttentionServiceProblem("attention_todo_home_mismatch", "TODO 工位身份不匹配；不写盘。")
+    # The takeover path calls dry_run before marking a Notice read. Validate
+    # submitted values here, not after the potentially irreversible mark-read.
+    try:
+        validate_current_updates(updates)
+    except TodoProblem as problem:
+        raise _map_problem(problem) from problem
+    if dry_run:
+        return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref,
+                "current": existing["current"], "tasks_count": len(existing["tasks"]),
+                "todo_path": str(path), "dry_run": True}
+    try:
+        update_todo_current(path, updates, expected_fingerprint=expected_fingerprint)
+        actual = read_todo(path)
+    except TodoProblem as problem:
+        raise _map_problem(problem) from problem
+    return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref,
+            "current": actual["current"], "tasks_count": len(actual["tasks"]),
+            "todo_path": str(path)}
+
+
+def _source_home_aliases(ref, installation_file=None):
+    """Only aliases that resolve to this same registered Home may locate old inputs."""
+    legacy_ids: list[str] = []
+    if str(ref["home_id"]).upper().startswith("S"):
+        try:
+            from paos_agent_numbers import NumbersProblem, resolve_numbers_path
+            numbers = load_numbers(resolve_numbers_path(
+                None, resolve_installation_path(installation_file)))
+        except NumbersProblem as numbers_problem:
+            raise AttentionServiceProblem(
+                "attention_agent_numbers_invalid",
+                f"员工号登记不可用，无法回查历史 Notice：{numbers_problem}",
+                {"home_id": ref["home_id"], "code": numbers_problem.code},
+            ) from numbers_problem
+        legacy_ids = sorted(
+            key for key, value in numbers.items()
+            if value.upper() == str(ref["home_id"]).upper()
+            and key != ref["home_id"])
+    verified = []
+    for alias in legacy_ids:
+        home = resolve_home_by_registry(alias, installation_file=installation_file)
+        if (home["home_kind"], home["home_id"], home["project_id"], Path(home["home_path"]).resolve()) == (
+                ref["home_kind"], ref["home_id"], ref["project_id"], Path(ref["home_path"]).resolve()):
+            verified.append(alias)
+    return verified
+
+
+def _notice_result(home: dict[str, Any], notice: dict[str, Any]) -> dict[str, Any]:
+    """单条通知的共用回执。原通知保留各自的已读、办结和提醒事实。"""
+    return {"schema": ATTENTION_SERVICE_SCHEMA, "home": home, "notice": notice}
+
+
+def read_source_status(
+    *,
+    home_ref: dict[str, Any],
+    source_kind: str,
+    source_ref: str,
+    installation_file: str | None = None,
+) -> dict[str, Any]:
+    """Read one Notice by stable source identity; no transport/body duplication.
+
+    Post-migration a current S Home first uses its current identity. If that
+    Notice does not exist, the one historical Home alias from the installation
+    number registry is read in place; no new Notice is created and the original
+    read/handled sidecars stay authoritative.
+    """
+    try:
+        ref = normalize_home_ref(home_ref)
+        from paos_input_cleanup import read_deleted
+
+        path = Path(ref["home_path"])
+
+        def notice_key(home_id: str) -> str:
+            return notice_id_for(input_identity(
+                home_kind=ref["home_kind"], home_id=home_id, project_id=ref["project_id"],
+                source_kind=source_kind, source_ref=source_ref,
+            ))
+
+        key = notice_key(ref["home_id"])
+        deletion = ((read_deleted(path, "mail", source_ref) if source_kind == "mail" else None)
+                    or read_deleted(path, "notice", key))
+
+        def deleted_status(deletion):
+            return {"schema": ATTENTION_SERVICE_SCHEMA, "home": ref,
+                    "state": "deleted", "source_kind": source_kind, "source_ref": source_ref,
+                    "deletion": {key: deletion.get(key) for key in (
+                        "disposition", "preserved_ref", "deleted_at", "notice_missing", "mail_missing",
+                        "was_read", "was_handled", "claimed_by_home_id", "claim_task_ref",
+                        "decided_by", "decision_ref",
+                        "executed_by", "executed_by_basis", "recipient_home_id")}}
+        if deletion:
+            return deleted_status(deletion)
+        try:
+            item = read_notice(path, key)
+        except NoticeProblem as problem:
+            if problem.code != "notice_missing":
+                raise
+            legacy_ids = _source_home_aliases(ref, installation_file)
+            for legacy_id in legacy_ids:
+                key = notice_key(legacy_id)
+                deletion = read_deleted(path, "notice", key)
+                if deletion:
+                    return deleted_status(deletion)
+                try:
+                    item = read_notice(path, key)
+                    break
+                except NoticeProblem as legacy_problem:
+                    if legacy_problem.code != "notice_missing":
+                        raise
+            else:
+                raise problem
+    except (HomeProblem, TodoProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return _notice_result(ref, item)
+
+
+def register_direct_input(
+    *,
+    home_ref: dict[str, Any],
+    source_ref: str,
+    summary: str,
+    request_activation: bool,
+    activation_request_id: str = "",
+) -> dict[str, Any]:
+    """Register one caller-owned durable carrier by its existing locator.
+
+    For source_kind=direct, source_ref is the body locator. PAOS stores it as
+    input identity and never copies or dereferences the body here. To keep the
+    Runtime prompt actionable across restarts, direct sources must use an
+    explicit absolute path/UNC path or http(s) URL. Opaque ids must be resolved
+    by the caller to their durable carrier before registration.
+    """
+    ref = normalize_home_ref(home_ref)
+    source_ref = str(source_ref or "").strip()
+    if not locator_like(source_ref):
+        raise AttentionServiceProblem(
+            "attention_direct_source_ref_invalid",
+            (
+                "direct source_ref 必须是已有 durable carrier 的绝对路径、UNC "
+                "或 http(s) URL；PAOS 不根据 opaque id 猜正文位置。"
+            ),
+            {
+                "source_ref": source_ref,
+                "home_kind": ref["home_kind"],
+                "home_id": ref["home_id"],
+            },
+        )
+    request_id = activation_request_id.strip()
+    if request_activation and not request_id:
+        request_id = _stable_initial_activation_request_id(
+            source_kind="direct",
+            source_ref=source_ref,
+            targets=[ref["home_id"]],
+        )
+    return register_source_input(
+        home_ref=ref,
+        source_kind="direct",
+        source_ref=source_ref,
+        summary=summary,
+        request_activation=request_activation,
+        activation_request_id=request_id,
+    )
+def _resolve_target_project_agent_home(
+    *,
+    project: dict[str, Any],
+    agent_id: str,
+    root_override: str,
+    target_project_lookup: Callable[[str], dict[str, Any]] | None,
+    installation_file: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Resolve a CAT recipient in this project or their registered home.
+
+    Routing needs an existing address. A missing or half-edited task note
+    should never prevent the recipient from receiving help.
+    """
+    try:
+        home_ref = project_agent_home(
+            project=project,
+            agent_id=agent_id,
+            root_override=root_override,
+        )
+    except HomeProblem as direct:
+        if direct.code != "home_agent_unknown" or target_project_lookup is None:
+            raise direct
+        # Use the same resolver that already validated the S/old-Home alias;
+        # do not re-derive Project from the S number.
+        resolved = resolve_home_by_registry(
+            agent_id, installation_file=installation_file)
+        project_id = str(resolved.get("project_id") or "")
+        if not project_id:
+            raise direct
+        target_project = target_project_lookup(project_id)
+        home_ref = resolved
+        return target_project, home_ref, True
+    return project, home_ref, False
+
+
+def send_cat_source(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    cat_base: str,
+    room_id: str,
+    target_agent_id: str,
+    content: str,
+    sender_agent_id: str = "",
+    message_id: str = "",
+    reply_to: str = "",
+    request_activation: bool = True,
+    target_project_lookup: Callable[[str], dict[str, Any]] | None = None,
+    installation_file: str | None = None,
+) -> dict[str, Any]:
+    """Persist verified CAT Exchange, then project it into one exact V1.3 Home."""
+    root = _runtime_root(root)
+    try:
+        resolved_project, home_ref, cross_project = _resolve_target_project_agent_home(
+            project=project,
+            agent_id=target_agent_id,
+            root_override=str(root),
+            target_project_lookup=target_project_lookup,
+            installation_file=installation_file,
+        )
+    except HomeProblem as problem:
+        # Preserve the stable error code across CLI and HTTP callers
+        # (home_agent_unknown / home_missing / home_* mismatch) instead of a
+        # generic 500 on the HTTP path.
+        raise _map_problem(problem) from problem
+    try:
+        persisted = persist_cat_agent_message(
+            project_id=str(project.get("id") or ""),
+            cat_base=cat_base,
+            room_id=room_id,
+            target_agent_id=target_agent_id,
+            content=content,
+            sender_agent_id=sender_agent_id,
+            message_id=message_id,
+            reply_to=reply_to,
+            # Receiver exact Home already verified above (strict or cross
+            # branch).  Approved contract §5.3: Room Project association is
+            # business navigation, not ownership — the binding never gates a
+            # verified exact-Home delivery, in either direction.
+            allow_binding_navigation=True,
+        )
+        request_id = ""
+        if request_activation:
+            request_id = _stable_initial_activation_request_id(
+                source_kind="cat",
+                source_ref=str(persisted["source_ref"]),
+                targets=[target_agent_id],
+            )
+        registered = register_source_input(
+            home_ref=home_ref,
+            source_kind="cat",
+            source_ref=str(persisted["source_ref"]),
+            summary=str(persisted["summary"]),
+            request_activation=request_activation,
+            activation_request_id=request_id,
+        )
+    except (CatActivationProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    output = {
+        "schema": "paos-attention-cat-send/v1",
+        "cat": persisted,
+        "home": home_ref,
+        "notice": registered["notice"],
+        "activation_request_id": registered["activation_request_id"],
+        "transport_state": persisted["transport_state"],
+        "acknowledged": bool(persisted["acknowledged"]),
+        "runtime_wake_performed": False,
+    }
+    if cross_project:
+        output["cross_project"] = {
+            "target_project_id": resolved_project.get("id"),
+            "receiver_home": home_ref,
+            "room_binding": persisted.get("project_binding"),
+        }
+    return output
+
+
+def request_cat_activation(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    cat_base: str,
+    room_id: str,
+    exchange_id: str,
+    expected_agent_id: str = "",
+    activation_request_id: str = "",
+) -> dict[str, Any]:
+    """Verify one durable CAT source, then request Notice activation only."""
+    root = _runtime_root(root)
+    project_id = str(project.get("id") or "").strip()
+    try:
+        verified = verify_cat_exchange_source(
+            project_id=project_id,
+            cat_base=cat_base,
+            room_id=room_id,
+            exchange_id=exchange_id,
+            expected_agent_id=expected_agent_id,
+        )
+        target_agent = str(verified.get("agent_id") or "")
+        home_ref = project_agent_home(
+            project=project,
+            agent_id=target_agent,
+            root_override=str(root),
+        )
+        request_id = activation_request_id.strip() or new_activation_request_id()
+        registered = register_source_input(
+            home_ref=home_ref,
+            source_kind="cat",
+            source_ref=str(verified["source_ref"]),
+            summary=str(verified["summary"]),
+            request_activation=True,
+            activation_request_id=request_id,
+        )
+    except (CatActivationProblem, HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return {
+        "schema": "paos-attention-cat-activation-request/v1",
+        "project_id": project_id,
+        "home": home_ref,
+        "source_kind": "cat",
+        "source_ref": verified["source_ref"],
+        "transport_state": verified["state"],
+        "acknowledged": bool(verified["acknowledged"]),
+        "notice": registered["notice"],
+        "activation_request_id": request_id,
+        "runtime_wake_performed": False,
+        "notice_handled_inferred_from_cat_ack": False,
+    }
+
+def organize_input(
+    *,
+    home_ref: dict[str, Any],
+    notice_id: str,
+    summary: str | None = None,
+    sort_order: int | None = None,
+    archived: bool | None = None,
+    operation_id: str = "",
+) -> dict[str, Any]:
+    """Edit Notice presentation metadata without changing handling or activation."""
+    try:
+        ref = normalize_home_ref(home_ref)
+        item = organize_notice(
+            home_path=Path(ref["home_path"]),
+            notice_id=notice_id,
+            summary=summary,
+            sort_order=sort_order,
+            archived=archived,
+            operation_id=operation_id,
+        )
+    except (HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return _notice_result(ref, item)
+
+
+def mark_input_read(
+    *,
+    home_ref: dict[str, Any],
+    notice_id: str,
+    recipient_aliases: set[str] | None = None,
+) -> dict[str, Any]:
+    """Explicitly mark one Notice read using the exact owning Home identity."""
+    try:
+        ref = normalize_home_ref(home_ref)
+        item = mark_notice_read(
+            home_path=Path(ref["home_path"]),
+            notice_id=notice_id,
+            reader_home_kind=ref["home_kind"],
+            reader_home_id=ref["home_id"],
+            reader_project_id=ref["project_id"],
+            reader_home_aliases=recipient_aliases,
+        )
+    except (HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return _notice_result(ref, item)
+
+
+def handle_input(
+    *,
+    home_ref: dict[str, Any],
+    notice_id: str,
+    resolution: str = "",
+    action_ref: str = "",
+) -> dict[str, Any]:
+    try:
+        ref = normalize_home_ref(home_ref)
+        handled = handle_notice(
+            home_path=Path(ref["home_path"]),
+            notice_id=notice_id,
+            resolution=resolution,
+            action_ref=action_ref,
+        )
+    except (HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return _notice_result(ref, handled)
+
+
+def _project_mail_source(
+    root: Path, project: dict[str, Any], agent_id: str, message_id: str,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """读信与办结共用同一定位。旧信可按文件名查找，配对仍按迁移时的来源。"""
+    root = _runtime_root(root)
+    ref = project_agent_home(project=project, agent_id=agent_id, root_override=str(root))
+    item = _find_mail_item(root=root, agent_id=agent_id, lookup=message_id)
+    return ref, item, _mail_item_source_ref(item)
+
+
+def handle_mail_input(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    agent_id: str,
+    message_id: str,
+    resolution: str = "",
+    action_ref: str = "",
+    recipient_aliases: set[str] | None = None,
+) -> dict[str, Any]:
+    """Handle one mapped Mail source through Notice only.
+
+    message_id remains the CLI lookup token. Historical plain Markdown may
+    use its filename stem for lookup while Notice keeps the explicit
+    legacy-mail-file:<filename> source identity recorded by migration.
+    """
+    try:
+        ref, mail_item, source_ref = _project_mail_source(root, project, agent_id, message_id)
+        notice_id, existing = _read_mail_notice(
+            home_ref=ref, source_ref=source_ref, aliases=recipient_aliases)
+        _read_mail_item_file(
+            mail_item, agent_id=agent_id, recipient_aliases=recipient_aliases)
+    except (HomeProblem, MailProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    if existing.get("source_kind") != "mail" or existing.get("source_ref") != source_ref:
+        raise AttentionServiceProblem(
+            "attention_mail_notice_mismatch",
+            "Mail source 与 Notice identity 不一致。",
+            {
+                "agent_id": agent_id,
+                "message_id": message_id,
+                "source_ref": source_ref,
+            },
+        )
+    return handle_input(
+        home_ref=ref,
+        notice_id=notice_id,
+        resolution=resolution,
+        action_ref=action_ref,
+    )
+
+
+def read_project_mail_input(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    agent_id: str,
+    message_id: str,
+    recipient_aliases: set[str] | None = None,
+) -> dict[str, Any]:
+    """Read immutable Mail body plus unified Notice handling projection."""
+    try:
+        ref, mail_item, source_ref = _project_mail_source(root, project, agent_id, message_id)
+        mail = _read_mail_item_file(
+            mail_item, agent_id=agent_id, recipient_aliases=recipient_aliases)
+        notice_id, item = _read_mail_notice(
+            home_ref=ref, source_ref=source_ref, aliases=recipient_aliases)
+    except (HomeProblem, MailProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    mail["handling"] = mail_handling(item, notice_id, source_ref)
+    return {
+        "schema": "paos-mail-attention-read/v1",
+        "home": ref,
+        "mail": mail,
+        "notice": item,
+    }
+
+
+def list_project_mail_inputs(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    agent_id: str,
+) -> dict[str, Any]:
+    """List Mail metadata with Notice as the only V1.3 handling authority.
+
+    A truly unmapped legacy file remains visible as a derived unmapped row;
+    that is not a second persisted handling state and must not be auto-handled.
+    """
+    root = _runtime_root(root)
+    try:
+        ref = project_agent_home(
+            project=project,
+            agent_id=agent_id,
+            root_override=str(root),
+        )
+        mail = list(mail_metadata(root, agent_id))
+        notices = list_notices(Path(ref["home_path"]))
+    except (HomeProblem, MailProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    by_source = {item["source_ref"]: item for item in notices["items"]
+                 if item["source_kind"] == "mail"}
+    items = [mail_row(item, by_source) for item in mail]
+    counts = Counter(item["input_state"] for item in items)
+    return {
+        "schema": "paos-mail-attention-list/v1",
+        "home": ref,
+        "count": len(items),
+        "pending_count": counts["pending"],
+        "unmapped_count": counts["unmapped"],
+        "unresolved_count": counts["pending"] + counts["unmapped"],
+        "items": items,
+    }
+
+def send_mail_source(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    subject: str,
+    body: str,
+    recipients: Iterable[str] | None = None,
+    broadcast: bool = False,
+    sender_kind: str = "human",
+    sender_id: str = "",
+    message_id: str = "",
+    request_activation: bool,
+    installation_path: str | Path | None = None,
+    sleep_turn: str = "",
+) -> dict[str, Any]:
+    """让原信先可读，再登记每个收件人需要处理的通知和可选提醒。
+
+    原信保留委托正文，Notice 绑定实际收件人。若写到一半中断，沿原
+    message_id 继续，已经存在的原件和初次提醒编号都复用。这里只保存
+    提醒意图，向原生客户端提交、确认认领、核验产物各有自己的证据。
+    """
+    root = _runtime_root(root)
+    lookup = resolve_home_by_registry if installation_path is None else (
+        lambda agent: resolve_home_by_registry(agent, installation_file=str(installation_path)))
+    try:
+        persisted = send_mail(
+            root=root,
+            project=project,
+            subject=subject,
+            body=body,
+            recipients=recipients,
+            broadcast=broadcast,
+            sender_kind=sender_kind,
+            sender_id=sender_id,
+            message_id=message_id,
+            registry_lookup=lookup,
+            installation_path=installation_path,
+            sleep_turn=sleep_turn,
+        )
+        request_id = ""
+        if request_activation:
+            request_id = _stable_initial_activation_request_id(
+                source_kind="mail",
+                source_ref=str(persisted["message_id"]),
+                targets=persisted.get("recipients") or [],
+            )
+        recipient_homes: dict[str, dict[str, Any]] = {}
+        external_routes: list[dict[str, Any]] = []
+        for agent_id in persisted.get("recipients") or []:
+            agent_text = str(agent_id or "").strip()
+            if not agent_text:
+                continue
+            try:
+                home_ref = project_agent_home(
+                    project=project,
+                    agent_id=agent_text,
+                    root_override=str(root),
+                    require_existing=True,
+                )
+            except HomeProblem:
+                home_ref = lookup(agent_text)
+            recipient_homes[agent_text] = home_ref
+            if not _same_project_home(home_ref, project, root):
+                external_routes.append(
+                    _deliver_external_mail_copy(
+                        home_ref=home_ref,
+                        project=project,
+                        envelope=persisted,
+                        message_id=str(persisted.get("message_id") or ""),
+                        request_activation=request_activation,
+                        activation_request_id=request_id,
+                    )
+                )
+        projected = persist_mail_dispatch_notices(
+            root=root,
+            dispatch={
+                **persisted,
+                "project_id": str(project.get("id") or ""),
+            },
+            recipient_homes=recipient_homes,
+            request_activation=request_activation,
+            activation_request_id=request_id,
+            restrict_targets=[
+                key
+                for key, ref in recipient_homes.items()
+                if str(ref.get("home_kind") or "") == "project_agent"
+            ],
+        )
+        routes_by_agent = {
+            str(route.get("recipient") or ""): route
+            for route in external_routes
+            if isinstance(route, dict)
+        }
+        # 外投回执回到同一 Mail 视图（仅返回面投影；immutable dispatch 不改写）:
+        # 送达事实以本服务真实写入的 Home 副本为准，替换原按发送方 root 的
+        # `workstation_missing` 行；notices 保持 paos-mail-notice-projection/v1
+        # 的 dict schema（items/skipped/meta 正常），外投明细放 external_routes。
+        mail_view = persisted
+        if external_routes:
+            merged: list[dict[str, Any]] = []
+            for delivery in list(persisted.get("deliveries") or []):
+                if not isinstance(delivery, dict):
+                    merged.append(delivery)
+                    continue
+                agent_text = str(delivery.get("recipient_agent_id") or "")
+                route = routes_by_agent.get(agent_text)
+                if route is None:
+                    merged.append(delivery)
+                    continue
+                merged.append(
+                    {
+                        "recipient_agent_id": agent_text,
+                        "state": str(route.get("mail_state") or "delivered"),
+                        "path": str(route.get("mail_path") or ""),
+                    }
+                )
+            counts: dict[str, int] = {}
+            for delivery in merged:
+                state = str(delivery.get("state") or "unknown")
+                counts[state] = counts.get(state, 0) + 1
+            mail_view = {**persisted, "deliveries": merged, "counts": counts}
+            skipped_view = [
+                (
+                    # skipped 同对象不再与 external_routes 自相矛盾：外投已由
+                    # 真实 Home 副本承载（delivery_state 反映该外投事实）。
+                    {**entry, "delivery_state": str(routes_by_agent[entry.get("agent_id")].get("mail_state")), "via": "external_route"}
+                    if isinstance(entry, dict) and entry.get("agent_id") in routes_by_agent
+                    else entry
+                )
+                for entry in projected.get("skipped") or []
+            ]
+            projected = {
+                **projected,
+                "skipped": skipped_view,
+                "external_routes": [
+                    route for route in external_routes if route
+                ],
+            }
+    except (MailProblem, NoticeProblem, HomeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return {
+        "schema": "paos-attention-mail-send/v1",
+        "mail": mail_view,
+        "notices": projected,
+        "activation_request_id": request_id,
+        "runtime_wake_performed": False,
+    }
+
+
+def request_mail_activation(
+    *,
+    root: Path,
+    project: dict[str, Any],
+    message_id: str,
+    agents: Iterable[str] | None = None,
+    activation_request_id: str = "",
+    installation_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Persist one activation intent for an existing durable Mail source (durable only; target Runtime wakes via an independent legitimate caller trigger)."""
+    root = _runtime_root(root)
+    project_id = str(project.get("id") or "").strip()
+    lookup = resolve_home_by_registry if installation_path is None else (
+        lambda agent: resolve_home_by_registry(agent, installation_file=str(installation_path)))
+    if not project_id:
+        raise AttentionServiceProblem(
+            "attention_project_id_missing",
+            "Project 缺少 id。",
+        )
+    try:
+        status = dispatch_status(root, message_id, installation_path=installation_path, project_id=project_id,
+                                 registry_lookup=lookup if installation_path is not None else None)
+    except MailProblem as problem:
+        raise _map_problem(problem) from problem
+    if str(status.get("project_id") or "") != project_id:
+        raise AttentionServiceProblem(
+            "attention_source_project_mismatch",
+            "Mail dispatch 不属于当前 Project。",
+            {
+                "project_id": project_id,
+                "source_project_id": status.get("project_id"),
+                "message_id": message_id,
+            },
+        )
+    frozen = [str(value) for value in status.get("recipients") or []]
+    requested = [str(value) for value in agents or [] if str(value)]
+    selected = frozen if not requested else [value for value in frozen if value in set(requested)]
+    unknown = [value for value in requested if value not in frozen]
+    if unknown:
+        raise AttentionServiceProblem(
+            "attention_recipient_not_in_source",
+            "指定 Home 不属于该 Mail 的冻结接收集合。",
+            {"unknown_agents": unknown, "frozen_recipients": frozen},
+        )
+    request_id = activation_request_id.strip() or new_activation_request_id()
+    # 冻结 recipients 仍按 immutable dispatch（原 dispatch 内容不变，读取作用面
+    # 不受影响）；投递事实与 Notice 身份改沿真实收件 Home 层做，避免发送方
+    # root 的 dispatch 投递投影误挡跨 Project 正常读取与 notify 同根：
+    #   - 送达事实读收件 Home durable Mail（缺失/不可操作未按原 dispatch 误报）；
+    #   - Notice 身份 isomorphic 于 send 正式 source-status（home_kind/home_id/
+    #     project_id 按实际收件 Home，跨 Project 是收件方自己的 Project）。
+    same_session_ids = {
+        str((item or {}).get("id") or "")
+        for item in project.get("sessions") or []
+    }
+    results: list[dict[str, Any]] = []
+    subject = str(status.get("subject") or message_id)
+    if not activation_request_id.strip():
+        # 与 send --request-activation 的初始意图同 derivation（frozen 全集），
+        # 同 mail notify 复用同一 activation_request_id，不派生新随机值。
+        request_id = _stable_initial_activation_request_id(
+            source_kind="mail",
+            source_ref=message_id,
+            targets=frozen,
+        )
+    for agent_id in selected:
+        if agent_id in same_session_ids:
+            try:
+                ref = project_agent_home(
+                    project=project,
+                    agent_id=agent_id,
+                    root_override=str(root),
+                )
+            except HomeProblem as problem:
+                raise _map_problem(problem) from problem
+        else:
+            try:
+                ref = lookup(agent_id)
+            except (HomeProblem, AttentionServiceProblem) as problem:
+                raise AttentionServiceProblem(
+                    "attention_recipient_home_unresolved",
+                    f"接收者 Home 无法按安装 registry 解析：{agent_id}",
+                    {"agent_id": agent_id, "cause": str(problem)},
+                ) from problem
+        home_path = Path(str(ref["home_path"]))
+        mail_path = home_path / "mailbox" / f"{message_id}.md"
+        if not inbox.exists(mail_path):
+            results.append(
+                {
+                    "agent_id": agent_id,
+                    "state": "blocked_source_not_delivered",
+                    "delivery_state": "missing",
+                }
+            )
+            continue
+        try:
+            mail_text = inbox.text(mail_path)
+        except (OSError, UnicodeError) as problem:
+            raise AttentionServiceProblem(
+                "attention_source_mail_unreadable",
+                f"收件 Home durable Mail 无法读取：{mail_path}",
+                {"agent_id": agent_id, "message_id": message_id, "path": str(mail_path)},
+            ) from problem
+        meta = parse_mail_frontmatter(mail_text)
+        if (
+            str(meta.get("message_id") or "") != message_id
+            or str(meta.get("recipient_agent_id") or "") != agent_id
+        ):
+            raise AttentionServiceProblem(
+                "attention_source_mail_mismatch",
+                "收件 Home durable Mail 与 message_id/recipient 不一致，拒绝登记激活 intent。",
+                {
+                    "agent_id": agent_id,
+                    "message_id": message_id,
+                    "mail_path": str(mail_path),
+                },
+            )
+        # 内容级核验沿既有 Mail 合同（dispatch expected sha 唯一事实，二 ID 不足以证原件）：不一致=源被改，诚实拒绝。
+        actual_sha = _sha256_text(mail_text)
+        expected_sha = expected_mail_sha(root, message_id, agent_id,
+            installation_path=installation_path, project_id=project_id)
+        if expected_sha and actual_sha != expected_sha:
+            raise AttentionServiceProblem(
+                "attention_source_mail_content_conflict",
+                "收件 Home durable Mail 正文与原 dispatch 不一致（内容被改），已拒绝。",
+                {
+                    "agent_id": agent_id,
+                    "message_id": message_id,
+                    "mail_path": str(mail_path),
+                    "actual_sha256": actual_sha,
+                    "expected_sha256": expected_sha,
+                },
+            )
+        try:
+            home_kind = str(ref.get("home_kind") or "project_agent")
+            home_id = str(ref.get("home_id") or agent_id)
+            ref_project_id = str(ref.get("project_id") or "")
+            identity = input_identity(
+                home_kind=home_kind,
+                home_id=home_id,
+                project_id=ref_project_id,
+                source_kind="mail",
+                source_ref=message_id,
+            )
+            nid = notice_id_for(identity)
+            try:
+                read_notice(home_path, nid)
+            except NoticeProblem as problem:
+                if problem.code != "notice_missing":
+                    raise
+                create_notice(
+                    home_path=home_path,
+                    home_kind=home_kind,
+                    home_id=home_id,
+                    project_id=ref_project_id,
+                    source_kind="mail",
+                    source_ref=message_id,
+                    summary=subject,
+                )
+            requested_notice = request_notice_activation(
+                home_path=home_path,
+                notice_id=nid,
+                activation_request_id=request_id,
+            )
+        except (HomeProblem, NoticeProblem) as problem:
+            raise _map_problem(problem) from problem
+        results.append(
+            {
+                "agent_id": agent_id,
+                "home_kind": home_kind,
+                "home_id": home_id,
+                "home_project_id": ref_project_id,
+                "state": "activation_requested",
+                "notice_id": requested_notice.get("notice_id"),
+                "activation_request_id": request_id,
+            }
+        )
+    return {
+        "schema": "paos-attention-activation-request/v1",
+        "project_id": project_id,
+        "source_kind": "mail",
+        "source_ref": message_id,
+        "activation_request_id": request_id,
+        "results": results,
+        "runtime_wake_performed": False,
+    }
+
+
+def register_source_input(
+    *,
+    home_ref: dict[str, Any],
+    source_kind: str,
+    source_ref: str,
+    summary: str,
+    request_activation: bool,
+    activation_request_id: str = "",
+) -> dict[str, Any]:
+    """Register a verified CAT/direct source after its transport layer persists it."""
+    try:
+        ref = normalize_home_ref(home_ref)
+        request_id = activation_request_id.strip()
+        if request_activation and not request_id:
+            request_id = new_activation_request_id()
+        item = create_notice(
+            home_path=Path(ref["home_path"]),
+            home_kind=ref["home_kind"],
+            home_id=ref["home_id"],
+            project_id=ref["project_id"],
+            source_kind=source_kind,
+            source_ref=source_ref,
+            summary=summary,
+            activation_request_id=request_id if request_activation else "",
+        )
+    except (HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return {
+        "schema": ATTENTION_SERVICE_SCHEMA,
+        "home": ref,
+        "notice": item,
+        "activation_request_id": request_id,
+        "runtime_wake_performed": False,
+    }
+
+
+def activation_work(home_ref: dict[str, Any]) -> dict[str, Any]:
+    """Read P3 work without performing any native side effect."""
+    try:
+        ref = normalize_home_ref(home_ref)
+        items = activation_candidates(Path(ref["home_path"]))
+    except (HomeProblem, NoticeProblem) as problem:
+        raise _map_problem(problem) from problem
+    return {
+        "schema": "paos-attention-activation-work/v1",
+        "home": ref,
+        "items": items,
+    }
+
+
+
+
+
+
+def _takeover_mail_source(home_ref: dict[str, Any], source_ref: str,
+                          recipient_aliases: set[str] | None) -> dict[str, Any]:
+    home_path = Path(str(home_ref["home_path"]))
+    try:
+        if str(home_ref.get("home_kind") or "") == "project_agent":
+            root = Path(str(home_ref.get("project_root") or ""))
+            item = _find_mail_item(root=root, agent_id=str(home_ref["home_id"]), lookup=source_ref)
+        else:
+            filename = (
+                source_ref[len("legacy-mail-file:"):]
+                if source_ref.startswith("legacy-mail-file:")
+                else f"{source_ref}.md"
+            )
+            path = home_path / "mailbox" / filename
+            if not inbox.exists(path):
+                raise MailProblem(
+                    "mail_message_missing",
+                    f"Mail message 不存在：{path}",
+                    {"agent_id": str(home_ref["home_id"]), "path": str(path)},
+                )
+            item = {"filename": path.name, "path": str(path), "message_id": path.stem}
+        return _read_mail_item_file(item, agent_id=str(home_ref["home_id"]),
+                                    recipient_aliases=recipient_aliases)
+    except (MailProblem, AttentionServiceProblem) as problem:
+        code = "attention_takeover_source_missing"
+        if isinstance(problem, AttentionServiceProblem) and problem.code.endswith("recipient_mismatch"):
+            code = problem.code
+        raise AttentionServiceProblem(
+            code,
+            "Notice 的 Mail durable 来源无法读取；未标读、未写 Current。",
+            {"source_ref": source_ref, "cause": str(problem)},
+        ) from problem
+
+
+def takeover_input(
+    *,
+    home_ref: dict[str, Any],
+    notice_id: str,
+    updates: dict[str, Any],
+    expected_fingerprint: str | None = None,
+    recipient_aliases: set[str] | None = None,
+) -> dict[str, Any]:
+    """Read one durable input, mark its Notice read, then switch this Home's Current."""
+    try:
+        ref = normalize_home_ref(home_ref)
+    except HomeProblem as problem:
+        raise _map_problem(problem) from problem
+    if not updates:
+        raise AttentionServiceProblem(
+            "attention_takeover_current_empty",
+            "接手必须明确提交本次 Current 字段（--set field=value）。",
+            {"valid_fields": list(TODO_CURRENT_FIELDS)},
+        )
+    unknown = sorted(k for k in updates if k not in TODO_CURRENT_FIELDS)
+    if unknown:
+        raise AttentionServiceProblem(
+            "attention_takeover_current_unknown",
+            "存在未知 Current 字段；未读取、未标读、未写 Current。",
+            {"unknown_fields": unknown, "valid_fields": list(TODO_CURRENT_FIELDS)},
+        )
+    try:
+        notice = read_notice(Path(str(ref["home_path"])), notice_id)
+    except NoticeProblem as problem:
+        raise _map_problem(problem) from problem
+    if expected_fingerprint:
+        current_fp = fingerprint_todo(todo_path(ref))
+        if current_fp != expected_fingerprint:
+            raise AttentionServiceProblem(
+                "attention_takeover_todo_changed",
+                "TODO 指纹已变化；未读取、未标读、未写 Current。",
+                {"expected": expected_fingerprint, "actual": current_fp},
+            )
+    source_kind = str(notice.get("source_kind") or "")
+    source_ref = str(notice.get("source_ref") or "")
+    if source_kind != "mail":
+        raise AttentionServiceProblem(
+            "attention_takeover_source_unsupported",
+            "本入口目前只支持可读取的 Mail durable 来源；未标读、未写 Current。",
+            {"source_kind": source_kind, "source_ref": source_ref},
+        )
+    try:
+        update_home_todo_fields(
+            home_ref=ref, updates=updates,
+            expected_fingerprint=expected_fingerprint, dry_run=True,
+        )
+    except AttentionServiceProblem:
+        raise
+    source = _takeover_mail_source(ref, source_ref, recipient_aliases)
+    stages = {"source": "read", "notice_read": False, "current": False}
+    try:
+        marked = mark_input_read(home_ref=ref, notice_id=notice_id,
+                                 recipient_aliases=recipient_aliases)
+        stages["notice_read"] = True
+    except AttentionServiceProblem as problem:
+        details = dict(getattr(problem, "details", {}) or {})
+        details["stages"] = stages
+        raise AttentionServiceProblem(
+            "attention_takeover_notice_read_failed",
+            "原输入已读取，但 Notice 标读失败；Current 未切换。",
+            details,
+        ) from problem
+    try:
+        updated = update_home_todo_fields(
+            home_ref=ref, updates=updates, expected_fingerprint=expected_fingerprint,
+        )
+        stages["current"] = True
+    except AttentionServiceProblem as problem:
+        details = dict(getattr(problem, "details", {}) or {})
+        details["stages"] = stages
+        raise AttentionServiceProblem(
+            "attention_takeover_current_failed",
+            "原输入已读取且 Notice 已标读，但 Current 切换失败；请从这两步事实接续。",
+            details,
+        ) from problem
+    return {
+        "schema": ATTENTION_SERVICE_SCHEMA,
+        "home": ref,
+        "input": source,
+        "notice": marked.get("notice") or notice,
+        "current": updated.get("current") or {},
+        "tasks_count": updated.get("tasks_count"),
+        "stages": stages,
+    }

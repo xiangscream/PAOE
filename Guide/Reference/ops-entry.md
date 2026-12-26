@@ -37,18 +37,20 @@ $targetProject = '3004'  # 接手人所在项目，查对方唤醒状态时用
 
 ### 恢复、收件与记录
 
-接手正式工作时更新本人 TODO，写清交付和下一步。简单小事直接办；需要现成方法时先看 Libraries 的标题与用途，匹配再读必要小节。
+接手正式工作时用 `task resume` 接回当前任务，写清交付和下一步；新开一项用 `task new` 分配短任务号。简单小事直接办；需要现成方法时先看 Libraries 的标题与用途，匹配再读必要小节。普通消息直接 `agent send`，无需任务号或先认领。
 
 | 要做的事 | PowerShell 命令 | 读回或下一步 |
 | --- | --- | --- |
-| 恢复当前工作 | `& $paos orient $project $me --read` | 实读 AGENTS、INDEX、ENTRY、TODO 及本轮原输入。已登记的 Codex 本人在原 Desktop 用 `--resume`。 |
+| 接续当前任务 | `& $paos task resume $me` | 读回本人当前任务、原话/共用稿与下一步；没有当前任务时明确指定任务号。需要完整 AGENTS/INDEX/ENTRY 时再按 Harness 用 `orient ... --read`（Codex 原 Desktop 用 `--resume`）。 |
+| 新开一项 | `& $paos task new $me --title '核对讲稿' --next '读开头三段' [--note 'Works/草稿.md'] [--present 'Works/讲稿.md']` | 自动分配短号 T1、T2。单人在 TODO 内记录；多人共用一份 Markdown 原稿才带 `--note`，不另维护副本。 |
+| 记原话、处理和下一步 | `& $paos task log $me $taskId --quote '原话' --body '已核对的改动' --next '下一步'` | 写入任务正文或同一份共用稿；省略任务号和 `--next` 时沿用当前任务并保留已有下一步。 |
+| 来信入稿并收原信 | `& $paos inbox $project $me`，`& $paos mail read $project $me $mailId`，再执行 `& $paos task log $me $taskId --mail $mailId --body '处理'` | 普通消息可直接读后办理；要接入任务原话时用 `--mail`，写入成功后原信自动收起，不需要先 claim，也不要求任务号才能收普通消息。 |
+| 普通消息直发 | `& $paos agent send $project --to $peer --subject '核对原稿' --body '...'` | 无需先建任务号；需要下游行动时按送达规则提醒。 |
 | 找协作者 | `& $paos peers $project $me --summary` | 按员工号和职责选择接手人。 |
-| 收信并读原文 | `& $paos inbox $project $me`，再执行 `& $paos mail read $project $me $mailId` | 从收件结果取真实的 `$mailId` 和对应的 `$noticeId`。 |
-| 静默接手并入 Task | `& $paos mail claim $project $me $mailId --task $taskId`（Rooter 用 `mail rooter-claim $mailId --task $taskId`） | 接手静默且幂等；省略 `--task` 时用 `--title` 新建 Task。个人 Current 由本人按优先级管理。细则见 [邮件接手与提醒边界](../guide-paos-cat-operations.md#邮件接手todo-联动与提醒边界)。 |
-| 写回本信结果 | `& $paos mail result $project $me $mailId --result $result`（安装级用 `mail rooter-result $mailId`） | 写本信结论与可回读的成果位置。另有来信或工作仍待办时保持原任务，按[输入清理](../input-cleanup.md)处理。本命令不负责唤醒。 |
-| 更新一项打算 | `& $paos task update $me $taskId --plan '核对引用后合稿'` | [按号更新打算、切换任务与呈现](../TODO-AND-MINT.md#从任务找到成果) |
-| 更新当前一步 | `& $paos attention todo-update $project $me --set 'next_action=核对原稿后交付链接'` | 仅更新 Current。整体编辑 Tasks 或 Pinned 时再查 `attention todo-write --help`。 |
-| 处理普通通知 | `& $paos attention handle $project $me $noticeId --resolution '已处理' --action-ref $artifact` | 用于不走 `mail result` 路径的普通通知收口；`$artifact` 填实际成果或记录路径，业务结果写回项目。 |
+| 明确阶段交付 | `& $paos stage deliver $me --task $taskId --id $deliveryId --artifact $artifact --result '本段结果' --next '下一步'` | 保留原阶段交付流程与回执；整项验收用 `task accept`。 |
+| 处理普通通知 | `& $paos attention handle $project $me $noticeId --resolution '已处理' --action-ref $artifact` | 用于不需入稿自动收信的普通通知收口；`$artifact` 填实际成果或记录路径。 |
+
+日常直接用 `task new/log/resume` 和普通消息；`mail claim/result`、`attention todo-update/todo-write` 等保留给明确的原专项流程或直接维护，不作为普通交流的前置。
 
 ### 铸币检查点接续
 
@@ -186,17 +188,17 @@ $exm = '<从本机 EXM 方法取得的完整脚本路径>'
 | 读待处理输入 | `inbox <project> <本人Sxxx>` / `mail list/read` |
 | 记录本人已读 | 实读后用 `attention read <project> <本人Sxxx> <notice>`；Rooter 用 `attention rooter-read <notice>`。标读不代替处理输入或完成任务 |
 | 接手与更新 | `attention takeover` / `todo-update` / `todo-write` / `handle`；[当前页与输入](../guide-paos-cat-operations.md#当前页与输入) |
-| 生成本人公开联系包 | [工位Contact薄入口](../guide-paos-cat-operations.md#工位-contact-薄入口)：创建CONTACT.md、contact.py、STATUS.md；保留已有文件 |
+| 共享联系/外部授权收发 | [工位Contact薄入口](../guide-paos-cat-operations.md#工位-contact-薄入口)：主体 `paos_contact_entry.py --installation-file <路径> --home <Sxxx> status/prepare/send/notify`；新工位不生成逐席联系文件，旧工位本地入口沿用 |
 | 查联系或原消息结果 | `status <project> <本人Sxxx>` / `wake status <project> <本人Sxxx>`；已发信使用 `status ... --message-id <原ID>` |
 | 加入已有项目、创建新工位 | [项目和工位创建](../../Project-Template/README.md#新项目和工位的创建) |
-| 配置本人唤醒器 | [入职与唤醒器](../../Project-Template/Workstations/_workstation/notices/README.md#配置与启动)（Antigravity App 见 [原会话开工与续工](../../Project-Template/Workstations/_workstation/notices/README.md#原会话开工与续工)） |
+| 配置本人唤醒器 | 按实际宿主使用 PAOE 主体 GUI 或 `paos wake` 系列；说明书见 [共享入职与唤醒说明](../../Project-Template/Workstations/_workstation/notices/README.md#配置与启动)；旧工位本地 notices 脚本沿用 |
 | 项目定位 / 首次登记 | `project show` / `project register --root --coordinator`；不创建项目管理状态 |
 | 安装定位或库路径异常 | `install show` / `library roots show` / `health`；[Rooter 安装](../guide-rooter-installation.md) |
 | 对话、日会、Tips 归位 | 日常输入整理（`<workflow_root>/Workflows/wf-meeting-audio-package.md`） |
 
 ## 联系同事与 Rooter
 
-项目成员先用 `paos peers <本人项目ID> <本人Sxxx>` 找已登记同事；职责/专长来自项目 `TEAM.md` 的现行成员小节，CLI 未识别时直接打开其 `team_source.path`。返回值的 `installation_support` 单独列出安装级 Rooter（如已登记）；Rooter 不属于 Project 成员，也不需要创建 rooter 项目。联系人读面不探测在线状态，无法证明对方已接手。
+项目成员先用 `paos peers <本人项目ID> <本人Sxxx>` 找已登记同事；职责/专长来自项目 `TEAM.md` 的现行成员小节，CLI 未识别时直接打开其 `team_source.path`。返回值的 `installation_support` 单独列出安装级 Rooter（如已登记）；Rooter 不属于 Project 成员，也不需要创建 rooter 项目。普通任务和消息不依赖 Rooter；仅安装、唤醒或运行异常时按需联系。联系人读面不探测在线状态，无法证明对方已接手。
 
 项目 Agent 向已登记 Rooter 提交一个需要接续的新请求，使用已有高层入口：
 

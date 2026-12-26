@@ -11,24 +11,22 @@
 
 | 内容 | 准确入口 |
 | --- | --- |
-| 硬基座代码 | [Core](Core/) |
-| 程序源码 | [Source](Core/code/personal-agent-os/) |
-| 安装描述 | 本机 `PAOS_INSTALLATION_FILE`；新安装默认为 `Core/config/local/installation.json` |
+| PAOE 主体与可选组件 | Obsidian 设置 → 第三方插件。命令入口可在 PAOE 主体设置复制。 |
+| 程序源码 | [同版公开仓库](https://github.com/xiangscream/PAOE/tree/system-v0.4.0/Core) |
+| 安装登记 | 用户目录下的 `.paos/installation.json`。自定位置读 `PAOS_INSTALLATION_FILE`。 |
 | 方法库登记 | 安装描述中的 `library_roots_config` |
 | 安装数据与 Registry | 安装描述中的 `data_root` |
 | 维护者工位 | [Rooter 公共入口](rooter/README.md)；实际 ENTRY/TODO 位于登记的 `rooter_home` |
 | 维护成果与历史记录 | `rooter_home/Records/` |
 
-准确版本以 `health` 与 Core 实际 checkout 为准；接受与采用证据保存在对应维护记录，不能默认本机与 GitHub main 相同。
+在 PowerShell 查看实际位置和运行结果。下例使用默认安装。
 
 ```powershell
-python -X utf8 -B Core/code/personal-agent-os/scripts/paos.py --installation-file Core/config/local/installation.json health
-python -X utf8 -B Core/code/personal-agent-os/scripts/paos.py --installation-file Core/config/local/installation.json install show
+$paos = "$HOME\.paos\bin\paos.cmd"
+& $paos install show    # 当前程序与数据目录
+& $paos install detect  # 登记项目、工位和客户端
+& $paos health          # 检查本机资料和运行入口
 ```
-
-installation.json 的 source_root、data_root、library_roots_config、rooter_home 分别定位程序、安装数据、方法登记和 Rooter 工位。配置修改沿现有 CLI、schema 与当前授权执行。
-
-以上命令在 System 根目录执行；已有机器将参数替换为自己的权威安装描述，避免创建第二套配置。
 
 ## 遇到问题找谁
 
@@ -41,21 +39,17 @@ installation.json 的 source_root、data_root、library_roots_config、rooter_ho
 
 Home 保存工作，Harness 执行模型，Contact 连接已绑定会话。配置存在、提醒受理、本人实读和任务完成分别核实；自动恢复须由本机实际验收。
 
-成员职责或TEAM变更后，用现有汇总器更新本机PROJECTS，不手工另维护一份名册。在System根运行：`python Core/code/personal-agent-os/scripts/paos_team_overview.py --installation-file <本机安装描述> --output PROJECTS.md --write`。改为`--check`只核是否过期；生成的机器路径不纳入公共发布。
+项目名册由各项目的 TEAM 和本机登记汇总。查看全体成员可用 System 画板的「成员」。维护者需要重建 `PROJECTS.md` 时，从 System 库运行以下命令。个人的名册只保存在本机。
 
-文件不可用时核准确原件，不从空结果推断项目不存在；保留原登记、处理缺盘或读取错误。普通文件操作不依赖旧 Core/Bridge 或 Dashboard。
+```powershell
+$core = '.obsidian/plugins/paoe-core'
+& "$core/python/python.exe" -B -X utf8 "$core/Core/code/paoe/scripts/paos_team_overview.py" --installation-file "$HOME/.paos/installation.json" --output PROJECTS.md --write
+```
 
 ## 备份与记录
 
-- System 备份覆盖 Core、Rooter、规则与母版。独立 Libraries、项目库及宿主 Runtime/凭据分别保护。
-- Rooter 的维护报告集中在 `rooter/Records/`；当前行动只维护在本人 TODO。
-- 旧安装、导航原页与退出使用的备份放在 `.backups/`。移动映射与哈希见对应维护记录。
-- 回退前先保护新输入和未提交修改，再核准确配置与作用范围，保留历史证据。
+把当前安装位置、命令入口、插件、设置和用到的本机接收器配置放到库外备份。工作资料分开保留，包含项目、方法、经历、最新工位和库外收件。还原软件时沿用最新工作。详见[原机升级和回退](UPGRADE.md#已有机器升级)。
 
 ## 可选界面与学习
 
-[CAT](CAT/README.md) 是否可用按本机配置核对。可选 Board 从 `Core` 目录用 `python portable.py serve` 启动，默认地址为 [127.0.0.1:8780](http://127.0.0.1:8780/)；参数查当前 `serve --help`，本页不代表服务已运行。
-
-[学习路线](Learning/ROADMAP.md) · [个人笔记](Learning/NOTES/README.md)
-
-需要追代码时，从 Source 的 `scripts/paos.py` 沿 Registry、Home、TODO、Mail/Notice、Library 与 Contact 模块追一条实际调用。远端[学习基线](https://github.com/xiangscream/PAOS-portable/blob/b8d6263e4da7b045c48a6bb2acbd4230d83c653a/LEARNING-BASELINE.md)说明的是文档版本；本机执行版本读实际安装。
+[第一次使用](UPGRADE.md#新机器安装) · [CAT 原讨论](CAT/README.md) · [术语表](Learning/GLOSSARY.md) · [学习路线](Learning/ROADMAP.md)
