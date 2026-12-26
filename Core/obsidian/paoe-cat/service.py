@@ -7,6 +7,7 @@ already running service.
 """
 from __future__ import annotations
 
+import json
 import select
 import socket
 import sys
@@ -79,4 +80,8 @@ def run(
     stop: threading.Event,
     ready: Callable[..., None],
 ) -> None:
-    _serve(installation, data, stop, ready)
+    prefs = data / "runtime/plugins/preferences.json"
+    settings = json.loads(prefs.read_text("utf-8")) if prefs.exists() else {}
+    # A second isolated installation may request an OS-assigned loopback port.
+    port = settings.get("cat", {}).get("port", PORT)
+    _serve(installation, data, stop, ready, port=port)

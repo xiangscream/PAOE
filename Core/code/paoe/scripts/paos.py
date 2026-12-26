@@ -59,6 +59,27 @@ from paos_todo import TodoProblem
 from paos_workstation import WorkstationProblem, posix_windows_drive_locator
 
 
+def _installed_cat(args: argparse.Namespace, installation: Path) -> None:
+    """Scope implicit room calls to the plugin serving this installation.
+
+    Standalone source users and explicit URLs retain their existing endpoints.
+    In the desktop distribution, an absent optional plugin must not route a
+    request to another profile's room at a guessed default port.
+    """
+    field = "url" if args.command == "cat" else "cat_url"
+    if not hasattr(args, field) or Path(__file__).resolve().parents[4].name != "paoe-core":
+        return
+    if getattr(args, field) not in (None, "", "http://127.0.0.1:8870"):
+        return
+    from paos_plugin_worker import Worker
+    status = Worker(installation, "cat").status()
+    endpoint = status.get("endpoint") if status["running"] else None
+    if not endpoint and args.command in {"cat", "team-plan", "task"}:
+        raise CliError("请在这个库里启用 PAOE CAT 圆桌。", error_code="cat_unavailable")
+    setattr(args, field, endpoint)
+    args.cat_offline = not endpoint
+
+
 def execute(
     args: argparse.Namespace,
     registry: ProjectRegistry,
@@ -75,6 +96,7 @@ def execute(
     if not (creates_registration or creates_workstation or reads_history):
         _resolve_staff_number_recipients(args)
         _validate_resolved_identity_subject(args, registry, resolved_installation_path)
+    _installed_cat(args, resolved_installation_path)
     if args.command == "cat":
         from paos_mint import cat_event
         return execute_cat(

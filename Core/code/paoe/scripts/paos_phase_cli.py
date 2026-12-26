@@ -233,6 +233,9 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
         role_deadline = monotonic() + 4
         for ref in task["source_refs"]:
             if ref.startswith(ROLE):
+                if getattr(args, "cat_offline", False):
+                    result["omitted"].append({"kind":"active_role","path":ref,"reason":"cat_disabled"})
+                    continue
                 try:
                     # Keep local originals when the room is offline. The CAT
                     # reader reports CatActivationProblem, unlike RestClient.
