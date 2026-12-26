@@ -384,6 +384,23 @@ class StageCliTests(unittest.TestCase):
         self.assertEqual(before, self.todo.read_bytes())
         self.assertEqual(len(self.cli("content", "changes")["changes"]), 2)
 
+    def test_resume_preserves_delivered_text_but_not_a_later_draft(self):
+        from paos_content import list_changes, read_change
+        home, kwargs = self._stage_input()
+        path = self.project / "out.md"
+        original = path.read_bytes().decode("utf-8-sig")
+        with patch("paos_stage.record_version", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.OperationalError):
+                deliver(self.data, home, **kwargs)
+        path.write_text("unsubmitted draft", encoding="utf8")
+        deliver(self.data, home, **kwargs)
+        edits = [row for row in list_changes(self.data, 0, 10)["changes"] if row["locator"] == str(path)]
+        self.assertEqual(len(edits), 2)
+        change = read_change(self.data, edits[-1]["seq"])
+        self.assertEqual(change["before"]["body"], original)
+        self.assertEqual(change["after"]["state"], "not_captured")
+        self.assertIsNone(change["after"]["body"])
+
     def test_stop_only_continues_active_unblocked_work_once(self):
         args = ["context", "stop", "S010", "--event", "run.1"]
         presence = self.cli(*args, "--presence-only")
