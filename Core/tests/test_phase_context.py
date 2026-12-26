@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"))
-from paos_context import guidance_text, read_context, read_current_task
+from paos_context import _linked_task_texts, guidance_text, read_context, read_current_task
 from paos_guidance import DELIVERY_GUIDE, RESUME_GUIDE, guide_excerpt, resolve_guide_ref, with_guidance_hint
 from paos_todo import render_todo
 
@@ -55,12 +55,251 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual(bodies["input"], "The actual request")
         self.assertIn("Review", bodies["role"])
         self.assertNotIn("Other role", bodies["role"])
+        self.assertIn("S002", bodies["team"])
+        self.assertIn("Other role", bodies["team"])
         self.assertIn("T1", bodies["task"])
         self.assertNotIn("Other responsibility", "\n".join(bodies.values()))
         self.assertEqual(
             before,
             {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()},
         )
+
+    def test_recovery_lists_named_task_collaborators_and_project_team(self):
+        self.team = self.root / "TEAM.md"
+        self.team.write_text(
+            "## 当前成员\n"
+            "### S001\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：复核。\n"
+            "- Harness：OpenCode。\n"
+            "- 工位与联系：[ENTRY](Workstations/S001/ENTRY.md)。\n"
+            "### S002\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：Other role\n"
+            "- Harness：OpenCode。\n"
+            "### S902\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：视频裁切。\n"
+            "- Harness：DSH web。\n"
+            "- 工位与联系：[ENTRY](Workstations/S902/ENTRY.md)。\n"
+            "### S903\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：字幕整理。\n"
+            "- Harness：DSH web。\n"
+            "### S904\n"
+            "- 成员状态：暂停保留。\n"
+            "- 职责/专长：旧视频任务。\n"
+            "- Harness：DSH web。\n",
+            encoding="utf8",
+        )
+        (self.root / "Works").mkdir()
+        (self.root / "Works" / "intent.md").write_text(
+            "## now\n本任务由 S903 整理字幕。\n## past\nS908 旧工作。\n", encoding="utf8"
+        )
+        (self.root / "PROJECTS.md").write_text(
+            "# 项目名册\n\n## 其他项目\n项目 9001：[项目首页](<file:///example/INDEX.md>)\n\n"
+            "| 员工 | 职责 | 运行端 | 当前工作 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| [S905](<file:///example/Workstations/S905/ENTRY.md>) | 视频观察 | DSH web | "
+            "[待办](<file:///example/Workstations/S905/TODO.md>) |\n",
+            encoding="utf8",
+        )
+        path = self.home / "TODO.md"
+        path.write_text(path.read_text("utf8").replace(
+            "Read first message",
+            "Read first message\n视频交 S902；跨项目咨询 S905。\n"
+            "- [意图](../../Works/intent.md#now)\n- [外部](../outside.md)",
+        ), encoding="utf8")
+
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact")
+        self.assertTrue(got["ok"], got["missing"])
+        team = next(document["body"] for document in got["documents"] if document["kind"] == "team")
+        self.assertIn("本次约定（仅结构化分工）", team)
+        self.assertIn("本任务无结构化分工记录", team)
+        self.assertIn("普通提及（仅实职、状态与出处，不作派工）", team)
+        self.assertIn("S902（3002 · DSH web）", team)
+        self.assertIn("视频交 S902", team)
+        self.assertIn("视频裁切", team)
+        self.assertNotIn("约定依据", team.split("S902（", 1)[1].splitlines()[0])
+        self.assertIn("S903（3002 · DSH web）", team)
+        self.assertIn("字幕整理", team)
+        self.assertNotIn("S908", team)
+        self.assertIn("S905（9001 · DSH web）", team)
+        self.assertIn("视频观察", team)
+        self.assertIn("S002 · OpenCode · Other role", team)
+        inactive = team.split("本项目 TEAM 非在队成员（按原态列出）：", 1)[1].split("本项目在队成员：", 1)[0]
+        self.assertIn("旧视频任务", inactive)
+        active = team.split("本项目在队成员：", 1)[1]
+        self.assertNotIn("S904", active)
+        self.assertIn("名册入口", team)
+        self.assertIn("PROJECTS.md", team)
+        turn = read_context(self.ref, staff_number="S001", task_id="T1", reason="turn")
+        self.assertFalse(any(document["kind"] == "team" for document in turn["documents"]))
+
+    def test_recovery_without_named_contact_gives_roster_entry_not_keyword_guess(self):
+        self.team = self.root / "TEAM.md"
+        self.team.write_text(
+            "## 当前成员\n"
+            "### S001\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：复核。\n"
+            "### S902\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：视频裁切。\n"
+            "- Harness：DSH web。\n",
+            encoding="utf8",
+        )
+        path = self.home / "TODO.md"
+        path.write_text(path.read_text("utf8").replace(
+            "Read first message", "Read first message\n需要视频切片，但没有指定联系人。",
+        ), encoding="utf8")
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact")
+        self.assertTrue(got["ok"], got["missing"])
+        team = next(document["body"] for document in got["documents"] if document["kind"] == "team")
+        self.assertIn("本任务无结构化分工记录", team)
+        self.assertIn("普通提及（仅实职、状态与出处，不作派工）", team)
+        self.assertNotIn("约定依据：", team)
+        self.assertNotIn("S902（", team)
+        self.assertIn("名册入口", team)
+        self.assertIn("PROJECTS.md", team)
+
+    def test_recovery_marks_unknown_contact_and_missing_original_without_blocking(self):
+        from paos_todo import parse_todo
+
+        self.team = self.root / "TEAM.md"
+        self.team.write_text(
+            "## 当前成员\n"
+            "### S001\n"
+            "- 成员状态：在队。\n"
+            "- 职责/专长：复核。\n",
+            encoding="utf8",
+        )
+        path = self.home / "TODO.md"
+        path.write_text(path.read_text("utf8").replace(
+            "Read first message", "Read first message\n视频交 S999；原件 Works/missing.md。",
+        ), encoding="utf8")
+        todo = parse_todo(path.read_text("utf8"))
+        todo["tasks"][0]["source_refs"].append("Works/missing.md")
+        path.write_text(render_todo(
+            home_kind=todo["home_kind"], home_id=todo["home_id"], project_id=todo["project_id"],
+            tasks=todo["tasks"], **todo["current"],
+        ), encoding="utf8")
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact")
+        self.assertTrue(got["ok"], got["missing"])
+        team = next(document["body"] for document in got["documents"] if document["kind"] == "team")
+        self.assertIn("[地址/工号待核实: S999]", team)
+        self.assertIn("missing.md", team)
+        self.assertIn("名册入口", team)
+        self.assertIn("PROJECTS.md", team)
+
+    def test_recovery_links_are_home_relative_sectioned_and_project_local(self):
+        project = self.root / "project"
+        home = project / "Workstations" / "S901"
+        home.mkdir(parents=True)
+        (project / "Works").mkdir(parents=True)
+        (project / "Works" / "story.md").write_text(
+            "## now\n当前 S902 接手\n## past\nS908 旧工作\n", encoding="utf8"
+        )
+        (self.root / "outside.md").write_text("S907 unrelated\n", encoding="utf8")
+        home_relative, home_missing = _linked_task_texts(
+            "[稿](../../Works/story.md#now)", home, project
+        )
+        self.assertEqual(home_missing, [])
+        self.assertTrue(any("S902" in text and "S908" not in text for text in home_relative))
+        project_relative, project_missing = _linked_task_texts(
+            "[稿](Works/story.md#now)", home, project
+        )
+        self.assertEqual(project_missing, [])
+        self.assertTrue(any("S902" in text and "S908" not in text for text in project_relative))
+        outside_texts, outside_missing = _linked_task_texts(
+            "[稿](../outside.md)", home, project
+        )
+        self.assertEqual(outside_texts, [])
+        self.assertIn("../outside.md", outside_missing)
+
+    def test_recovery_keeps_team_role_and_rejects_similar_or_absent_staff(self):
+        from paos_todo import parse_todo
+
+        self.team = self.root / "TEAM.md"
+        self.team.write_text(
+            "## 当前成员\n"
+            "### S001\n- 成员状态：在队。\n- 职责/专长：复核。\n"
+            "### S902\n- 成员状态：在队。\n- 职责/专长：本库实职。\n"
+            "- Harness：OpenCode。\n"
+            "### S903\n- 成员状态：不在队。\n- 职责/专长：旧岗。\n",
+            encoding="utf8",
+        )
+        (self.root / "PROJECTS.md").write_text(
+            "## 项目 3002\n"
+            "| 员工 | 职责 | 运行端 | 当前工作 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| [S902](<file:///example/ENTRY.md>) | 旧名册 | DSH | - |\n",
+            encoding="utf8",
+        )
+        path = self.home / "TODO.md"
+        path.write_text(path.read_text("utf8").replace(
+            "Read first message", "Read first message\nS9020 旧记录\n当前 S902 接手",
+        ), encoding="utf8")
+        todo = parse_todo(path.read_text("utf8"))
+        todo["tasks"][0]["source_refs"].append("Works/S902/report.md")
+        path.write_text(render_todo(
+            home_kind=todo["home_kind"], home_id=todo["home_id"], project_id=todo["project_id"],
+            tasks=todo["tasks"], **todo["current"],
+        ), encoding="utf8")
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact")
+        self.assertTrue(got["ok"], got["missing"])
+        team = next(document["body"] for document in got["documents"] if document["kind"] == "team")
+        s902 = next(line for line in team.splitlines() if line.startswith("- S902（"))
+        self.assertIn("本库实职", s902)
+        self.assertNotIn("旧名册", s902)
+        self.assertNotIn("S9020", s902)
+        self.assertIn("旧岗", team)
+        active = team.split("本项目在队成员：", 1)[1]
+        self.assertNotIn("S903", active)
+        self.assertIn("S9020", team)
+
+    def test_recovery_only_structured_assignments_are_agreements(self):
+        from paos_todo import parse_todo
+
+        self.team = self.root / "TEAM.md"
+        self.team.write_text(
+            "## 当前成员\n"
+            "### S001\n- 成员状态：在队。\n- 职责/专长：复核。\n"
+            "### S902\n- 成员状态：在队。\n- 职责/专长：本库实职。\n"
+            "- Harness：OpenCode。\n"
+            "### S903\n- 成员状态：暂停保留。\n- 职责/专长：旧岗。\n",
+            encoding="utf8",
+        )
+        (self.root / "PROJECTS.md").write_text(
+            "项目 3002\n| S903 | 旧名册角色 | DSH | - |\n", encoding="utf8"
+        )
+        path = self.home / "TODO.md"
+        path.write_text(path.read_text("utf8").replace(
+            "Read first message", "Read first message\nS902 参与讨论，S903 待定。",
+        ), encoding="utf8")
+        todo = parse_todo(path.read_text("utf8"))
+        todo["tasks"][0]["source_refs"] += [
+            "assign:S902/T2",
+            "team-member:S903",
+        ]
+        path.write_text(render_todo(
+            home_kind=todo["home_kind"], home_id=todo["home_id"], project_id=todo["project_id"],
+            tasks=todo["tasks"], **todo["current"],
+        ), encoding="utf8")
+        got = read_context(self.ref, staff_number="S001", task_id="T1", reason="compact")
+        self.assertTrue(got["ok"], got["missing"])
+        team = next(document["body"] for document in got["documents"] if document["kind"] == "team")
+        agreement = team.split("本次约定（仅结构化分工）：", 1)[1].split(
+            "普通提及（仅实职、状态与出处，不作派工）：", 1
+        )[0]
+        self.assertIn("约定依据：assign:S902/T2", agreement)
+        self.assertNotIn("S902 参与讨论", agreement)
+        self.assertIn("team-member:S903", agreement)
+        self.assertIn("状态：暂停保留", agreement)
+        self.assertNotIn("旧名册角色", agreement)
+        mention = team.split("普通提及（仅实职、状态与出处，不作派工）：", 1)[1]
+        self.assertNotIn("S902（", mention.split("本项目 TEAM", 1)[0])
+        self.assertNotIn("S903（", mention.split("本项目 TEAM", 1)[0])
 
     def test_links_and_bold_prose_keep_the_decision_and_structured_fields(self):
         path = self.home / "TODO.md"
