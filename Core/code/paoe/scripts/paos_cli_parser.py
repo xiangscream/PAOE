@@ -855,7 +855,7 @@ def _add_project(sub: argparse._SubParsersAction) -> None:
     x = prs.add_parser("home-add", help="Append one Home to an existing registration; preserve root and Coordinator")
     x.add_argument("project_id")
     x.add_argument("home_id")
-    x.add_argument("--expected-fingerprint", required=True, help="SHA-256 of the current registration file's raw bytes")
+    x.add_argument("--expected-fingerprint", help="按已有快照增员时可提供当时的版本，直接增员可省略")
     for name in ("show", "experience"):
         x = prs.add_parser(name)
         x.add_argument("project_id")

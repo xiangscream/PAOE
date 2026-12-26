@@ -36,6 +36,9 @@ def add_setup_commands(commands: argparse._SubParsersAction) -> None:
     detect.add_argument("--use", choices=HOSTS, nargs="+", help="只列主人这次所选的宿主")
     create = commands.add_parser("workspace", help="首次准备空工作区，代码和个人资料分开")
     create.add_argument("folder", type=Path)
+    connect = commands.add_parser("connect", help="在当前 Obsidian 库启用主体，保留现有工作")
+    connect.add_argument("vault", type=Path)
+    connect.add_argument("--workspace", type=Path, help="首次使用时指定库外的工作目录")
     app = commands.add_parser(
         "obsidian", help="优先使用已安装版本，缺少时按需下载官方 Windows 安装包"
     )
@@ -79,6 +82,19 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
             command=host_program(command), guide=(PROGRAM / docs).as_posix(), contacts=[]
         )
     other = []
+    projects = {}
+    if descriptor["configured"]:
+        import json
+
+        registry = effective_data_root(descriptor) / "project-registry/projects"
+        for path in sorted(registry.glob("*.json")):
+            if path.stem.isdigit():
+                row = json.loads(path.read_text("utf-8-sig"))
+                projects[row["id"]] = dict(
+                    root=row["root_path"],
+                    homes=row["homes"],
+                    coordinator=row["coordinator_home_id"],
+                )
     for who, target in sorted(targets.items()):
         driver = target["runtime"]
         stop = target.get("stop_file")
@@ -92,13 +108,98 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
     return dict(
         ok=True,
         configured=descriptor["configured"],
+        projects=projects,
         hosts=hosts,
         other=other,
         next="选择本人使用的宿主。沿 wake status 查看绑定，用 wake trigger 只提醒指定原会话，收到对方答复后再判断能否工作。",
     )
 
 
-def create_workspace(installation: Path, folder: Path) -> dict:
+def seed_notes(vault: Path) -> list[str]:
+    """Copy new-user materials once. A vault can already contain unrelated notes."""
+    names = [
+        Path(name)
+        for name in (
+            "HOME.md",
+            "SYSTEM.md",
+            "PROJECTS.md",
+            "记忆.md",
+            "RESOURCES.md",
+            "MAINTENANCE.md",
+            "UPGRADE.md",
+            ".paoe-system-vault",
+            "rooter/README.md",
+        )
+    ]
+    for directory in ("Guide", "Project-Template", "CAT"):
+        names.extend(
+            p.relative_to(RELEASE)
+            for p in (RELEASE / directory).rglob("*")
+            if p.is_file() and p.suffix in {".md", ".py"} and "__pycache__" not in p.parts
+        )
+    created = []
+    for name in names:
+        target = vault / name
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(RELEASE / name, target)
+            created.append(name.as_posix())
+    return created
+
+
+def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> dict:
+    """Adopt the current vault without replacing an existing project, binding or draft."""
+    import sys
+
+    vault = vault.expanduser().resolve()
+    installation = installation.expanduser().resolve()
+    if not vault.is_dir():
+        raise ValueError("请先在 Obsidian 打开要接入的本地库。")
+    if installation.is_file():
+        cfg = load_installation_descriptor(installation)
+        original = effective_system_root(cfg)
+        if original != vault:
+            raise ValueError(f"这台机器已接入 {original}，请回原库继续。")
+        # The installation also owns real staff numbers, private credentials and the data root.
+        # An update changes just the version location. It never reseeds the working notes.
+        write_installation_descriptor(
+            installation,
+            source_root=str(PROGRAM),
+            system_root=str(vault),
+            library_roots_config=cfg["library_roots_config"],
+        )
+        action = "reconnected"
+    else:
+        root = (workspace or installation.parent / "Workspace").expanduser().resolve()
+        if root.is_relative_to(vault):
+            raise ValueError("请选择当前库之外的位置存放运行数据和其他库。")
+        create_workspace(installation, root, vault=vault)
+        action = "created"
+    command = installation.parent / "bin/paos.cmd"
+    command.parent.mkdir(parents=True, exist_ok=True)
+    # The launcher is install-local. It also works when Obsidian and the board are closed.
+    # cmd first reads an ASCII line selecting UTF-8, then handles a Chinese profile or vault.
+    line = '"{}" -B -X utf8 "{}" --installation-file "%~dp0..\\installation.json" %*'
+    exe = str(Path(sys.executable).resolve()).replace("%", "%%")
+    entry = str(PROGRAM / "scripts/paos.py").replace("%", "%%")
+    if installation.name != "installation.json":
+        line = line.replace("%~dp0..\\installation.json", str(installation).replace("%", "%%"))
+    command.write_text(
+        "@echo off\n@chcp 65001 >nul\n" + line.format(exe, entry) + "\n",
+        encoding="utf-8",
+        newline="\r\n",
+    )
+    return dict(
+        ok=True,
+        action=action,
+        system_root=str(vault),
+        cli=str(command),
+        installation=str(installation),
+        data_root=str(effective_data_root(load_installation_descriptor(installation))),
+    )
+
+
+def create_workspace(installation: Path, folder: Path, *, vault: Path | None = None) -> dict:
     """Seed a fresh workspace only. The descriptor is written last, when all paths exist."""
     from paos_library import ensure_skill_library, ensure_workflow_library, register_library_roots
 
@@ -115,26 +216,10 @@ def create_workspace(installation: Path, folder: Path) -> dict:
     if root.exists() and any(root.iterdir()):
         raise ValueError("新工作区请用空目录。已有工位用 install configure 原位登记。")
     system, library, memory, data = (root / part for part in ("System", "Libraries", "EXM", "Data"))
+    system = vault or system
     for path in (system, library, memory, data, root / "Projects"):
         path.mkdir(parents=True, exist_ok=True)
-    # Editable guides are seeded once. An upgrade must never replace an owner's notes.
-    for name in ("Guide", "Project-Template", "CAT"):
-        shutil.copytree(
-            RELEASE / name, system / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
-        )
-    for name in (
-        "HOME.md",
-        "SYSTEM.md",
-        "PROJECTS.md",
-        "记忆.md",
-        "RESOURCES.md",
-        "MAINTENANCE.md",
-        "UPGRADE.md",
-        ".paoe-system-vault",
-    ):
-        shutil.copyfile(RELEASE / name, system / name)
-    (system / "rooter").mkdir()
-    shutil.copyfile(RELEASE / "rooter/README.md", system / "rooter/README.md")
+    seed_notes(system)
     shutil.copyfile(RELEASE / "Core/obsidian/memory/总览.base", memory / "总览.base")
     (memory / "HOME.md").write_text(
         "# 共同经历\n\n[[总览.base|主题、日期与出处]]\n", encoding="utf-8"
@@ -173,6 +258,8 @@ def execute_setup(args: argparse.Namespace, installation: Path) -> dict:
     """Fetching the installer and enabling a community plugin are separate user actions."""
     if args.install_command == "detect":
         return detect_hosts(installation, args.use)
+    if args.install_command == "connect":
+        return connect_vault(installation, args.vault, args.workspace)
     if args.install_command == "workspace":
         return create_workspace(installation, args.folder)
     import paos_obsidian_setup as obsidian

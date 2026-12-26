@@ -238,18 +238,14 @@ class ProjectRegistry:
         except Exception as exc:
             raise RegistryProblem("project_registry_write_failed", "无法安全更新项目登记。", path=str(path), cause=str(exc)) from exc
 
-    def add_home(self, project_id: str, home_id: str, *, expected_fingerprint: str) -> dict[str, Any]:
-        """Append one member; preserve root, Coordinator and every existing member.
-
-        Does not create a Home or Runtime binding. The raw-byte guard and the
-        process lock protect this one registered locator; no schema is added.
-        """
+    def add_home(self, project_id: str, home_id: str, *, expected_fingerprint: str | None = None) -> dict[str, Any]:
+        """Append to the live list. Only callers editing an earlier snapshot need its fingerprint."""
         path = self._path(project_id)
         if (not isinstance(home_id, str) or
                 not re.fullmatch(rf"(?:{project_id}-s(?:\d{{3}}|[1-9]\d{{3,}})|S\d{{3,}})", home_id)):
             raise RegistryProblem("project_members_invalid", "新增 Home 必须是 Sxxx 或本项目的完整成员 ID。")
-        if not isinstance(expected_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_fingerprint):
-            raise RegistryProblem("project_fingerprint_invalid", "必须提供当前登记原始字节的 SHA-256。")
+        if expected_fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}",expected_fingerprint):
+            raise RegistryProblem("project_fingerprint_invalid", "版本标记格式有误，可省略后直接追加。")
         # Read first: an absent/corrupt registration must not create directories.
         self.read_record(project_id)
         if path.is_symlink():
@@ -257,8 +253,8 @@ class ProjectRegistry:
         try:
             with _membership_lock(path):
                 original = path.read_bytes()
-                fingerprint = hashlib.sha256(original).hexdigest()
-                if fingerprint != expected_fingerprint:
+                fingerprint = hashlib.sha256(original).hexdigest()  # addresses the pre-change backup
+                if expected_fingerprint and fingerprint != expected_fingerprint:
                     raise RegistryProblem("project_fingerprint_conflict", "项目登记已变化；回读后重新决定增员。", path=str(path), actual=fingerprint)
                 record = self._check(json.loads(original), project_id, path)
                 if home_id in record["homes"]:

@@ -1,0 +1,219 @@
+// Native Obsidian controls keep keyboard navigation, theme and font choices.
+const {PluginSettingTab,Setting,Modal,Notice}=require('obsidian')
+const {shell}=require('electron')
+const path=require('node:path')
+
+const labels={codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',dsh:'DeepSeek Harness'}
+
+// Never keep the submit button disabled after a CLI failure. Leave text in
+// the dialog unless the user closes it or an actual operation has succeeded.
+function action(row,label,call,primary=false){
+  return row.addButton(b=>{
+    b.setButtonText(label)
+    if(primary)b.setCta()
+    b.onClick(async()=>{
+      b.setDisabled(true)
+      try{await call()}
+      catch(e){new Notice(e.message,10000)}
+      finally{b.setDisabled(false)}
+    })
+  })
+}
+function line(el,label,example='',initial=''){
+  let value=initial
+  new Setting(el).setName(label).addText(t=>t.setPlaceholder(example).setValue(initial).onChange(s=>value=s))
+  return ()=>value.trim()
+}
+function choice(el,label,items){
+  let value=Object.keys(items)[0]||''
+  new Setting(el).setName(label).addDropdown(d=>d.addOptions(items).setValue(value).onChange(k=>value=k))
+  return ()=>value
+}
+function dialog(owner,title){
+  const view=new Modal(owner.app)
+  view.setTitle(title)
+  view.open()
+  return view
+}
+async function openFile(file){
+  const problem=await shell.openPath(file)
+  if(problem)throw Error(problem)
+}
+const explain=e=>new Notice(e.message,10000)
+const setup=owner=>{
+  const view=dialog(owner,'PAOE · 本机与工位')
+  display(owner,view.contentEl).catch(explain)
+}
+
+async function display(owner,el){
+  el.empty()
+  const api=owner.api,client=owner.client
+  const inventory=await client.cli(['install','detect'])
+  if(!api){
+    el.createEl('p',{text:'把当前库作为 System。已有笔记保持原样，程序随插件安装，项目和运行记录放在库外。'})
+    el.createEl('p',{text:client.vault,cls:'setting-item-description'})
+    const root=inventory.configured?()=>null:
+      line(el,'其他库和运行资料的位置','可选，选择空目录')
+    action(new Setting(el).setName(inventory.configured?'已有本机登记':'首次使用')
+      .setDesc(inventory.configured?'只接回原工作库。切换到别的库查看不会改变原会话。':'可先使用主插件，稍后再启用画板或其他服务。'),
+      inventory.configured?'接回原库':'接入这个库',async()=>{
+        await owner.connect(root())
+        await display(owner,el)
+      },true)
+    return
+  }
+  el.createEl('h3',{text:'在这个库工作'})
+  const people=Object.values(inventory.projects).reduce((n,p)=>n+p.homes.length,0)
+  const home=new Setting(el).setName(Object.keys(inventory.projects).length+' 个项目 · '+people+' 个项目工位')
+    .setDesc(client.vault)
+  action(home,'登记工位',()=>newHome(owner))
+  action(home,'发消息',()=>write(owner))
+  action(new Setting(el).setName('共同经历').setDesc('先看主题，或按记得的一句话找出处。'),'找原件',()=>memory(owner))
+  el.createEl('h3',{text:'接入正在使用的客户端'})
+  el.createEl('p',{cls:'setting-item-description',text:'选用的客户端可以只接一个。已登记只表示有地址。请用下面的唤醒让原会话亲自回复。'})
+  for(const [key,item] of Object.entries(inventory.hosts)){
+    const text=item.contacts.map(c=>c.home+(c.stopped?'（已停）':'')).join('、')
+    const row=new Setting(el).setName(labels[key]).setDesc(
+      [item.command?'找到本机入口':'未找到命令行入口',text||'尚未登记工位'].join(' · '))
+    action(row,'接入说明',()=>openFile(item.guide))
+    action(row,'绑定或唤醒',()=>bind(owner,key))
+  }
+  el.createEl('h3',{text:'后台服务'})
+  if(!owner.background.items.size)el.createEl('p',{cls:'setting-item-description',text:'在第三方插件里按需启用 Mint、CAT 或 Dot 桥。'})
+  for(const [key,item] of owner.background.items){
+    const host=owner.background
+    const status=new Setting(el).setName(item.title).setDesc(item.description||'')
+    const describe=state=>status.setDesc(host.description(state))
+    const change=async mode=>{
+      const result=await host.run(key,mode)
+      describe(result)
+      if(mode!=='status')host.configure(key,{start:result.running})
+    }
+    action(status,'启动',()=>change('start'))
+    action(status,'停止',()=>change('stop'))
+    action(status,'查看状态',()=>change('status'))
+    const setting=host.settings()[key]
+    new Setting(el).setName('退出 Obsidian 后保留 '+item.title)
+      .addToggle(t=>t.setValue(setting?.background!==false).onChange(v=>host.configure(key,{background:v})))
+    change('status').catch(e=>status.setDesc(e.message))
+  }
+  el.createEl('h3',{text:'本机位置'})
+  new Setting(el).setName('安装登记').setDesc(client.installation)
+  action(new Setting(el).setName('库外运行目录').setDesc(api.data),'打开',()=>openFile(api.data))
+}
+
+class Settings extends PluginSettingTab{
+  constructor(owner){super(owner.app,owner);this.owner=owner}
+  display(){display(this.owner,this.containerEl).catch(explain)}
+}
+
+async function form(owner,title,render){
+  if(!owner.api)return setup(owner)
+  const api=owner.api
+  const data=await api.cli(['install','detect'])
+  const view=dialog(owner,title)
+  render(view,view.contentEl,api,data)
+}
+
+function newHome(owner){
+  return form(owner,'登记项目与工位',(view,el,api,data)=>{
+    const project=line(el,'项目号','例如 1001')
+    const root=line(el,'项目文件夹','已有项目可留空')
+    const who=line(el,'工号','例如 S001')
+    el.createEl('p',{cls:'setting-item-description',text:'新项目的第一位同事负责协调。已有项目沿用原分工。只登记工位，不创建客户端会话。'})
+    action(new Setting(el),'登记并准备工位',async()=>{
+      const id=project(),staff=who(),known=data.projects[id]
+      if(!id||!staff)throw Error('请填写项目号和工号')
+      if(!known){
+        await api.cli(['project','register',id,'--root',root(),'--coordinator',staff])
+      }else if(!known.homes.includes(staff)){
+        await api.cli(['project','home-add',id,staff])
+      }
+      await api.cli(['workstation','init',id,staff])
+      view.close()
+      new Notice(staff+' 工位已准备好。现在可以绑定原会话。')
+    },true)
+  }).catch(explain)
+}
+
+function contacts(data){
+  const options={}
+  for(const [id,p] of Object.entries(data.projects))
+    for(const home of p.homes)options[home]=home+' · '+id
+  const all=[...Object.values(data.hosts).flatMap(x=>x.contacts),...data.other]
+  for(const c of all)if(!options[c.home])options[c.home]=c.home
+  return options
+}
+function projectOf(data,who){
+  for(const [id,project] of Object.entries(data.projects))if(project.homes.includes(who))return id
+  // Rooter uses its registered installation address.
+  return 'rooter'
+}
+
+function bind(owner,runtime){
+  return form(owner,'绑定或唤醒原会话',(view,el,api,data)=>{
+    const options=contacts(data)
+    if(!Object.keys(options).length)return action(new Setting(el).setName('还没有工位'),'登记工位',()=>{view.close();return newHome(owner)})
+    const who=choice(el,'工位',options)
+    const host=choice(el,'绑定时使用',runtime?{[runtime]:labels[runtime]}:labels)
+    const session=line(el,'原会话 ID','只在新绑定时填写')
+    const config=line(el,'客户端连接文件','本机路径，按接入说明选择')
+    action(new Setting(el).setDesc('已登记的工位可以直接唤醒。'),'绑定原会话',async()=>{
+      const args=['wake','bind',projectOf(data,who()),who(),'--driver',host(),'--native-session-id',session()]
+      if(config())args.push('--driver-config',config())
+      await api.cli(args)
+      new Notice('已登记 '+who()+'，请在原会话核对真实回复')
+    })
+    const prompt=line(el,'提醒内容','可直接给出原件位置','请在你的原会话回复这条接入提醒，说明当前工位。')
+    action(new Setting(el),'只提醒这个工位',async()=>{
+      const row=await api.cli(['wake','trigger',projectOf(data,who()),who(),'--prompt','-'],prompt())
+      new Notice(who()+' · '+(row.state||row.reason||'请求已提交')+'。请看原会话的回复。')
+    },true)
+  }).catch(explain)
+}
+
+function write(owner){
+  return form(owner,'给工位发消息',(view,el,api,data)=>{
+    const options=contacts(data)
+    if(!Object.keys(options).length)return action(new Setting(el).setName('还没有工位'),'登记工位',()=>{view.close();return newHome(owner)})
+    const who=choice(el,'收件人',options)
+    const body=el.createEl('textarea',{placeholder:'直接写下想说的话。'})
+    body.rows=6
+    body.style.width='100%'
+    let remind=true
+    new Setting(el).setName('同时提醒').addToggle(t=>t.setValue(true).onChange(v=>remind=v))
+    action(new Setting(el),'发送',async()=>{
+      const result=await api.cli(['agent','send',projectOf(data,who()),'--to',who(),'--sender-kind','human',
+        '--sender-id','human','--subject','来自 Obsidian 的消息','--body','-',...(remind?['--remind']:[])],body.value)
+      const receipt=result.reminders?.[0]?.state
+      new Notice(who()+' · 已入箱'+(receipt?' · 提醒 '+receipt:''))
+      view.close()
+    },true)
+  }).catch(explain)
+}
+
+function memory(owner){
+  if(!owner.api)return setup(owner)
+  const view=dialog(owner,'找回一次经历'), el=view.contentEl
+  const query=line(el,'内容','关键词或一句原话')
+  const result=el.createDiv()
+  const run=async literal=>{
+    const args=['context','memory']
+    if(query())args.push(...(literal?['--exact',query()]:[query()]))
+    const data=await owner.api.cli(args)
+    result.empty()
+    for(const hit of data.results||[]){
+      const row=result.createDiv()
+      row.createEl('a',{text:hit.heading||path.basename(hit.file),href:hit.open})
+      row.createEl('p',{text:hit.excerpt})
+    }
+    for(const item of data.topics||[])result.createEl('p',{text:item.headings[0]||item.file})
+    if(!result.childNodes.length)result.createEl('p',{text:'没找到相符的段落。可以换个说法，或查看当天原件。'})
+  }
+  const controls=new Setting(el)
+  action(controls,'逐字找',()=>run(true))
+  action(controls,'找相关段落',()=>run(false),true)
+  el.append(result)
+}
+
+module.exports={Settings,setup,write,bind,newHome,memory}
