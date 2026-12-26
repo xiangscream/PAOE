@@ -445,15 +445,22 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     stat = os.fstat(f.fileno())
                     version = f"{stat.st_mtime_ns}:{stat.st_size}"
         except FileNotFoundError:
-            # A queued reminder can arrive after the recipient has filed the mail.
-            # Only a request may use that receipt. Explicit recovery still needs the original.
+            # An old wake may arrive after a letter moved into a shared note.
+            # Filing it tells us where to resume, not that the work is done.
+            # An explicit request for the original still needs the original.
             if reason == "request" and kind == "input" and path.parent == home_path / "mailbox":
                 from paos_input_cleanup import read_deleted
 
                 receipt = read_deleted(home_path, "mail", path.stem, home["home_id"])
-                if receipt and receipt["was_read"] and receipt["was_handled"]:
-                    omitted.append({"kind": kind, "path": str(path), "reason": "mail_already_handled"})
-                    return ""
+                if receipt and receipt["was_read"]:
+                    if receipt["was_handled"]:
+                        omitted.append({"kind": kind, "path": str(path), "reason": "mail_already_handled"})
+                        return ""
+                    if receipt.get("disposition") in {"transferred", "read_only", "withdrawn", "superseded"}:
+                        omitted.append({"kind": kind, "path": str(path), "reason": "mail_filed",
+                                        "disposition": receipt["disposition"],
+                                        "preserved_ref": receipt.get("preserved_ref", "")})
+                        return ""
             issues.append({"kind": kind, "path": str(path), "reason": "missing"})
             return ""
         except (OSError, UnicodeError) as exc:

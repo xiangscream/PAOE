@@ -193,14 +193,37 @@ class SelectedHookTests(unittest.TestCase):
         candidate = json.loads((self.packet / 'candidate.json').read_bytes())
         self.fixture.stop.write_text('Human STOP')
         for event in self.events('own-session')[:4]:
-            active = [r for r in self.invoke(candidate, event) if 'continue' in r]
+            results = self.invoke(candidate, event)
+            self.assertFalse(any('continue' in r for r in results))
+            active = [r for r in results if 'STOP' in r.get('hookSpecificOutput', {}).get('additionalContext', '')]
             self.assertEqual(len(active), 1)
-            self.assertFalse(active[0]['continue'])
-            self.assertIn('STOP', active[0]['stopReason'])
+            self.assertNotIn('continue', active[0])
+            self.assertIn('STOP', active[0]['hookSpecificOutput']['additionalContext'])
         self.fixture.stop.unlink()
         self.env['CODEX_THREAD_ID'] = 'different-owner'
         active = [r for r in self.invoke(candidate, self.events('own-session')[0]) if 'continue' in r]
         self.assertFalse(active[0]['continue'])
+
+    def test_selected_timeout_warns_on_read_without_requesting_a_continuation(self):
+        import io
+        from types import SimpleNamespace
+        import paos_codex_selected_hook as router
+
+        for event in self.events('own-session'):
+            with self.subTest(event=event['hook_event_name']):
+                output = io.BytesIO()
+                with patch.object(sys, 'argv', ['router', '--session', 'own-session',
+                                               '--installation-file', str(self.fixture.install)]), \
+                     patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode()))), \
+                     patch.object(sys, 'stdout', SimpleNamespace(buffer=output)), \
+                     patch.object(router.subprocess, 'run', side_effect=subprocess.TimeoutExpired('read', 25)):
+                    self.assertEqual(router.main(), 0)
+                response = json.loads(output.getvalue())
+                if event['hook_event_name'] == 'Stop':
+                    self.assertFalse(response['continue'])
+                else:
+                    self.assertNotIn('continue', response)
+                    self.assertIn('未能启动或读完', response['hookSpecificOutput']['additionalContext'])
 
     def test_unreviewed_append_preserves_trusted_definitions_and_positions(self):
         self.prepare()

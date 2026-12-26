@@ -505,6 +505,19 @@ class ContextReadTests(unittest.TestCase):
             self.assertEqual(got["ok"], seen and handled)
         self.assertIn("mail_already_handled", [i["reason"] for i in got["omitted"]])
         self.assertFalse(read("resume")["ok"])
+        for disposition in ("transferred", "read_only", "withdrawn", "superseded"):
+            with self.subTest(disposition=disposition):
+                marker.write_text(json.dumps(dict(record, was_read=True, was_handled=False,
+                                  disposition=disposition, preserved_ref="note.md#^one")), encoding="utf8")
+                late = read("request")
+                self.assertTrue(late["ok"], late["missing"])
+                item = next(i for i in late["omitted"] if i["reason"] == "mail_filed")
+                self.assertEqual(item["preserved_ref"], "note.md#^one")
+                self.assertEqual(item["disposition"], disposition)
+                self.assertFalse(read("resume")["ok"])
+        marker.write_text(json.dumps(dict(record, was_read=False, was_handled=False,
+                                          disposition="transferred")), encoding="utf8")
+        self.assertFalse(read("request")["ok"])
 
     def test_missing_original_is_actionable_and_not_a_load_receipt(self):
         self.source.unlink()

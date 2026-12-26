@@ -191,15 +191,60 @@ class CodexContextHookTests(unittest.TestCase):
         finally:
             server.shutdown();server.server_close();thread.join(timeout=5)
 
-    def test_missing_required_original_explicitly_stops(self):
+    def test_missing_background_leaves_original_task_and_a_gap_on_resume(self):
         (self.project/'background.md').unlink()
         ordinary = self.invoke(dict(session_id='own-session', hook_event_name='UserPromptSubmit'))
         self.assertIn('Original work', ordinary['hookSpecificOutput']['additionalContext'])
-        for event in [self.read_event()]:
-            result=self.invoke(event)
-            self.assertFalse(result['continue'])
-            self.assertIn('background',result['stopReason'])
-            self.assertNotIn('hookSpecificOutput',result)
+        result = self.invoke(self.read_event())
+        text = result['hookSpecificOutput']['additionalContext']
+        self.assertNotIn('continue', result)
+        self.assertIn('Original work', text)
+        self.assertIn('background.md', text)
+        self.assertIn('待补读', text)
+
+    def test_offline_team_never_blocks_a_prompt_or_writes_presence(self):
+        from paos_presence import read
+        event = dict(session_id='own-session', hook_event_name='UserPromptSubmit', prompt='private')
+        doc = parse_todo(self.todo.read_text(encoding='utf-8'))
+        doc['tasks'][0]['source_refs'] = ['cat-role:fixture-room']
+        self.todo.write_text(render_todo(home_kind=doc['home_kind'], home_id=doc['home_id'],
+            project_id=doc['project_id'], pinned=doc['pinned'], tasks=doc['tasks'], **doc['current']),
+            encoding='utf-8')
+        before = self.todo.read_bytes()
+        result = self.invoke(event, '--cat-url', 'http://127.0.0.1:1')
+        self.assertNotIn('continue', result)
+        text = result['hookSpecificOutput']['additionalContext']
+        self.assertIn('Original work', text)
+        self.assertIn('active_role', text)
+        self.assertNotIn('private', text)
+        self.assertEqual(self.todo.read_bytes(), before)
+        self.assertIsNone(read(self.data, 'S010', 'own-session'))
+
+    def test_late_notice_continues_from_shared_note_and_does_not_claim_completion(self):
+        from paos_input_cleanup import SCHEMA, deletion_path
+        path = deletion_path(self.home, 'mail', 'one')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(schema=SCHEMA, home_id='S010', source_kind='mail',
+            source_ref='one', was_read=True, was_handled=False, disposition='transferred',
+            preserved_ref='Work.md#^one')), encoding='utf-8')
+        event = dict(session_id='own-session', hook_event_name='UserPromptSubmit', prompt='（原信：one）')
+        text = self.invoke(event)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Work.md#^one', text)
+        self.assertNotIn('已办', text)
+        self.assertNotIn('待补读', text)
+
+    def test_user_can_correct_a_missing_input_and_read_timeout(self):
+        event = dict(session_id='own-session', hook_event_name='UserPromptSubmit', prompt='（原信：absent）')
+        result = self.invoke(event)
+        self.assertNotIn('continue', result)
+        text = result['hookSpecificOutput']['additionalContext']
+        self.assertIn('absent.md', text)
+        self.assertIn('待补读', text)
+        with patch.dict(os.environ, self.environment, clear=True), \
+             patch.object(hook, 'call_context', side_effect=subprocess.TimeoutExpired('read', 8)):
+            result = hook.run_hook(event, self.install)
+        self.assertNotIn('continue', result)
+        self.assertIn('未带回', result['hookSpecificOutput']['additionalContext'])
 
     def test_prompt_loads_named_local_mail_only(self):
         box = self.home / 'mailbox'
@@ -224,8 +269,15 @@ class CodexContextHookTests(unittest.TestCase):
     def test_stop_file_blocks_read_and_continuation(self):
         self.stop.write_text('Human STOP',encoding='utf-8')
         before=self.todo.read_bytes()
-        for event in [self.read_event(),self.stop_event()]:
-            self.assertFalse(self.invoke(event)['continue'])
+        self.assertFalse(self.invoke(self.stop_event())['continue'])
+        for event in (self.read_event(), dict(session_id='own-session', hook_event_name='UserPromptSubmit')):
+            with patch.dict(os.environ, self.environment, clear=True), \
+                 patch.object(hook, 'prepare_current') as prep, patch.object(hook, 'call_context') as load:
+                result = hook.run_hook(event, self.install)
+            self.assertNotIn('continue', result)
+            self.assertIn('STOP', result['hookSpecificOutput']['additionalContext'])
+            prep.assert_not_called()
+            load.assert_not_called()
         self.assertEqual(self.todo.read_bytes(),before)
 
     def test_stop_continues_once_without_completing_task(self):
@@ -280,11 +332,14 @@ class CodexContextHookTests(unittest.TestCase):
               'documents':[dict(kind='guide',path='guide.md',body='Original',version='1:8')]}
         cases=[{**good,'home_id':'S999'}, {**good,'reason':'startup'},
                {**good,'documents':[dict(kind='guide',path='guide.md',body='Original')]},
-               {**good,'missing':[{'kind':'background'}]}]
+               {**good,'missing':None}]
         for result in cases:
             with patch.dict(os.environ,self.environment,clear=True), \
                  patch.object(hook,'call_context',return_value=result):
-                with self.assertRaises(hook.HookProblem):hook.run_hook(self.read_event(),self.install)
+                response = hook.run_hook(self.read_event(), self.install)
+                text = response['hookSpecificOutput']['additionalContext']
+                self.assertIn('未带回', text)
+                self.assertNotIn('Original', text)
 
     def test_stop_response_must_match_native_turn(self):
         bad={'ok':True,'schema':'paoe-context-stop/v1','event':'other-turn',

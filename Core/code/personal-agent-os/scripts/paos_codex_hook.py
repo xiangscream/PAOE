@@ -24,23 +24,39 @@ class HookProblem(ValueError):
     pass
 
 
-def call_context(installation, args):
+HOOK_ERRORS = (OSError, ValueError, subprocess.TimeoutExpired, InstallationProblem,
+               AttentionServiceProblem, HomeProblem, RegistryProblem, WorkstationProblem,
+               ReceiverError, InjectionError)
+
+
+def call_context(installation: Path, args: list[str]) -> dict:
+    """A partial read can still contain the current task. A failed Stop cannot authorize work."""
     result = subprocess.run(
         [sys.executable, '-X', 'utf8', str(SCRIPTS / 'paos.py'),
          '--installation-file', str(installation), '--json', 'context', *args],
         stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', timeout=8,
         env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, check=False,
     )
+    if not result.stdout and result.stderr:
+        raise HookProblem(result.stderr.strip())
     value = json.loads(result.stdout)
     if not isinstance(value, dict):
         raise HookProblem('共用动作返回格式无效')
+    if args[0] == 'read' and value.get('schema') == 'paoe-context/v1' and value.get('missing'):
+        return value
     if result.returncode or value.get('ok') is not True:
         missing = value.get('missing', [])
         raise HookProblem('共用动作未完成：' + json.dumps(missing or value.get('error', 'unknown'), ensure_ascii=False))
     return value
 
 
-def run_hook(event, installation, cat_url=None):
+def context_reply(name: str, text: str) -> dict:
+    """Supply context to the original conversation without deciding whether the user may speak."""
+    return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': text}}
+
+
+def run_hook(event: dict, installation: Path, cat_url: str | None = None) -> dict:
+    """Keep automatic continuation separate from the user's own reading and writing."""
     name = event.get('hook_event_name')
     reason = event.get('source') if name == 'SessionStart' else 'request'
     if name not in {'SessionStart', 'UserPromptSubmit', 'Stop'}:
@@ -64,6 +80,8 @@ def run_hook(event, installation, cat_url=None):
     if not isinstance(stop, str) or not stop:
         raise HookProblem('本人 Contact 缺少 STOP 定位')
     if Path(posix_windows_drive_locator(stop)).exists():
+        if name in {'SessionStart', 'UserPromptSubmit'}:
+            return context_reply(name, '[PAOE] STOP 已暂停自动提醒与续工。本次不加载任务，不执行排队提醒。可回应本人当前输入。')
         return {'continue': False, 'stopReason': '本人 STOP 存在，停止自动接续。'}
     if name == 'Stop':
         turn = event.get('turn_id')
@@ -87,6 +105,17 @@ def run_hook(event, installation, cat_url=None):
             raise HookProblem('共用 Stop 在重入时仍要求继续')
         return {'decision': 'block', 'reason': result['next_action']}
 
+    # Only after identifying the owner can we offer their context. A missing
+    # receipt or offline CAT must not veto the next message or write presence.
+    try:
+        return read_entry(event, home, installation, reason, cat_url)
+    except HOOK_ERRORS as exc:
+        return context_reply(name, f'[PAOE] 本次未带回工位资料。{exc}\n可继续对话，动手前按本人 ENTRY 补读有关原件。')
+
+
+def read_entry(event: dict, home: dict, installation: Path, reason: str, cat_url: str | None) -> dict:
+    """Read this owner's task and point out the precise gaps without inferring an approval."""
+    name = event['hook_event_name']
     # Reading originals works even when a local hook lacks the Desktop pipe.
     # Receiver preparation still requires the original Desktop environment.
     observe_hook_entry(event, installation_path=installation, entrypoint='context')
@@ -109,15 +138,24 @@ def run_hook(event, installation, cat_url=None):
     if result.get('schema') != 'paoe-context/v1' or result.get('home_id') != home['home_id'] or result.get('reason') != reason:
         raise HookProblem('上下文回执与当前工位或事件不符')
     docs = result.get('documents')
-    if result.get('missing') != [] or not isinstance(docs, list) or not docs:
-        raise HookProblem('共用读取没有给出完整必读原文')
+    missing = result.get('missing')
+    if not isinstance(missing, list) or not isinstance(docs, list) or not (docs or missing):
+        raise HookProblem('工位没有返回原件或缺件说明')
     if any(not isinstance(d, dict) or any(not isinstance(d.get(k), str) or not d[k].strip()
            for k in ('kind', 'path', 'body', 'version')) for d in docs):
         raise HookProblem('必读原件内容或版本不完整')
     text = '\n\n'.join(f"[{d['kind']}] {d['path']}\n{d['body']}" for d in docs)
+    if missing:
+        gaps = '\n'.join(f"- {i['kind']} · {i['path']} · {i['reason']}" for i in missing)
+        text += f"\n\n[PAOE 待补读] 可继续对话。涉及下列内容时先回原件确认，勿沿用旧分工。\n{gaps}"
     for item in result.get('omitted', []):
         if item['reason'] == 'mail_already_handled':
             text += f"\n\n[PAOE] {Path(item['path']).stem} 已读、已办并清理，无需再取原信。"
+        elif item['reason'] == 'mail_filed':
+            ref = item['preserved_ref']
+            text += f"\n\n[PAOE] {Path(item['path']).stem} 已读并收起，无需重取原信。"
+            if ref:
+                text += f"接续位置 {ref}"
     if os.name == 'nt' and message == 'receiver_prepare_skipped: original_desktop_environment_missing':
         command = ('attention rooter-show --resume' if home['home_kind'] == 'rooter'
                    else f"orient {home['project_id']} {home['home_id']} --resume")
@@ -126,9 +164,7 @@ def run_hook(event, installation, cat_url=None):
             '请在当前原会话的终端，用本人 ENTRY 的 CLI 前缀运行一次 '
             f'`{command}`，再继续处理当前输入。同一回合只运行一次。'
         )
-    return {'systemMessage': message, 'hookSpecificOutput': {
-        'hookEventName': name, 'additionalContext': '[PAOE 本次必读原文]\n\n' + text,
-    }}
+    return {'systemMessage': message, **context_reply(name, '[PAOE 本次必读原文]\n\n' + text)}
 
 
 def main():
@@ -143,11 +179,8 @@ def main():
             raise HookProblem('宿主事件必须为 JSON 对象')
         installation = resolve_installation_path(args.installation_file)
         response = run_hook(event, installation, args.cat_url)
-    except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired, InstallationProblem,
-            AttentionServiceProblem, HomeProblem, RegistryProblem, WorkstationProblem, ReceiverError,
-            InjectionError) as exc:
-        # Return the native explicit stop shape, not an exception exit that the
-        # host might treat as a failed non-blocking hook. Never request retries.
+    except HOOK_ERRORS as exc:
+        # Identity errors and Stop failures must never continue an automated action.
         message = f'PAOE Hook 未完成：{exc}'
         response = {'continue': False, 'stopReason': message, 'systemMessage': message}
     sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf-8'))

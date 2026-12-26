@@ -12,6 +12,7 @@ def main():
     parser.add_argument('--cat-url')
     args = parser.parse_args()
     raw = sys.stdin.buffer.read()
+    event = None
     try:
         event = json.loads(raw)
         if not isinstance(event, dict) or not isinstance(event.get('session_id'), str) or not event['session_id']:
@@ -33,7 +34,14 @@ def main():
             sys.stderr.buffer.write(result.stderr)
             return result.returncode
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        response = {'continue': False, 'stopReason': f'PAOE selected Hook: {exc}'}
+        # The optional reader cannot veto a prompt if it fails to start or times out.
+        name = event.get('hook_event_name') if isinstance(event, dict) else None
+        if name in {'SessionStart', 'UserPromptSubmit'}:
+            response = {'hookSpecificOutput': {
+                'hookEventName': name, 'additionalContext': f'[PAOE] 未能启动或读完工位资料。{exc}',
+            }}
+        else:
+            response = {'continue': False, 'stopReason': f'PAOE selected Hook: {exc}'}
     sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf8'))
     return 0
 
