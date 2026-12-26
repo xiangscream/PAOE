@@ -11,7 +11,10 @@ import paos_inbox as inbox
 import hashlib
 import json
 import re
+import shutil
+import sqlite3
 import uuid
+from contextlib import closing
 from paos_input_cleanup import read_deleted
 from datetime import datetime, timezone
 from pathlib import Path
@@ -232,15 +235,30 @@ def _render_mail(
     )
 
 
+def _dispatch_db_path(root: Path, *,
+                      installation_path: str | Path | None = None,
+                      project_id: str = "") -> Path:
+    if installation_path is not None:
+        from paos_data_paths import mail_dispatch_db_path, project_scope, rooter_scope, scope_for_root
+        scope = (
+            rooter_scope() if project_id == "rooter" else project_scope(project_id)
+        ) if project_id else scope_for_root(root, installation_path)
+        return mail_dispatch_db_path(scope, installation_path)
+    return Path(root) / ".paos" / "mail" / "dispatch.sqlite3"
+
+
 def _dispatch_path(root: Path, message_id: str, *,
                    installation_path: str | Path | None = None,
                    project_id: str = "") -> Path:
+    """Legacy per-message JSON path. New writes go to dispatch.sqlite3; kept
+    for explicit rollback exports and existing board readers."""
     if installation_path is not None:
         from paos_data_paths import mail_dispatch_dir, project_scope, rooter_scope, scope_for_root
-        return mail_dispatch_dir(
-            (rooter_scope() if project_id == "rooter" else project_scope(project_id))
-            if project_id else scope_for_root(root, installation_path), installation_path) / f"{message_id}.json"
-    return root / ".paos" / "mail" / "dispatch" / f"{message_id}.json"
+        scope = (
+            rooter_scope() if project_id == "rooter" else project_scope(project_id)
+        ) if project_id else scope_for_root(root, installation_path)
+        return mail_dispatch_dir(scope, installation_path) / f"{message_id}.json"
+    return Path(root) / ".paos" / "mail" / "dispatch" / f"{message_id}.json"
 
 
 def _mail_path(root: Path, recipient_id: str, message_id: str) -> Path:
@@ -384,7 +402,132 @@ def record_mail_archive(
     )
 
 
-def _load_dispatch(path: Path) -> dict[str, Any]:
+_DISPATCH_TABLE = """
+CREATE TABLE IF NOT EXISTS dispatches (
+    message_id TEXT PRIMARY KEY,
+    record TEXT NOT NULL
+) WITHOUT ROWID;
+"""
+
+
+def _dispatch_connection(db_path: Path, *, write: bool = False):
+    db_path = Path(db_path)
+    if not write and not db_path.is_file():
+        return None
+    if write:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = None
+    try:
+        if write:
+            conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+        else:
+            conn = sqlite3.connect(
+                db_path.resolve().as_uri() + "?mode=ro", uri=True,
+                timeout=30.0, isolation_level=None,
+            )
+        conn.execute("PRAGMA busy_timeout=30000")
+        if write:
+            # The journal mode is persistent. A concurrent first writer may
+            # briefly own the schema lock; do not poll or fail just for WAL.
+            try:
+                mode = conn.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass
+            conn.execute(_DISPATCH_TABLE)
+        return conn
+    except sqlite3.Error as exc:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        raise MailProblem(
+            "mail_dispatch_invalid",
+            f"Mail dispatch 数据库无法打开：{db_path}",
+            {"path": str(db_path), "cause": str(exc)},
+        ) from exc
+
+
+def _parse_dispatch_record(text: str, path: Path, message_id: str = "") -> dict[str, Any]:
+    try:
+        value = json.loads(text)
+    except (TypeError, UnicodeError, json.JSONDecodeError) as exc:
+        raise MailProblem(
+            "mail_dispatch_invalid",
+            f"Mail dispatch 无法读取：{path}",
+            {"path": str(path), "cause": str(exc)},
+        ) from exc
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != DISPATCH_SCHEMA
+        or (message_id and value.get("message_id") != message_id)
+    ):
+        raise MailProblem(
+            "mail_dispatch_invalid",
+            f"Mail dispatch schema 无效：{path}",
+            {"path": str(path)},
+        )
+    return value
+
+
+def _load_dispatch_db(db_path: Path, message_id: str) -> dict[str, Any] | None:
+    conn = _dispatch_connection(db_path, write=False)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT record FROM dispatches WHERE message_id=?", (message_id,)
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise MailProblem(
+            "mail_dispatch_invalid",
+            f"Mail dispatch 数据库无法读取：{db_path}",
+            {"path": str(db_path), "cause": str(exc)},
+        ) from exc
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return _parse_dispatch_record(str(row[0]), db_path, message_id)
+
+
+def _store_dispatch(db_path: Path, dispatch: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Insert once by message_id. Return (created, stored_record)."""
+    message_id = str(dispatch["message_id"])
+    payload = json.dumps(dispatch, ensure_ascii=False, indent=2) + "\n"
+    conn = _dispatch_connection(db_path, write=True)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT record FROM dispatches WHERE message_id=?", (message_id,)
+        ).fetchone()
+        if row is not None:
+            conn.execute("ROLLBACK")
+            return False, _parse_dispatch_record(str(row[0]), db_path, message_id)
+        conn.execute(
+            "INSERT INTO dispatches(message_id, record) VALUES(?,?)",
+            (message_id, payload),
+        )
+        conn.execute("COMMIT")
+        return True, dispatch
+    except sqlite3.Error as exc:
+        try:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise MailProblem(
+            "mail_dispatch_invalid",
+            f"Mail dispatch 数据库无法写入：{db_path}",
+            {"path": str(db_path), "cause": str(exc)},
+        ) from exc
+    finally:
+        conn.close()
+
+
+def _load_dispatch_json(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise MailProblem(
             "mail_dispatch_missing",
@@ -392,20 +535,58 @@ def _load_dispatch(path: Path) -> dict[str, Any]:
             {"path": str(path)},
         )
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
         raise MailProblem(
             "mail_dispatch_invalid",
             f"Mail dispatch 无法读取：{path}",
             {"path": str(path), "cause": str(exc)},
         ) from exc
-    if not isinstance(value, dict) or value.get("schema") != DISPATCH_SCHEMA:
-        raise MailProblem(
-            "mail_dispatch_invalid",
-            f"Mail dispatch schema 无效：{path}",
-            {"path": str(path)},
-        )
-    return value
+    return _parse_dispatch_record(text, path)
+
+
+def _load_dispatch_store(root: Path, message_id: str, *,
+                         installation_path: str | Path | None = None,
+                         project_id: str = "") -> tuple[dict[str, Any] | None, Path]:
+    db_path = _dispatch_db_path(
+        Path(root), installation_path=installation_path, project_id=project_id
+    )
+    record = _load_dispatch_db(db_path, message_id)
+    if record is not None:
+        return record, db_path
+    paths = [_dispatch_path(
+        Path(root), message_id, installation_path=installation_path, project_id=project_id
+    )]
+    root_legacy = Path(root) / ".paos" / "mail" / "dispatch" / f"{message_id}.json"
+    if root_legacy not in paths:
+        paths.append(root_legacy)
+    for path in paths:
+        if path.is_file():
+            record = _load_dispatch_json(path)
+            if record.get("message_id") != message_id:
+                raise MailProblem(
+                    "mail_dispatch_invalid",
+                    f"Mail dispatch 与 message_id 不一致：{path}",
+                    {"path": str(path), "message_id": message_id},
+                )
+            return record, path
+    return None, db_path
+
+
+def _load_dispatch(path: Path) -> dict[str, Any]:
+    """Read a legacy JSON path or its sibling dispatch.sqlite3 record.
+
+    This compatibility entry also keeps existing board readers working while
+    new sends write only to the per-project database.
+    """
+    path = Path(path)
+    if path.parent.name == "dispatch":
+        db_path = path.parent.parent / "dispatch.sqlite3"
+        if db_path.is_file():
+            value = _load_dispatch_db(db_path, path.stem)
+            if value is not None:
+                return value
+    return _load_dispatch_json(path)
 
 
 def _assert_dispatch_matches(
@@ -485,66 +666,21 @@ def send_mail(
     )
     sender_id = _clean_single_line(sender_id, label="sender_id", max_chars=120)
     message_id = _validate_message_id(message_id or new_message_id())
-    dispatch_path = _dispatch_path(
-        root, message_id, installation_path=installation_path,
-        project_id=str(project.get("id") or ""))
-    replayed_dispatch = dispatch_path.exists()
-
-    if dispatch_path.exists():
-        dispatch = _load_dispatch(dispatch_path)
-        _assert_dispatch_matches(
-            dispatch,
-            project_id=project_id,
-            sender_kind=sender_kind,
-            sender_id=sender_id,
-            subject=subject,
-            body=body,
-        )
-        requested_audience = "broadcast" if broadcast else "targeted"
-        if dispatch.get("audience") != requested_audience:
-            raise MailProblem(
-                "mail_message_id_conflict",
-                "相同 message_id 的 audience 与本次发送模式不一致。",
-                {
-                    "message_id": message_id,
-                    "existing_audience": dispatch.get("audience"),
-                    "requested_audience": requested_audience,
-                },
-            )
-        if not broadcast:
-            requested_recipients = resolve_recipients(
-                project, recipients=recipients, broadcast=False,
-                registry_lookup=registry_lookup,
-            )
-            if requested_recipients != list(dispatch.get("recipients") or []):
-                raise MailProblem(
-                    "mail_message_id_conflict",
-                    "相同 message_id 的 targeted recipient set 不一致。",
-                    {
-                        "message_id": message_id,
-                        "existing_recipients": list(dispatch.get("recipients") or []),
-                        "requested_recipients": requested_recipients,
-                    },
-                )
-        frozen_recipients = [
-            str(value)
-            for value in (dispatch.get("recipients") or [])
-            if isinstance(value, str) and value
-        ]
-        audience = str(dispatch.get("audience") or "targeted")
-        # 幂等重发：envelope 事实以不可变 dispatch 快照为准（created_at/sender 不漂移）；
-        # body 已由 _assert_dispatch_matches 以 body_sha256 核对为同一原文。
-        sender_kind = str(dispatch.get("sender_kind") or "")
-        sender_id = str(dispatch.get("sender_id") or "")
-        envelope_created_at = str(dispatch.get("created_at") or "")
-    else:
+    db_path = _dispatch_db_path(
+        root, installation_path=installation_path, project_id=project_id
+    )
+    existing, source_path = _load_dispatch_store(
+        root, message_id, installation_path=installation_path, project_id=project_id
+    )
+    dispatch = existing
+    replayed_dispatch = existing is not None
+    if existing is None:
         frozen_recipients = resolve_recipients(
             project, recipients=recipients, broadcast=broadcast,
             registry_lookup=registry_lookup,
         )
         audience = "broadcast" if broadcast else "targeted"
         created_at = utc_now_iso()
-        envelope_created_at = created_at
         expected_files: dict[str, dict[str, str]] = {}
         for recipient_id in frozen_recipients:
             rendered = _render_mail(
@@ -582,21 +718,59 @@ def send_mail(
         }
         if sleep_turn:
             dispatch["sleep_turn"] = sleep_turn
-        dispatch_text = json.dumps(dispatch, ensure_ascii=False, indent=2) + "\n"
-        if not _atomic_create(dispatch_path, dispatch_text):
-            # A concurrent sender won the same ID. Re-read and verify it.
+        created, dispatch = _store_dispatch(db_path, dispatch)
+        dispatch_path = db_path
+        if not created:
+            # A concurrent sender won the same ID. Verify its immutable record.
             replayed_dispatch = True
-            dispatch = _load_dispatch(dispatch_path)
-            _assert_dispatch_matches(
-                dispatch,
-                project_id=project_id,
-                sender_kind=sender_kind,
-                sender_id=sender_id,
-                subject=subject,
-                body=body,
+    else:
+        dispatch_path = source_path
+    if replayed_dispatch:
+        _assert_dispatch_matches(
+            dispatch,
+            project_id=project_id,
+            sender_kind=sender_kind,
+            sender_id=sender_id,
+            subject=subject,
+            body=body,
+        )
+        requested_audience = "broadcast" if broadcast else "targeted"
+        if dispatch.get("audience") != requested_audience:
+            raise MailProblem(
+                "mail_message_id_conflict",
+                "相同 message_id 的 audience 与本次发送模式不一致。",
+                {
+                    "message_id": message_id,
+                    "existing_audience": dispatch.get("audience"),
+                    "requested_audience": requested_audience,
+                },
             )
-            frozen_recipients = list(dispatch.get("recipients") or [])
-            audience = str(dispatch.get("audience") or audience)
+        if not broadcast:
+            requested_recipients = resolve_recipients(
+                project, recipients=recipients, broadcast=False,
+                registry_lookup=registry_lookup,
+            )
+            if requested_recipients != list(dispatch.get("recipients") or []):
+                raise MailProblem(
+                    "mail_message_id_conflict",
+                    "相同 message_id 的 targeted recipient set 不一致。",
+                    {
+                        "message_id": message_id,
+                        "existing_recipients": list(dispatch.get("recipients") or []),
+                        "requested_recipients": requested_recipients,
+                    },
+                )
+    frozen_recipients = [
+        str(value)
+        for value in (dispatch.get("recipients") or [])
+        if isinstance(value, str) and value
+    ]
+    audience = str(dispatch.get("audience") or "targeted")
+    # 幂等重发：envelope 事实以不可变 dispatch 快照为准（created_at/sender 不漂移）；
+    # body 已由 _assert_dispatch_matches 以 body_sha256 核对为同一原文。
+    sender_kind = str(dispatch.get("sender_kind") or "")
+    sender_id = str(dispatch.get("sender_id") or "")
+    envelope_created_at = str(dispatch.get("created_at") or "")
 
     # The same create-once envelope arbitrates immediate and deferred sends,
     # including concurrent creators. A reservation never touches the inbox.
@@ -734,9 +908,15 @@ def dispatch_status(
     无新 store。不传 resolver 则维持 ToolIo 原明确合同（旧路径读面）。"""
     root = Path(root)
     message_id = _validate_message_id(message_id)
-    dispatch = _load_dispatch(_dispatch_path(
-        root, message_id, installation_path=installation_path,
-        project_id=project_id))
+    dispatch, dispatch_path = _load_dispatch_store(
+        root, message_id, installation_path=installation_path, project_id=project_id
+    )
+    if dispatch is None:
+        raise MailProblem(
+            "mail_dispatch_missing",
+            f"Mail dispatch 不存在：{dispatch_path}",
+            {"path": str(dispatch_path)},
+        )
     states: list[dict[str, Any]] = []
     expected_files = dispatch.get("expected_files") or {}
     resolved_homes: dict[str, dict[str, Any]] | None = None
@@ -812,10 +992,189 @@ def dispatch_status(
 def expected_mail_sha(root: Path, message_id: str, recipient_id: str, *,
                       installation_path=None, project_id="") -> str:
     """-existing Mail 合同：per-recipient 原件 sha256（dispatch 唯一事实源）"""
-    dispatch = _load_dispatch(_dispatch_path(root, _validate_message_id(message_id),
-        installation_path=installation_path, project_id=project_id))
+    message_id = _validate_message_id(message_id)
+    dispatch, dispatch_path = _load_dispatch_store(
+        Path(root), message_id, installation_path=installation_path, project_id=project_id
+    )
+    if dispatch is None:
+        raise MailProblem(
+            "mail_dispatch_missing",
+            f"Mail dispatch 不存在：{dispatch_path}",
+            {"path": str(dispatch_path)},
+        )
     entry = (dispatch.get("expected_files") or {}).get(str(recipient_id)) or {}
     return str(entry.get("sha256") or "")
+
+
+def import_dispatch_files(source_dir: Path, database: Path, *, move_to: Path | None = None) -> dict[str, Any]:
+    """Import legacy dispatch JSON files into one project dispatch.sqlite3.
+
+    The source files are only read unless move_to is explicitly given. All
+    records are parsed and checked against existing rows before one transaction
+    inserts missing IDs; moving into the backup directory happens only after
+    the transaction commits.
+    """
+    source = Path(source_dir)
+    db_path = Path(database)
+    if not source.is_dir():
+        raise MailProblem(
+            "mail_dispatch_import_missing",
+            f"旧 dispatch 目录不存在：{source}",
+            {"path": str(source)},
+        )
+    files = sorted(
+        path for path in source.iterdir()
+        if path.is_file() and path.suffix.lower() == ".json"
+    )
+    records: dict[str, tuple[str, dict[str, Any]]] = {}
+    for path in files:
+        raw = path.read_text(encoding="utf-8")
+        record = _parse_dispatch_record(raw, path)
+        message_id = _validate_message_id(str(record.get("message_id") or ""))
+        if message_id in records:
+            if records[message_id][1] != record:
+                raise MailProblem(
+                    "mail_dispatch_conflict",
+                    f"旧 dispatch 目录包含互相矛盾的 message_id：{message_id}",
+                    {"message_id": message_id, "path": str(path)},
+                )
+            continue
+        records[message_id] = (raw, record)
+    move_target = Path(move_to).resolve() if move_to else None
+    if move_target is not None:
+        if move_target == source.resolve():
+            raise MailProblem("mail_dispatch_import_conflict", "移动目标不能等于旧目录")
+        collisions = [path.name for path in files if (move_target / path.name).exists()]
+        if collisions:
+            raise MailProblem(
+                "mail_dispatch_import_conflict",
+                "备份目录已有同名文件，未移动旧记录",
+                {"paths": collisions[:20]},
+            )
+    imported = existing = 0
+    if records:
+        conn = _dispatch_connection(db_path, write=True)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            current = {
+                str(row[0]): _parse_dispatch_record(str(row[1]), db_path, str(row[0]))
+                for row in conn.execute("SELECT message_id, record FROM dispatches").fetchall()
+            }
+            conflicts = [
+                message_id for message_id, (_, record) in records.items()
+                if message_id in current and current[message_id] != record
+            ]
+            if conflicts:
+                conn.execute("ROLLBACK")
+                raise MailProblem(
+                    "mail_dispatch_conflict",
+                    "数据库已有相同 message_id 的不同记录",
+                    {"message_ids": sorted(conflicts)[:20]},
+                )
+            inserts = [
+                (message_id, raw) for message_id, (raw, _) in records.items()
+                if message_id not in current
+            ]
+            existing = len(records) - len(inserts)
+            if inserts:
+                conn.executemany(
+                    "INSERT INTO dispatches(message_id, record) VALUES(?,?)",
+                    inserts,
+                )
+            conn.execute("COMMIT")
+            imported = len(inserts)
+        except MailProblem:
+            raise
+        except sqlite3.Error as exc:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise MailProblem(
+                "mail_dispatch_import_failed",
+                f"旧 dispatch 导入失败：{db_path}",
+                {"path": str(db_path), "cause": str(exc)},
+            ) from exc
+        finally:
+            conn.close()
+    moved = 0
+    if move_target is not None and files:
+        move_target.mkdir(parents=True, exist_ok=True)
+        for path in files:
+            shutil.move(str(path), str(move_target / path.name))
+            moved += 1
+    return {
+        "ok": True,
+        "schema": "paos-mail-dispatch-import/v1",
+        "source": str(source),
+        "database": str(db_path),
+        "files": len(files),
+        "imported": imported,
+        "existing": existing,
+        "moved": moved,
+        "backup": str(move_target) if move_target is not None else "",
+    }
+
+
+def export_dispatch_files(database: Path, target_dir: Path) -> dict[str, Any]:
+    """Export every database record, including messages sent after adoption, as legacy JSON files."""
+    db_path = Path(database)
+    target = Path(target_dir)
+    conn = _dispatch_connection(db_path, write=False)
+    if conn is None:
+        raise MailProblem(
+            "mail_dispatch_missing",
+            f"Mail dispatch 数据库不存在：{db_path}",
+            {"path": str(db_path)},
+        )
+    try:
+        rows = conn.execute(
+            "SELECT message_id, record FROM dispatches ORDER BY message_id"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        raise MailProblem(
+            "mail_dispatch_invalid",
+            f"Mail dispatch 数据库无法读取：{db_path}",
+            {"path": str(db_path), "cause": str(exc)},
+        ) from exc
+    finally:
+        conn.close()
+    target.mkdir(parents=True, exist_ok=True)
+    exported = skipped = 0
+    for message_id, raw in rows:
+        message_id = str(message_id)
+        raw = str(raw)
+        _parse_dispatch_record(raw, db_path, message_id)
+        path = target / f"{message_id}.json"
+        if path.exists():
+            if path.read_text(encoding="utf-8") != raw:
+                raise MailProblem(
+                    "mail_dispatch_export_conflict",
+                    f"导出目标已有不同文件：{path}",
+                    {"path": str(path), "message_id": message_id},
+                )
+            skipped += 1
+            continue
+        if not _atomic_create(path, raw):
+            if path.read_text(encoding="utf-8") != raw:
+                raise MailProblem(
+                    "mail_dispatch_export_conflict",
+                    f"导出目标已有不同文件：{path}",
+                    {"path": str(path), "message_id": message_id},
+                )
+            skipped += 1
+        else:
+            exported += 1
+    return {
+        "ok": True,
+        "schema": "paos-mail-dispatch-export/v1",
+        "database": str(db_path),
+        "target": str(target),
+        "exported": exported,
+        "skipped": skipped,
+        "total": len(rows),
+    }
 def parse_mail_frontmatter(text: str) -> dict[str, Any]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":

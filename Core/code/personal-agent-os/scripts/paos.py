@@ -2059,6 +2059,13 @@ def execute_mail(
     二者在查信和登记处理结果时使用不同的身份核对方式。认领是否新建
     TODO、何时结束任务、何时保留输入，都应共用同一套业务判断。
     """
+    if args.mail_command == "dispatch-import":
+        from paos_mail import import_dispatch_files
+        move_to = Path(args.move_to).expanduser() if args.move_to else None
+        return import_dispatch_files(Path(args.source_dir).expanduser(), Path(args.database).expanduser(), move_to=move_to)
+    if args.mail_command == "dispatch-export":
+        from paos_mail import export_dispatch_files
+        return export_dispatch_files(Path(args.database).expanduser(), Path(args.target_dir).expanduser())
     original_agent_id = str(getattr(args, "agent_id", "") or "").strip()
     agent_aliases = {original_agent_id}
     if original_agent_id:

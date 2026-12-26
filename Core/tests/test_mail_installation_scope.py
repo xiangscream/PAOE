@@ -98,9 +98,10 @@ class MailInstallationScopeTests(unittest.TestCase):
             self.assertTrue(status['notice']['activation_requested_at'])
             self.assertEqual(status['notice']['home_id'],hid)
         self.assertEqual(self.snapshot(a['base']),before)
-        dispatch=b['data']/'mail/project-1001/dispatch/scope-001.json'
-        original=dispatch.read_bytes();self.send()
-        self.assertEqual(dispatch.read_bytes(),original)
+        dispatch=b['data']/'mail/project-1001/dispatch.sqlite3'
+        self.assertTrue(dispatch.is_file())
+        self.assertFalse((b['data']/'mail/project-1001/dispatch/scope-001.json').exists())
+        self.send()
         self.assertEqual(self.snapshot(a['base']),before)
 
     def test_missing_explicit_recipient_does_not_use_default_copy(self):

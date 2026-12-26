@@ -13,7 +13,7 @@ PACKAGE = Path(__file__).resolve().parents[1]
 SCRIPTS = PACKAGE / "code/personal-agent-os/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_data_paths import (
-    contact_store_path, mail_dispatch_dir, project_scope, ui_board_path,
+    contact_store_path, mail_dispatch_db_path, mail_dispatch_dir, project_scope, ui_board_path,
 )
 from paos_data_migration import execute, plan, rollback
 from paos_contact import load_native_targets, save_native_targets
@@ -69,6 +69,8 @@ class DataMigrationTests(unittest.TestCase):
                          self.data / "contact/native-targets.json")
         self.assertEqual(mail_dispatch_dir(project_scope("1001"), self.install),
                          self.data / "mail/project-1001/dispatch")
+        self.assertEqual(mail_dispatch_db_path(project_scope("1001"), self.install),
+                         self.data / "mail/project-1001/dispatch.sqlite3")
         self.assertEqual(ui_board_path(project_scope("1001"), self.install),
                          self.data / "ui/project-1001/board.json")
         planned = plan(self.install)
@@ -101,10 +103,11 @@ class DataMigrationTests(unittest.TestCase):
             root=self.base / "project-1001", project=project,
             subject="s", body="b", recipients=["1001-s001"],
             message_id="new-dispatch", installation_path=self.install)
-        self.assertTrue((self.data / "mail/project-1001/dispatch/new-dispatch.json").is_file())
+        database = self.data / "mail/project-1001/dispatch.sqlite3"
+        self.assertTrue(database.is_file())
+        self.assertFalse((self.data / "mail/project-1001/dispatch/new-dispatch.json").exists())
         self.assertFalse((self.base / "project-1001/.paos/mail/dispatch/new-dispatch.json").exists())
-        self.assertEqual(result["dispatch_path"],
-                         str(self.data / "mail/project-1001/dispatch/new-dispatch.json"))
+        self.assertEqual(result["dispatch_path"], str(database))
 
     def test_contact_conflict_aborts_before_mutation(self):
         # Same key, different target in the second project.
@@ -211,7 +214,9 @@ class DataMigrationTests(unittest.TestCase):
                   subject='rooter',body='rooter',recipients=[member],message_id='same-id',installation_path=self.install)
         got=handoff_status(root,'same-id',None,installation_file=self.install)
         self.assertEqual(got['subject'],'rooter')
-        self.assertTrue((self.data/'mail/rooter/dispatch/same-id.json').exists())
+        self.assertTrue((self.data/'mail/rooter/dispatch.sqlite3').exists())
+        self.assertTrue((self.data/'mail/project-1001/dispatch.sqlite3').exists())
+        self.assertTrue((self.data/'mail/project-1002/dispatch.sqlite3').exists())
 
     def test_cli_plan_execute_and_rollback(self):
         before=self.base/'cli-before.json'
