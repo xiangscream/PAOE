@@ -1,5 +1,6 @@
 """Exercise the exact System ZIP in a disposable directory, without live Homes."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -93,13 +94,80 @@ def required_checks(root):
         raise SystemExit("Required distribution checks missing, skipped or failed")
 
 
-def check(path, commit):
+def check_plugins(path: Path, version: str):
+    """Exercise only shipped files, with no Python or Git on the child PATH."""
+    import json
+    from obsidian_release import PLUGINS
+
+    with tempfile.TemporaryDirectory(prefix='PAOE 安装 ') as folder:
+        root = Path(folder).resolve()
+        plugins = root / '新库/.obsidian/plugins'
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                release.validate_path(name)
+            archive.extractall(plugins)
+        if {p.name for p in plugins.iterdir()} != set(PLUGINS):
+            raise ValueError('Expected exactly five plugin directories')
+        for plugin in PLUGINS:
+            directory = plugins / plugin
+            manifest = json.loads((directory / 'manifest.json').read_bytes())
+            if manifest['id'] != plugin or not (directory / 'main.js').stat().st_size:
+                raise ValueError('Wrong plugin entry: ' + plugin)
+        core = plugins / 'paoe-core'
+        if (core / 'VERSION').read_text().strip() != version:
+            raise ValueError('Wrong bundled version')
+        source = core / 'Core/code/paoe'
+        descriptor = root / 'installation.json'
+        workspace = root / '工作区'
+        env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
+        env.update(PATH='', USERPROFILE=folder, HOME=folder, TEMP=folder, TMP=folder)
+
+        def cli(*args):
+            run = subprocess.run(
+                [core / 'python/python.exe', '-B', '-X', 'utf8', source / 'scripts/paos.py',
+                 '--installation-file', descriptor, '--json', *args],
+                cwd=root, env=env, capture_output=True, encoding='utf-8', timeout=60)
+            if run.returncode:
+                raise RuntimeError(run.stderr or run.stdout)
+            result = json.loads(run.stdout)
+            if not result['ok']:
+                raise ValueError(result)
+            return result
+
+        if cli('install', 'workspace', workspace)['action'] != 'created':
+            raise ValueError('Fresh installation did not create a workspace')
+        config = json.loads(descriptor.read_bytes())
+        if Path(config['source_root']).resolve() != source or Path(config['system_root']).resolve() != workspace / 'System':
+            raise ValueError('Installation did not select the bundled Core and fresh workspace')
+        note = workspace / 'System/HOME.md'
+        note.write_text('保留已有笔记', encoding='utf8')
+        if cli('install', 'workspace', workspace)['action'] != 'reused' or note.read_text('utf8') != '保留已有笔记':
+            raise ValueError('Existing workspace was not preserved')
+        cli('install', 'show')
+        cli('install', 'detect')
+        with zipfile.ZipFile(path) as archive:
+            if {p.relative_to(plugins).as_posix() for p in plugins.rglob('*') if p.is_file()} != set(archive.namelist()):
+                raise ValueError('Installation changed the plugin file set')
+            for name in archive.namelist():
+                if (plugins / name).read_bytes() != archive.read(name):
+                    raise ValueError('Installation modified ' + name)
+        print('Five plugins verified, embedded CLI created and reopened workspace', version)
+
+
+def check(path, commit, plugins=None):
     info = release.verify(path)
     if info["system_commit"] != commit or path.stem != "PAOE-System-" + info["version"]:
         raise ValueError("Wrong commit or filename")
     expected = info["sha256"] + "  " + path.name
     if path.with_suffix(".zip.sha256").read_text("ascii").strip() != expected:
         raise ValueError("Checksum file mismatch")
+    if plugins:
+        if plugins.name != f"PAOE-Obsidian-{info['version']}-windows-x64.zip":
+            raise ValueError("Wrong plugin bundle version")
+        checksum = hashlib.sha256(plugins.read_bytes()).hexdigest() + "  " + plugins.name
+        if plugins.with_suffix(".zip.sha256").read_text("ascii").strip() != checksum:
+            raise ValueError("Plugin checksum mismatch")
+        check_plugins(plugins, info["version"])
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch) / path.stem
         with zipfile.ZipFile(path) as archive:
@@ -140,5 +208,6 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("archive", type=Path)
         parser.add_argument("--commit", required=True)
+        parser.add_argument("--plugins", type=Path)
         args = parser.parse_args()
-        check(args.archive.resolve(), args.commit)
+        check(args.archive.resolve(), args.commit, args.plugins)

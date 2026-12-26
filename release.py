@@ -181,15 +181,24 @@ def build(ref: str, output: Path) -> dict:
         raise ValueError('release output must be outside the source checkout')
     output.mkdir(parents=True, exist_ok=True)
     target = output / f'PAOE-System-{version}.zip'
+    digest = write_archive(target, payload, modes, prefix=f'PAOE-System-{version}/')
+    (output / 'FILES.json').write_bytes(payload['FILES.json'])
+    return {'archive': str(target), 'sha256': digest, 'files': len(manifest['files']),
+            'system_commit': manifest['system_commit'], 'version': version}
+
+
+def write_archive(target: Path, payload: dict, modes: dict, *, prefix: str = '') -> str:
+    """Publish fixed bytes and checksum once. A version cannot silently change."""
+    output = target.parent
     with tempfile.NamedTemporaryFile(dir=output, prefix='.system-release-', suffix='.tmp', delete=False) as stream:
         staged = Path(stream.name)
     try:
         # Stored ZIP avoids compressor-version differences; all other metadata is fixed.
         with zipfile.ZipFile(staged, 'w', compression=zipfile.ZIP_STORED) as archive:
             for name, data in sorted(payload.items()):
-                info = zipfile.ZipInfo(f'PAOE-System-{version}/' + name, (1980, 1, 1, 0, 0, 0))
+                info = zipfile.ZipInfo(prefix + name, (1980, 1, 1, 0, 0, 0))
                 info.create_system = 3
-                info.external_attr = modes[name] << 16
+                info.external_attr = modes.get(name, 0o100644) << 16
                 info.compress_type = zipfile.ZIP_STORED
                 archive.writestr(info, data)
         digest = hashlib.sha256(staged.read_bytes()).hexdigest()
@@ -197,10 +206,8 @@ def build(ref: str, output: Path) -> dict:
             raise ValueError('same version already has different archive bytes; do not overwrite a release')
         if not target.exists():
             staged.replace(target)
-        (output / 'FILES.json').write_bytes(payload['FILES.json'])
         (output / (target.name + '.sha256')).write_text(digest + '  ' + target.name + '\n', encoding='ascii')
-        return {'archive': str(target), 'sha256': digest, 'files': len(manifest['files']),
-                'system_commit': manifest['system_commit'], 'version': version}
+        return digest
     finally:
         staged.unlink(missing_ok=True)
 
