@@ -16,7 +16,8 @@ from typing import Any, Iterator, Sequence
 
 from paos_local_writer import edit_file, BusyWriter
 from paos_todo_format import (
-    CURRENT_FIELDS, GUIDANCE_FIELDS, LIST_CURRENT_FIELDS, TASK_MARKERS, TASK_SCHEMA,
+    # Field constants remain available to installed adapters that share the task format.
+    CURRENT_FIELDS, GUIDANCE_FIELDS, LIST_CURRENT_FIELDS, TASK_FIELDS, TASK_MARKERS, TASK_SCHEMA,
     TASK_STATES, TODO_SCHEMA, TodoProblem, normalize_task, parse_todo, render_todo,
     split_present, task_beginnings, task_header_id, _bad, _control, _current_lines,
     _refs, _scalar, _task_lines, _TASK_LINE,

@@ -123,6 +123,7 @@ def load_installation_descriptor(path: Path) -> dict[str, Any]:
         "configured": True,
         "path": str(path),
         "source_root": _stable_path_locator(value.get("source_root"), "source_root"),
+        "system_root": _optional_stable_path_locator(value.get("system_root"), "system_root"),
         "data_root": _stable_path_locator(value.get("data_root"), "data_root"),
         "library_roots_config": _stable_path_locator(
             value.get("library_roots_config"), "library_roots_config"
@@ -135,6 +136,18 @@ def load_installation_descriptor(path: Path) -> dict[str, Any]:
         ),
     }
 
+
+def effective_system_root(descriptor: dict[str, Any]) -> Path:
+    """Locate the owner's System vault. Its guides and roster can outlive any release.
+
+    For a combined portable installation the vault is the directory containing
+    Core/code/paoe. A separate installation declares its vault once, independently
+    of the versioned program and the data directory.
+    """
+    if value := descriptor.get("system_root"):
+        return Path(posix_windows_drive_locator(value)).expanduser().resolve()
+    source = Path(posix_windows_drive_locator(descriptor["source_root"])).expanduser()
+    return source.resolve().parent.parent.parent
 
 def effective_data_root(descriptor: dict[str, Any]) -> Path:
     """Return the registered data root; missing configuration is an explicit error."""
@@ -165,6 +178,7 @@ def write_installation_descriptor(
     rooter_home: str | None = None,
     agent_numbers_config: str | None = None,
     data_root: str | None = None,
+    system_root: str | None = None,
 ) -> dict[str, Any]:
     path = Path(path)
     existing: dict[str, Any] = {}
@@ -214,6 +228,10 @@ def write_installation_descriptor(
             agent_numbers_config, "agent_numbers_config"
         ),
     }
+    if system_root is None:
+        system_root = existing.get("system_root", "")
+    if system_root:
+        payload["system_root"] = _stable_path_locator(system_root, "system_root")
     temporary = path.with_name(f"{path.name}.tmp-{uuid.uuid4().hex}")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,6 @@
 """Shared guidance references for business receipts and Mint reminders."""
 
+import os
 import re
 from pathlib import Path
 from urllib.parse import unquote
@@ -56,11 +57,20 @@ def start_guidance(db, home_id, task_ids):
     return result
 
 
+def installed_guide() -> Path:
+    """Use the invoking installation, including reminders sent without a board."""
+    from paos_installation import effective_system_root, load_installation_descriptor
+    if key := os.environ.get("PAOS_INSTALLATION_FILE"):
+        descriptor = load_installation_descriptor(Path(key))
+        if descriptor.get("system_root"):
+            return effective_system_root(descriptor) / "Guide"
+    return GUIDE_ROOT
+
 def resolve_guide_ref(locator, guide_root=None):
     raw, separator, section = locator.partition("#")
     if not raw or not separator or not section:
         return None
-    root = Path(guide_root or GUIDE_ROOT).resolve()
+    root = Path(guide_root or installed_guide()).resolve()
     roots = (root, root.with_name("Guide-Experiment").resolve())
     if raw.replace("\\", "/").lower().startswith("guide/"):
         raw = raw[6:]

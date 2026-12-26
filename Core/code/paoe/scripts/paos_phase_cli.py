@@ -12,7 +12,8 @@ from paos_content import consume, consumer_progress, list_changes, read_change
 from paos_content_watch_cli import add_watch_parser, execute_watch
 from paos_context import read_context, read_current_task
 from paos_context_search import add_direct_search_parser, add_search_parser, collection_plan, search_context
-from paos_installation import effective_data_root, load_installation_descriptor, resolve_library_roots_path
+from paos_installation import (effective_data_root, effective_system_root,
+                               load_installation_descriptor, resolve_library_roots_path)
 from paos_library import load_library_roots
 from paos_workstation import posix_windows_drive_locator
 from paos_registry import ProjectRegistry
@@ -204,7 +205,7 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
         stable = getattr(args, "stable", False)
         if stable and reason not in {"startup", "resume", "compact"}:
             raise ValueError("--stable 仅用于 startup、resume 或 compact 恢复读取")
-        guide_root = Path(__file__).resolve().parents[4] / "Guide"
+        guide_root = effective_system_root(descriptor) / "Guide"
         workflow_root = ""
         if reason in {"turn", "request"}:
             library = load_library_roots(resolve_library_roots_path(installation=descriptor), validate_roots=False)

@@ -114,6 +114,7 @@ def execute_workstation(
                 installation_file=str(installation_path),
                 library_roots_config=str(roots_path),
                 source_root=str(installation.get("source_root") or ""),
+                system_root=str(installation.get("system_root") or ""),
             )
             # Reject broken/missing templates before even allocating a number.
             render_fixed_entry(project=project, session=session,
@@ -171,12 +172,16 @@ def execute_workstation(
 
 def execute_install(args: argparse.Namespace, installation_path: Path) -> dict[str, Any]:
     try:
+        if args.install_command not in {"show", "configure"}:
+            from paos_setup import execute_setup
+            return execute_setup(args, installation_path)
         if args.install_command == "configure":
             return {
                 "ok": True,
                 **write_installation_descriptor(
                     installation_path,
                     source_root=args.source_root,
+                    system_root=args.system_root,
                     library_roots_config=args.library_roots_config,
                     rooter_home=args.rooter_home,
                     data_root=args.data_root,

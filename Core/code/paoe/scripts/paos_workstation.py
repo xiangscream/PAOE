@@ -295,6 +295,7 @@ def render_fixed_entry(
     installation_file: str = "",
     library_roots_config: str = "",
     source_root: str = "",
+    system_root: str = "",
 ) -> str:
     """Render identity and real locators; the Project AGENTS owns common behavior."""
     import shlex
@@ -316,11 +317,11 @@ def render_fixed_entry(
     # The System Guide is not the professional Workflow Library. The install
     # may explicitly provide it, or use the standard System/Core/code layout.
     guide_frozen = absolute_locator(guide_root)
-    if not guide_frozen and source_root:
-        source_path = Path(posix_windows_drive_locator(source_root)).expanduser()
-        system_root = source_path.parent.parent.parent
-        if (system_root / "Project-Template" / "AGENTS.md").is_file() and (system_root / "Guide").is_dir():
-            guide_frozen = str(system_root / "Guide")
+    if system_root or source_root:
+        from paos_installation import effective_system_root
+        vault = effective_system_root(dict(system_root=system_root,source_root=source_root))
+        if not guide_frozen and (vault / "Project-Template/AGENTS.md").is_file() and (vault / "Guide").is_dir():
+            guide_frozen = str(vault / "Guide")
 
     def under(root: str, *parts: str) -> str:
         return str(Path(root).joinpath(*parts)) if root else ""
@@ -357,11 +358,11 @@ def render_fixed_entry(
 
     if entry_template:
         template = Path(posix_windows_drive_locator(entry_template)).expanduser().resolve()
-    elif source_root:
+    elif system_root or source_root:
         source = Path(posix_windows_drive_locator(source_root)).expanduser().resolve()
-        if (source.name.casefold(), source.parent.name.casefold(), source.parent.parent.name.casefold()) != ("paoe", "code", "core"):
+        if not system_root and tuple(p.casefold() for p in source.parts[-3:]) != ("core", "code", "paoe"):
             raise WorkstationProblem("workstation_entry_template_missing", "非标准 System 源码布局；请显式提供 --entry-template。")
-        template = source.parent.parent.parent / "Project-Template/Workstations/_workstation/ENTRY.md"
+        template = vault / "Project-Template/Workstations/_workstation/ENTRY.md"
     else:
         raise WorkstationProblem("workstation_entry_template_missing", "未定位 ENTRY 母本；请显式提供 --entry-template。")
     staff_value = _single_line(staff_number)
@@ -1165,6 +1166,7 @@ def ensure_fixed_workstation(
     installation_file: str = "",
     library_roots_config: str = "",
     source_root: str = "",
+    system_root: str = "",
 ) -> dict[str, Any]:
     """Create or repair one stable Project-local Agent Workstation.
 
@@ -1199,8 +1201,11 @@ def ensure_fixed_workstation(
         installation_file=installation_file,
         library_roots_config=library_roots_config,
         source_root=source_root,
+        system_root=system_root,
     )
-    kit = Path(__file__).resolve().parents[4] / "Project-Template/Workstations/_workstation/notices"
+    template_root = (Path(posix_windows_drive_locator(system_root)).expanduser()
+                     if system_root else Path(__file__).resolve().parents[4])
+    kit = template_root / "Project-Template/Workstations/_workstation/notices"
     onboard = kit.parent.is_dir()
     helpers = ("README.md", "wake_entry.py", "codex.py", "opencode.py", "dsh.py", "antigravity.py")
     todo_text = render_initial_todo(

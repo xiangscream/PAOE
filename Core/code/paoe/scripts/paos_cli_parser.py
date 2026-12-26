@@ -826,9 +826,12 @@ def _add_install(sub: argparse._SubParsersAction) -> None:
         help="Inspect or configure machine-local PAOS installation locators",
     )
     installs = install.add_subparsers(dest="install_command", required=True)
+    from paos_setup import add_setup_commands
+    add_setup_commands(installs)
     installs.add_parser("show", help="Show the installation descriptor and Library registry state")
     x = installs.add_parser("configure", help="Write the machine-local installation descriptor")
     x.add_argument("--source-root", required=True)
+    x.add_argument("--system-root", help="独立的 System 库。程序包与工作库放在一起时可省略")
     x.add_argument(
         "--data-root",
         help="Absolute installation data root; omit only to keep an existing registered value",

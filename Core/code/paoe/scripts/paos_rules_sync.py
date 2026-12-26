@@ -4,7 +4,7 @@ from pathlib import Path
 
 from paos_agents_common import (CommonError, TargetStatus, inspect_document, project_roots, source_block,
                                 update_target)
-from paos_installation import effective_data_root, load_installation_descriptor
+from paos_installation import effective_data_root, effective_system_root, load_installation_descriptor
 from paos_workstation import posix_windows_drive_locator
 
 
@@ -21,8 +21,8 @@ class RulesSync:
         source = Path(posix_windows_drive_locator(self.descriptor["source_root"])).expanduser()
         self.source = source
         self.templates = None
-        if tuple(part.casefold() for part in source.parts[-3:]) == ("core", "code", "paoe"):
-            self.templates = source.parents[2].resolve() / "Project-Template"
+        if self.descriptor.get("system_root") or tuple(p.casefold() for p in source.parts[-3:]) == ("core", "code", "paoe"):
+            self.templates = effective_system_root(self.descriptor) / "Project-Template"
         rooter = self.descriptor.get("rooter_home")
         self.rooter = Path(posix_windows_drive_locator(rooter)).expanduser().resolve() if rooter else None
         self.targets, self.errors = {}, []
@@ -66,7 +66,7 @@ class RulesSync:
         retry = any(item.retry for item in self.errors)
         if self.templates is None:
             results.append(_result(TargetStatus("system", self.source, "source_error",
-                                                "安装的 source_root 未指向 System/Core/code/paoe")))
+                                                "请在安装描述中指定含 Project-Template 的 System 库")))
         else:
             for document in DOCUMENTS:
                 template = self.templates / document

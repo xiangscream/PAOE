@@ -76,6 +76,7 @@ REQUIRED = (
     "test_task_journal.Journal.test_interruption_after_shared_note_does_not_lose_or_repeat_letter",
     "test_task_journal.Journal.test_resume_sees_latest_two_and_can_jump_to_something_earlier",
     "test_memory.Recall.test_change_remove_rename_and_rebuild_are_local",
+    "test_workspace.Workspace.test_separate_install_and_original_note_survive_reopening",
     "test_receiver_ready.Startup.test_parent_checks_ready_exactly_once_and_does_not_kill_a_late_child",
     "test_obsidian_setup.InstallTests.test_dynamic_runtime_update_private_preservation_and_rollback",
 )

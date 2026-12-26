@@ -127,7 +127,7 @@ def collect(ref: str):
         size = int(stream.readline().split()[2])
         payload[name] = stream.read(size)
         stream.read(1)  # Git writes one newline after each binary payload.
-    required = {'记忆.md', 'Core/obsidian/memory/总览.base',
+    required = {'paos.cmd', '记忆.md', 'Core/obsidian/memory/总览.base',
                 'VERSION', 'SOURCE.lock.json', 'README.md', 'UPGRADE.md', 'HOME.md',
                 'SYSTEM.md', 'PROJECTS.md', 'RESOURCES.md', 'MAINTENANCE.md',
                 'rooter/README.md', 'Core/portable.py', 'Guide/README.md', 'release.py',

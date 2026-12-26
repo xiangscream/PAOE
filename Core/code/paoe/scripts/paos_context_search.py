@@ -49,8 +49,8 @@ def _add_query_arguments(command, *, mode):
 
 
 def _system_collection(descriptor):
-    source = Path(posix_windows_drive_locator(descriptor["source_root"])).resolve()
-    return ("system", "system", str(source.parents[2]), SYSTEM_MASK)
+    from paos_installation import effective_system_root
+    return ("system", "system", str(effective_system_root(descriptor)), SYSTEM_MASK)
 
 
 class QmdUnavailable(ValueError):
