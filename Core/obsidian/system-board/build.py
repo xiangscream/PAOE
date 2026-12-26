@@ -5,11 +5,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
-RUNTIME = (
-    'manifest.json', 'main.js', 'worker.js', 'canvas.js', 'opinion.js',
-    'cat.js', 'open.js', 'style.css', 'card.css', 'reader.py', 'feedback.py',
-    'board_signals.py', 'layout.py', 'methods.mjs',
-)
+RUNTIME = tuple(Path(__file__).with_name('runtime.txt').read_text('utf-8').splitlines())
 
 
 def build(output: Path) -> Path:

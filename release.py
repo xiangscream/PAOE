@@ -135,16 +135,11 @@ def collect(ref: str):
                 'Project-Template/AGENTS.md', 'Project-Template/INDEX.md',
                 'Project-Template/TEAM.md', 'Project-Template/Workstations/_workstation/ENTRY.md',
                 'Project-Template/Workstations/_workstation/TODO.md'}
-    # Keep deployment and release on the same list without executing the
-    # plugin from an arbitrary --ref. The runtime is a tuple of file names.
-    import ast
+    # Build, activation and packaging share the plugin's plain file list.
     board_root = 'Core/obsidian/system-board/'
-    recipe = ast.parse(payload[board_root + 'build.py'])
-    names = next(ast.literal_eval(item.value) for item in recipe.body
-                 if isinstance(item, ast.Assign) and any(
-                     isinstance(t, ast.Name) and t.id=='RUNTIME' for t in item.targets))
+    names = payload[board_root + 'runtime.txt'].decode('utf-8').splitlines()
     required.update(board_root + name for name in names)
-    required.update({board_root+'README.md',board_root+'manifest.json',board_root+'main.js'})
+    required.update(board_root + name for name in ('build.py', 'README.md', 'manifest.json', 'main.js'))
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
     system_board = json.loads(payload['Core/obsidian/system-board/manifest.json'])

@@ -108,16 +108,25 @@ def check(path, commit):
         python = [sys.executable, "-B", "-X", "utf8"]
         subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
                        cwd=root, check=True)
-        subprocess.run([*python, "Core/obsidian/system-board/build.py", scratch], cwd=root, check=True)
+        # Exercise the exact plugin installed in a fresh vault. Accessing a
+        # file next to build.py would hide a missing file in the runtime list.
+        bundle = subprocess.check_output(
+            [*python, "Core/obsidian/system-board/build.py", scratch],
+            cwd=root, text=True, encoding="utf-8").strip()
+        fresh = Path(scratch) / "vault/.obsidian/plugins"
+        with zipfile.ZipFile(bundle) as archive:
+            archive.extractall(fresh)
+        plugin = fresh / "system-board"
+        plugin_env = {**os.environ, "BOARD_PLUGIN": str(plugin)}
         # Exercise the unpacked files, including the catalog that the
         # browser-only interaction fixture substitutes with sample data.
         print("System board: packaged reader, local open and offline interactions", flush=True)
-        subprocess.run(["node", "--check", "Core/obsidian/system-board/main.js"], cwd=root, check=True)
-        subprocess.run(["node", "Core/tests/system-board/methods.cjs"], cwd=root, check=True)
+        subprocess.run(["node", "--check", str(plugin / "main.js")], cwd=root, check=True)
+        subprocess.run(["node", "Core/tests/system-board/methods.cjs"], cwd=root, env=plugin_env, check=True)
         for suite in ("test_system.py", "test_highlight.py", "test_signals.py"):
             subprocess.run([*python, "Core/tests/system-board/" + suite, "-v"], cwd=root, check=True)
         subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
-        subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, check=True)
+        subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, env=plugin_env, check=True)
         subprocess.run([*python, "Core/code/paoe/scripts/verify.py"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)
