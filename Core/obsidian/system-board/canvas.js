@@ -252,9 +252,13 @@ module.exports=function mount(root,api){
      for(const p of people){
        const caption=[p.staff,p.pid||'System',p.role].join(' · ')
        if(![caption,...p.tasks.map(t=>t.title)].join(' ').toLowerCase().includes(q.value.trim().toLowerCase()))continue
-       list.append(button(caption+'　'+p.tasks.length+' 项',()=>{
+       const row=button(caption+'　'+p.tasks.length+' 项',()=>{
          close();pinned.add(p.id);open.add(p.id);render();locate(p.id)
-       }))
+       })
+       const state=el('span','',' · '+status(p))
+       state.dataset.personState=p.id
+       row.append(state)
+       list.append(row)
      }
      if(!list.children.length)list.textContent='未找到成员'
    }
@@ -712,14 +716,45 @@ module.exports=function mount(root,api){
    }}
    box.append(raw);c.append(box)
  }
+ function status(p){
+   if(p.error)return '不可读'
+   if(p.presence==='ended_error')return '异常结束'
+   if(p.presence==='active')return '活跃'
+   if(p.presence==='sleeping')return p.tasks.some(t=>t.waiting)?'休眠 · 等待':'休眠'
+   return '暂无记录'
+ }
+ // Keep idle people without work off the canvas. They remain searchable in
+ // Members, including the outcome of an interrupted session.
+ function onCanvas(p){
+   return p.tasks.length>0||p.presence==='active'||Boolean(p.error)||pinned.has(p.id)
+ }
+ function signature(p){return JSON.stringify([p,open.has(p.id)])}
+ function presence(changes){
+   let membershipChanged=false
+   for(const p of people){
+     if(!Object.hasOwn(changes,p.id))continue
+     const before=onCanvas(p)
+     p.presence=changes[p.id]
+     if(before!==onCanvas(p))membershipChanged=true
+     const card=cards.get(p.id)
+     if(card){
+       card.node.querySelector('.identity small').textContent=status(p)
+       card.signature=signature(p)
+     }
+   }
+   for(const label of panel.querySelectorAll('[data-person-state]')){
+     const person=people.find(p=>p.id===label.dataset.personState)
+     if(person)label.textContent=' · '+status(person)
+   }
+   if(membershipChanged)render()
+ }
  function person(p){
    const node=el('section','node'),main=el('div','main'),art=el('div','art'),content=el('div')
    art.innerHTML=api.cat(p.staff)
    const identity=el('div','identity'),label=el('span')
    const role=[p.pid||'System',p.role].filter(Boolean).join(' · ')
    label.append(el('b','',p.staff),el('i','role',role));label.title=role
-   const state=p.error?'不可读':p.presence==='active'?'活跃':p.presence==='sleeping'?(p.tasks.some(t=>t.waiting)?'休眠 · 等待':'休眠'):'未自报'
-   identity.append(label,el('small','',state))
+   identity.append(label,el('small','',status(p)))
    const focus=p.tasks.find(t=>t.id===p.focus)
    const title=el('h2','',focus?.title.replace(/^claim: /,'')||(p.tasks.length===1?p.tasks[0].title.replace(/^claim: /,''):p.tasks.length?p.tasks.length+' 项未完 · 未指定焦点':'暂无未完事项'))
    title.title=title.textContent
@@ -837,7 +872,7 @@ module.exports=function mount(root,api){
    paths()
  }
  function render(){
-   const docs=new Map(),active=people.filter(p=>p.tasks.length||p.presence==='active'||p.error||pinned.has(p.id))
+   const docs=new Map(),active=people.filter(onCanvas)
    const cols=Math.min(3,Math.max(1,Math.floor(stage.clientWidth/440)))
    const measure=[]
    graph=[]
@@ -902,7 +937,7 @@ module.exports=function mount(root,api){
      else scene.append(node)
      cards.set(id,{node,x:left,y:upper,baseY:upper,label,signature:index,anchor:node.classList.contains('work')?node.offsetHeight/2:107})
    }
-   for(const p of active)put(p.id,person(p),p.staff,JSON.stringify([p,open.has(p.id)]))
+   for(const p of active)put(p.id,person(p),p.staff,signature(p))
    for(const [id,d] of docs){
      const node=el('section','node work')
      const label=[...d.people].join(' · ')
@@ -989,5 +1024,5 @@ module.exports=function mount(root,api){
    if(e.key==='Escape')close()
    if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
  }
- return {update,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,presence,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
 }

@@ -1,3 +1,4 @@
+const fs=require('fs'), path=require('path')
 const {spawn}=require('child_process')
 
 // One pipe per visible view. IDs let panel, graph and presence reads overlap.
@@ -44,4 +45,63 @@ module.exports=function openReader(script,core){
   })
  }
  return {ask,close}
+}
+
+// Watch only while visible. A directory notification names the affected home;
+// it is not a request to reload every vault.
+module.exports.watch=function watch(snapshot,dir,refresh,updatePresence,issue){
+  const watchers=[],queue=new Set()
+  let timer,full=false,geometry=false,signal=false,presence=false,contacts=false
+  function invalidate(who){
+    if(who===null) full=true
+    else if(who==='geometry') geometry=true
+    else if(who==='signal') signal=true
+    else if(who==='presence') presence=true
+    else if(who==='contacts') contacts=true
+    else queue.add(who)
+    if(!timer)timer=setTimeout(()=>{
+      timer=null
+      const viewOnly=!full&&!queue.size
+      if(!viewOnly||geometry||signal)refresh(full?null:[...queue],viewOnly&&geometry,viewOnly&&signal)
+      if(!full&&(contacts||presence))updatePresence(contacts)
+      full=geometry=signal=presence=contacts=false
+      queue.clear()
+    },90)
+  }
+  function on(folder,fn){
+    try{
+      const w=fs.watch(folder,{persistent:false},(_,name)=>fn(name))
+      w.on('error',e=>issue(e.message))
+      watchers.push(w)
+      return w
+    }catch(e){issue(e.message)}
+  }
+  on(dir,n=>{
+    if(n==='layout.json')invalidate('geometry')
+    else if(n==='highlight.json')invalidate('signal')
+  })
+  // The host can start or finish a turn without touching a note. A fresh vault
+  // may not have a contact or event directory yet. Watch its parent until then.
+  function observeStore(file,changed,journal=false){
+    const folder=path.dirname(file),base=path.basename(file)
+    const subscribe=()=>on(folder,n=>{
+      if(!n||n===base||(journal&&n===base+'-wal'))invalidate(changed)
+    })
+    if(fs.existsSync(folder)){subscribe();return}
+    const parent=on(path.dirname(folder),name=>{
+      if((!name||name===path.basename(folder))&&fs.existsSync(folder)){
+        parent.close();subscribe();invalidate(changed)
+      }
+    })
+  }
+  observeStore(snapshot.journal,'presence',true)
+  observeStore(snapshot.contacts,'contacts')
+  on(snapshot.registration,n=>{if(!n||n.endsWith('.json'))invalidate(null)})
+  for(const root of Object.values(snapshot.roots)){
+    if(fs.existsSync(root))on(root,n=>{if(!n||n==='TEAM.md'||n==='Workstations')invalidate(null)})
+  }
+  for(const [home,file] of Object.entries(snapshot.watch)){
+    on(path.dirname(file),n=>{if(!n||n==='TODO.md')invalidate(home)})
+  }
+  return ()=>{clearTimeout(timer);for(const w of watchers)w.close()}
 }

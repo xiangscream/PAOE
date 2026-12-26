@@ -295,6 +295,7 @@ module.exports = function settings(
           item.receiver?.state === 'prepared' ? '接收器已启动' : '',
           item.session_presence?.state === 'active' ? '本轮工作中' : '',
           item.session_presence?.state === 'sleeping' ? '已休眠' : '',
+          item.session_presence?.state === 'ended_error' ? '异常结束' : '',
         ]
         status.setDesc(who() + ' · ' + message.filter(Boolean).join(' · '))
       }

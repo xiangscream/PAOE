@@ -88,6 +88,16 @@ def _report(data, home, bound_session, session, state, generation, turn_id):
     return {'home': home, 'session': session, 'generation': seq, 'state': state}
 
 
+def session_states(db, sessions: dict[str, str | None]) -> dict[str, str]:
+    """One narrow read for a visible board. A previous session cannot stand in for a new one."""
+    if db is None or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_presence'").fetchone():
+        return {}
+    return {row["home"]:row["state"]
+            for row in db.execute("SELECT home, session, state FROM session_presence")
+            if row["session"] and sessions.get(row["home"]) == row["session"]}
+
+
 def read_record(db, home, bound_session):
     if db is None:
         return None
