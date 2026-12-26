@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wake receiver",
+    "description": "Admits one outside message as a user prompt in an existing Session, through a loopback endpoint protected by a local secret."
+  }
+}
