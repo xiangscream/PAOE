@@ -34,7 +34,7 @@ def main():
              run('DSH native injection contracts',['-m','unittest','discover','-s',str(CORE/'scripts/tests'),'-p','test_dsh_injection.py','-v'],CORE),
              run('EXM selected originals + resumable publication',['-m','unittest','discover','-s',str(CORE/'scripts/tests'),'-p','test_exm_*.py','-v'],CORE),
              run('Codex registered Home preparation',['-m','unittest','discover','-s',str(CORE/'scripts/tests'),'-p','test_codex_session_start_guard.py','-v']),
-             run('Python syntax',['-m','compileall','-q',str(CORE/'scripts'),str(PACKAGE/'portable.py'),str(PACKAGE/'front')])]
+             run('Python syntax',['-m','compileall','-q',str(CORE/'scripts'),str(PACKAGE/'portable.py'),str(PACKAGE/'obsidian/system-board')])]
     print('\nPortable verifier: '+('PASS' if all(results) else 'FAIL'))
     print('Scope: synthetic files/localhost; no production Homes, native model or Windows Desktop adoption.')
     return 0 if all(results) else 1

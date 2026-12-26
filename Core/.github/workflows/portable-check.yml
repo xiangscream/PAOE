@@ -19,5 +19,5 @@ jobs:
           persist-credentials: false
       - name: Verify file-backed Portable
         run: python code/paoe/scripts/verify.py
-      - name: Check optional board display helpers
-        run: node --test tests/board-ui.test.mjs
+      - name: Check the reference catalog in the shipped plugin
+        run: node tests/system-board/methods.cjs

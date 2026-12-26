@@ -69,7 +69,7 @@ class SystemReleaseTests(unittest.TestCase):
         release = importlib.util.module_from_spec(spec); spec.loader.exec_module(release)
         for settings in ('data.json', 'installation.json', 'workspace.json'):
             with self.assertRaises(ValueError):
-                release.validate_path('Core/obsidian/paoe-board-readonly/' + settings)
+                release.validate_path('Core/obsidian/system-board/' + settings)
         for local in ('layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json', 'legacy-windows/draft.json'):
             with self.assertRaises(ValueError):
                 release.validate_path('Core/obsidian/system-board/' + local)
@@ -78,7 +78,7 @@ class SystemReleaseTests(unittest.TestCase):
                 with self.subTest(name=name,value=value), self.assertRaises(ValueError):
                     release.scan_machine_paths(name,value.encode())
         release.scan_machine_paths('Core/tests/test_stage1_entry.py',('C:'+'/Users/' + 'remo').encode())
-        sdk = 'Core/obsidian/types/obsidian.d.ts'
+        sdk = 'Core/obsidian/system-board/reader.py'
         release.scan_machine_paths(sdk, (ROOT/sdk).read_bytes())
         with self.assertRaises(ValueError):
             release.scan_machine_paths(sdk, ('C:'+'/Users/'+'Someone/private').encode())

@@ -54,4 +54,4 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_mail_claim.py -v
 
 ## 许可
 
-PAOE 自有代码和文档采用 [MIT 许可](LICENSE)。随附依赖保留各自许可，见[前端依赖](Core/front/THIRD-PARTY-NOTICES.md)、[Markdown 渲染器](Core/front/vendor/MARKDOWN-IT-LICENSE)和 [Obsidian 类型声明](Core/obsidian/types/OBSIDIAN-API-LICENSE)。
+PAOE 自有代码和文档采用 [MIT 许可](LICENSE)。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -31,9 +32,9 @@ def validate_path(name: str) -> None:
         raise ValueError(f'private/generated path is tracked: {name}')
     if name.startswith(('Core/config/local/', 'Core/data/', 'rooter/')) and name != 'rooter/README.md':
         raise ValueError(f'machine state is tracked: {name}')
-    if name.startswith('Core/obsidian/paoe-board-readonly/') and path.name in {
+    if name.startswith('Core/obsidian/') and path.name in {
             'data.json', 'workspace.json', 'installation.json', 'library-roots.json'}:
-        raise ValueError(f'project board settings are local: {name}')
+        raise ValueError(f'plugin settings are local: {name}')
     if name.startswith('Core/obsidian/system-board/') and (
             path.name in {'layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json'} or 'legacy-windows' in path.parts):
         raise ValueError(f'System board layout and migration records belong to this machine: {name}')
@@ -44,8 +45,6 @@ def validate_path(name: str) -> None:
 # Exact, reviewed examples only; no directory-wide Core exception.
 # Split drive literals keep this table from being mistaken for deployed paths.
 EXAMPLE_PATHS = {
-    # Minified conditional before the file extension regexp in the board reader.
-    'Core/obsidian/paoe-board-readonly/main.js': {'P:' + r'/\.'},
     'Core/code/paoe/adapters/opencode/README.md': {
         'D:' + '/path/to/paired/Core/code/paoe/adapters/opencode',
         'D:' + '/path/to/installation.selected.json'},
@@ -55,10 +54,6 @@ EXAMPLE_PATHS = {
         'D:' + '/review/codex-global', 'D:' + '/review/installation.global.json',
         'D:' + '/review/codex-selected/configuration'},
     'Core/code/paoe/docs/CONTENT-WATCH.md': {'C:' + '/path/installation.json'},
-    'Core/obsidian/types/obsidian.d.ts': {
-        'C:' + '/Users/' + 'John/Documents/ObsidianVault/foo/bar.md',
-        'C:' + r'\Users\John\Documents\ObsidianVault\foo\bar.md'},
-    'Core/front/ui/tests/markdown.test.ts': {'C:' + '/example/Doc.md'},
     'Core/code/paoe/docs/RUNTIME-INJECTION.md': {
         'C:' + '/path/to/product-authorized-extension/.runtime.json',
         'C:' + '/原目标的STOP路径', 'C:' + '/实际Python/python.exe',
@@ -111,6 +106,7 @@ def collect(ref: str):
     commit = git('rev-parse', '--verify', ref + '^{commit}').decode().strip()
     payload = {}
     modes = {}
+    objects = []
     for row in git('ls-tree', '-r', '-z', commit).split(b'\0'):
         if not row:
             continue
@@ -120,11 +116,18 @@ def collect(ref: str):
         validate_path(name)
         if kind != 'blob' or mode not in {'100644', '100755'}:
             raise ValueError(f'ordinary files required; no submodule or symlink: {name}')
-        payload[name] = git('cat-file', 'blob', oid)
+        objects.append(oid)
         modes[name] = int(mode, 8)
-    required = {'Core/obsidian/paoe-board-readonly/main.js',
-                'Core/obsidian/paoe-board-readonly/manifest.json',
-                'Core/obsidian/board/build.cjs',
+    # Read exactly the blobs of the requested tree in one Git process. Size
+    # framing preserves binary files, empty files, and newlines in a filename.
+    stream = BytesIO(subprocess.check_output(
+        ['git','-C',str(ROOT),'cat-file','--batch'],
+        input=('\n'.join(objects)+'\n').encode('ascii')))
+    for name in modes:
+        size = int(stream.readline().split()[2])
+        payload[name] = stream.read(size)
+        stream.read(1)  # Git writes one newline after each binary payload.
+    required = {'记忆.md', 'Core/obsidian/memory/总览.base',
                 'VERSION', 'SOURCE.lock.json', 'README.md', 'UPGRADE.md', 'HOME.md',
                 'SYSTEM.md', 'PROJECTS.md', 'RESOURCES.md', 'MAINTENANCE.md',
                 'rooter/README.md', 'Core/portable.py', 'Guide/README.md', 'release.py',
@@ -132,17 +135,18 @@ def collect(ref: str):
                 'Project-Template/AGENTS.md', 'Project-Template/INDEX.md',
                 'Project-Template/TEAM.md', 'Project-Template/Workstations/_workstation/ENTRY.md',
                 'Project-Template/Workstations/_workstation/TODO.md'}
-    # The System plugin runs directly from source. A valid project plugin
-    # cannot stand in for a missing worker, UI module or shared catalog.
-    required.add('Core/obsidian/board/methods.mjs')
-    required.update('Core/obsidian/system-board/' + filename for filename in (
-        'manifest.json', 'main.js', 'worker.js', 'canvas.js', 'opinion.js', 'cat.js', 'open.js',
-        'reader.py', 'feedback.py', 'board_signals.py', 'layout.py', 'style.css', 'card.css', 'README.md'))
+    # Keep deployment and release on the same list without executing the
+    # plugin from an arbitrary --ref. The runtime is a tuple of file names.
+    import ast
+    board_root = 'Core/obsidian/system-board/'
+    recipe = ast.parse(payload[board_root + 'build.py'])
+    names = next(ast.literal_eval(item.value) for item in recipe.body
+                 if isinstance(item, ast.Assign) and any(
+                     isinstance(t, ast.Name) and t.id=='RUNTIME' for t in item.targets))
+    required.update(board_root + name for name in names)
+    required.update({board_root+'README.md',board_root+'manifest.json',board_root+'main.js'})
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
-    board = json.loads(payload['Core/obsidian/paoe-board-readonly/manifest.json'])
-    if board.get('id') != 'paoe-board-readonly' or not board.get('version'):
-        raise ValueError('unexpected project board manifest')
     system_board = json.loads(payload['Core/obsidian/system-board/manifest.json'])
     if system_board.get('id') != 'system-board' or not system_board.get('version'):
         raise ValueError('unexpected System board manifest')

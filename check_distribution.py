@@ -72,6 +72,12 @@ REQUIRED = (
     "test_system_release.SystemReleaseTests.test_machine_scan_covers_core_and_neutral_projects",
     "test_system_release.SystemReleaseTests.test_fresh_install_has_no_fake_home_and_reinit_preserves_bytes",
     "test_system_release.SystemReleaseTests.test_existing_registry_homes_libraries_and_stop_survive_repointing",
+    "test_task_journal.Journal.test_new_task_and_old_commands_share_same_file",
+    "test_task_journal.Journal.test_interruption_after_shared_note_does_not_lose_or_repeat_letter",
+    "test_task_journal.Journal.test_resume_sees_latest_two_and_can_jump_to_something_earlier",
+    "test_memory.Recall.test_change_remove_rename_and_rebuild_are_local",
+    "test_receiver_ready.Startup.test_parent_checks_ready_exactly_once_and_does_not_kill_a_late_child",
+    "test_obsidian_setup.InstallTests.test_dynamic_runtime_update_private_preservation_and_rollback",
 )
 
 
@@ -102,13 +108,12 @@ def check(path, commit):
         python = [sys.executable, "-B", "-X", "utf8"]
         subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
                        cwd=root, check=True)
-        subprocess.run([*python, "Core/tests/board/verify.py"], cwd=root, check=True)
+        subprocess.run([*python, "Core/obsidian/system-board/build.py", scratch], cwd=root, check=True)
         # Exercise the unpacked files, including the catalog that the
         # browser-only interaction fixture substitutes with sample data.
         print("System board: packaged reader, local open and offline interactions", flush=True)
         subprocess.run(["node", "--check", "Core/obsidian/system-board/main.js"], cwd=root, check=True)
-        subprocess.run(["node", "-e", "const {methods} = require('./Core/obsidian/board/methods.mjs');"
-                        "require('node:assert/strict').equal(typeof methods,'function')"], cwd=root, check=True)
+        subprocess.run(["node", "Core/tests/system-board/methods.cjs"], cwd=root, check=True)
         for suite in ("test_system.py", "test_highlight.py", "test_signals.py"):
             subprocess.run([*python, "Core/tests/system-board/" + suite, "-v"], cwd=root, check=True)
         subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)

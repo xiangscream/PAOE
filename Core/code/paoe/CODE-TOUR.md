@@ -137,7 +137,7 @@ paos --json task lines 2001 --cross-project
 
 点开作品时才读原件。看 [Feedback.handle](../../obsidian/system-board/feedback.py) 如何先保留意见，再向选定的人投递。只留注不发信，补提醒不重写邮件。作品入口取 Present，任务主成果取 Artifact，阶段材料沿交付号核对。
 
-维护旧项目插件时看 [action.py](../../obsidian/board/action.py)、[Pages.vue](../../obsidian/board/Pages.vue) 和 [CatPanel.vue](../../obsidian/board/CatPanel.vue)。[方法目录读取](../../obsidian/board/methods.mjs)仍供 System 使用，停用旧插件时保留这个文件。
+「附参考」由插件内的 [methods.mjs](../../obsidian/system-board/methods.mjs) 读取本机登记目录。打包清单在 [build.py](../../obsidian/system-board/build.py)。
 
 ## 先读一个小功能，再读写入路径
 
@@ -212,10 +212,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_backup.py`](scripts/paos_backup.py), [`release_check.py`](scripts/release_check.py) | 检查备份和源码发行内容 | 源码包检查不能证明业务数据可恢复 |
 | [`check_architecture.py`](scripts/check_architecture.py), [`verify.py`](scripts/verify.py) | 检查模块依赖与隔离行为 | 实机接续另验 |
 | [`Core/portable.py`](../../../Core/portable.py) | 初始化配置，核对外部方法库 | 不复制库和工位 |
-| [`Core/front/`](../../../Core/front/) | 提供可选界面与共享组件 | 关闭界面仍能用 CLI |
-| [`Core/front/paos_obsidian_bridge.py`](../../../Core/front/paos_obsidian_bridge.py) | 早期插件的一次 JSON 请求 | 复用原有读写入口，现行画板看下一行 |
 | [`Core/obsidian/system-board/`](../../../Core/obsidian/system-board/) | System 总画板源码 | 原件归项目，手摆位置留在本机 |
-| [`Core/obsidian/board/`](../../../Core/obsidian/board/) | 项目画板源码，含本项目 CAT 入口 | 可独立停用，布局不保存业务进度 |
 
 ## 继续练习
 
@@ -237,6 +234,6 @@ python -B -X utf8 Core/code/paoe/scripts/verify.py
 
 - 想拆解 Markdown 的解析过程，在临时路径用 `render_todo` 生成一份任务，比较勾选前后 `parse_todo` 读出的字段。用修改前的指纹再次调用 `update_todo_current`，观察它怎样保护两次调用之间的手写修改。
 - 想读安装逻辑，先在副本运行 `Core/portable.py plan`，再给 `init` 一个不存在的外部方法库目录，查看配置是否留下半成品。
-- 想看画板如何显示成果，沿[System 画板隔离验证](../../obsidian/system-board/README.md#复测)执行。旧版 Vue 组件与 CAT 测试见[前端工程](../../front/ui/README.md)。
+- 想看画板如何显示成果，沿[System 画板隔离验证](../../obsidian/system-board/README.md#复测)执行。
 
 **把想改的产品行为先写成一个反例。** 如果“办完一封校对意见”误关了整份稿件，第一项认领测试就会失败。沿它改 `_record_result`，不必去画板里加一个例外。其他改动也可以这样从可见结果反推规则该放在哪里。

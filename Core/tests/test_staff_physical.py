@@ -1,4 +1,4 @@
-"""Physical S-number Home: registry, legacy alias, Board people/agent."""
+"""Physical S-number Home, staff lookup and legacy aliases."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,6 @@ PACKAGE = Path(__file__).resolve().parents[1]
 SCRIPTS = PACKAGE / "code/paoe/scripts"
 sys.path.insert(0, str(PACKAGE))
 sys.path.insert(0, str(SCRIPTS))
-from front.paos_front_server import Board
 from paos import _allocate_staff_number
 from paos_agent_numbers import load_numbers, staff_number
 from paos_attention_service import AttentionServiceProblem, resolve_home_by_registry
@@ -86,22 +85,6 @@ class StaffPhysicalTests(unittest.TestCase):
         self.assertEqual(json.loads(duplicate.stderr)["error_code"], "staff_home_already_registered")
         self.assertFalse(self.registry._path("2002").exists())
 
-    def test_board_exposes_canonical_id_and_read_only_legacy_alias(self):
-        board = Board(self.install)
-        people = board.people()
-        row = people[0]
-        self.assertEqual(row["id"], "S040")
-        self.assertEqual(row["staff_number"], "S040")
-        self.assertEqual(row["legacy_home_ids"], ["1001-s001"])
-        self.assertIn("S040", row["name"])
-        agent = board.agent("S040")
-        self.assertEqual(agent["id"], "S040")
-        self.assertTrue(agent["ok"])
-        dashboard = board.dashboard("1001", include_cat=False)
-        summary = next(item for item in dashboard["agents"] if item["id"] == "S040")
-        self.assertEqual(summary["staff_number"], "S040")
-        self.assertEqual(summary["legacy_home_ids"], ["1001-s001"])
-
     def test_pre_migration_s_and_old_id_both_resolve_the_registered_old_home(self):
         old_project = self.base / "old-project"
         (old_project / "Workstations/2002-s001").mkdir(parents=True)
@@ -160,18 +143,6 @@ class StaffPhysicalTests(unittest.TestCase):
         self.assertEqual(payload["staff_number"], "S197")
         self.assertEqual(payload["legacy_home_id"], "rooter-001")
         self.assertEqual(Path(payload["home_path"]).resolve(), rooter_dir.resolve())
-
-    def test_rooms_keep_old_cat_seat_after_physical_s_move(self):
-        from unittest.mock import patch
-        board = Board(self.install)
-        replies = [
-            {"ok": True, "rooms": [{"id": "old-room"}]},
-            {"ok": True, "members": [{"home_id": "1001-s001"}]},
-        ]
-        with patch.object(board, "cat", side_effect=replies):
-            result = board.rooms("1001")
-        self.assertTrue(result["ok"])
-        self.assertEqual([room["id"] for room in result["rooms"]], ["old-room"])
 
     def test_rooter_migration_plan_and_execute_preserve_mail_and_before_state(self):
         import subprocess

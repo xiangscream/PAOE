@@ -826,14 +826,10 @@ class LinkTests(unittest.TestCase):
         self.assertIn('Author revision',self.paths[A].read_text('utf8'))
         self.assertFalse(self.view()['links'])
 
-    def test_board_can_call_same_read_without_mutations(self):
+    def test_task_link_view_is_repeatable_without_mutations(self):
         self.change('--assign')
         before = {k: p.read_bytes() for k,p in self.paths.items()}
         a = self.view()
-        with patch.object(sys,'path',[str(Path(__file__).resolve().parents[1]/'front'), *sys.path]):
-            from paos_front_server import Board
-            via_board = Board(self.f.install).run_paos(['mail','task-status','3002',A,'X','--links'])
-        self.assertEqual(a, via_board)
         self.assertEqual(a, self.view())
         self.assertEqual(a['links'][0]['task'], 'X')
         self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})

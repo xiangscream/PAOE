@@ -54,7 +54,7 @@ Home 保存工作，Harness 执行模型，Contact 连接已绑定会话。配�
 
 ## 可选界面与学习
 
-[CAT](CAT/README.md) 是否可用按本机配置核对。可选 Board 从 `Core` 目录用 `python portable.py serve` 启动，默认地址为 [127.0.0.1:8780](http://127.0.0.1:8780/)；参数查当前 `serve --help`，本页不代表服务已运行。
+在 [System 画板](Core/obsidian/system-board/README.md)进入 [CAT](CAT/README.md) 原房间。服务地址与房间沿用本机配置。
 
 [学习路线](Learning/ROADMAP.md) · [个人笔记](Learning/NOTES/README.md)
 
