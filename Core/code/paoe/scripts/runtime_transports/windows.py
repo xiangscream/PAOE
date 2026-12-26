@@ -12,13 +12,14 @@ import subprocess
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from paos_installation import InstallationProblem
+from paos_installation import (InstallationProblem, load_installation_descriptor,
+                               resolve_installation_path)
 from paos_workstation import posix_windows_drive_locator
 
-from .base import InjectionError, InjectionUncertain, RuntimeHost, Receipt, Target
+from .base import InjectionError, InjectionUncertain, Receipt, Target
 
 
-def deliver(target: Target, message: str | None, model: Any, *, host: RuntimeHost,
+def deliver(target: Target, message: str | None, model: Any, *,
             receiver_status: bool = False, request_id: str | None = None) -> Receipt | dict[str, Any]:
     """One WSL->Windows process handoff, selected before any native send."""
     extension = target["extension"]
@@ -26,7 +27,7 @@ def deliver(target: Target, message: str | None, model: Any, *, host: RuntimeHos
     if not PureWindowsPath(python).is_absolute() or not python.lower().endswith(".exe"):
         raise ValueError("extension.windows_python must name an absolute Windows Python .exe")
     try:
-        installation = host.load_installation_descriptor(host.resolve_installation_path())
+        installation = load_installation_descriptor(resolve_installation_path())
     except InstallationProblem as exc:
         raise InjectionError(f"Windows installation unavailable: {exc}") from exc
     source = str(installation.get("source_root") or "")

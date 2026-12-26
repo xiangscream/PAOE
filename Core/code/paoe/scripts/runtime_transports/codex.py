@@ -7,24 +7,25 @@ before locating a local Desktop; failures never fall back to the other path.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 import json
 import os
 
 from paos_workstation import posix_windows_drive_locator
-from wakeup_native.codex_app_tools import CodexCallerOutOfProcessTree, CodexTargetPipeRuntime
+from wakeup_native.codex_app_tools import CodexCallerOutOfProcessTree, CodexDesktop, CodexTargetPipeRuntime
 from wakeup_native.diagnostics import exception_fields, transport_fields
 from wakeup_native.process_identity import valid_identity
 
+from . import base
 from .base import (
-    InjectionError, InjectionUncertain, RuntimeHost, Receipt, Target,
+    InjectionError, InjectionUncertain, Receipt, Target,
     connection_refused, error_json,
 )
 
 
-def extension_send(target: Target, message: str, model: Any, *, host: RuntimeHost,
+def extension_send(target: Target, message: str, model: Any, *,
                    request_id: str | None = None) -> Receipt:
     """Sender side for the exact-code receiver entry.
 
@@ -84,17 +85,17 @@ def extension_send(target: Target, message: str, model: Any, *, host: RuntimeHos
         raise InjectionError(
             "Codex target-side extension is configured without endpoint/token"
         )
-    origin = host.origin(endpoint)
+    origin = base.origin(endpoint)
     parsed = urlsplit(origin)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
         raise InjectionError("Codex target-side extension must be a 127.0.0.1 loopback origin")
-    host.check_stop(target)
+    base.check_stop(target)
     supplied_id = request_id
-    request_id = request_id or host.new_request_id()
+    request_id = request_id or base.new_request_id()
     if runtime_file:
         status_diagnostic = {"request_id": request_id, "phase": "status_read"}
         try:
-            receiver, status = host.request(target, origin, "GET", "/status", token=token,
+            receiver, status = base.request(target, origin, "GET", "/status", token=token,
                                         request_id=request_id)
         except HTTPError as exc:
             status_diagnostic.update(exception_fields(exc), http_status=exc.code)
@@ -152,14 +153,14 @@ def extension_send(target: Target, message: str, model: Any, *, host: RuntimeHos
                 next_action="Target owner must normal prepare the registered receiver; do not resend or reroute.",
                 diagnostic=status_diagnostic,
             )
-        host.check_stop(target)
+        base.check_stop(target)
     payload = {
         "session_id": target["session_id"],
         "message": message,
     }
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     try:
-        result, status = host.request(target, origin, "POST", "/send", payload, token=token, request_id=request_id)
+        result, status = base.request(target, origin, "POST", "/send", payload, token=token, request_id=request_id)
     except HTTPError as exc:
         diagnostic.update(exception_fields(exc), http_status=exc.code)
         if exc.code in {400, 401, 403, 404, 409, 502, 503}:
@@ -212,8 +213,7 @@ def extension_send(target: Target, message: str, model: Any, *, host: RuntimeHos
     }
 
 
-def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
-         desktop: Callable[[], Any], request_id: str | None) -> Receipt:
+def send(target: Target, message: str, model: Any, *, request_id: str | None) -> Receipt:
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise ValueError("Codex model must be a nonempty native model name")
     ext = target.get("extension")
@@ -221,9 +221,9 @@ def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
     if str(ext.get("receiver_runtime_file") or "").strip():
         # 显式 receiver_runtime_file 是唯一选路：与调用方是否自带 Codex 环境
         # 无关，先于 locate 选定；失败即结构化返回，不再尝试另一发送路径。
-        return extension_send(target, message, model, host=host, request_id=request_id)
+        return extension_send(target, message, model, request_id=request_id)
     try:
-        client, status = desktop().locate(target["session_id"])
+        client, status = CodexDesktop().locate(target["session_id"])
     except CodexCallerOutOfProcessTree as exc:
         raise InjectionError(
             "Codex caller is outside the Codex Desktop process tree and no "
@@ -247,7 +247,7 @@ def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
         )
     if status not in {"idle", "notLoaded"}:
         raise InjectionError(f"Codex target is not wakeable: {status}")
-    host.check_stop(target)
+    base.check_stop(target)
     try:
         options = {"model": model}
         if request_id is not None:

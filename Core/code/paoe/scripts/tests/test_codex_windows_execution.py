@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_injection as injection
+from runtime_transports import base, codex, windows
+from paos_workstation import posix_windows_drive_locator
 
 
 class WindowsExecutionTests(unittest.TestCase):
@@ -19,27 +21,27 @@ class WindowsExecutionTests(unittest.TestCase):
                                      "windows_python": "C:/Python/python.exe"}}
         self.receipt = {"accepted": True, "runtime": "codex", "session_id": "fixture-self",
                         "via": "target_extension"}
-        resolver = patch.object(injection, "resolve_installation_path", return_value=Path("fixture-installation.json"))
+        resolver = patch.object(windows, "resolve_installation_path", return_value=Path("fixture-installation.json"))
         resolver.start()
         self.addCleanup(resolver.stop)
 
     def wsl(self):
-        return patch.object(injection.os, "name", "posix")
+        return patch.object(os, "name", "posix")
 
     def installation(self):
-        return patch.object(injection, "load_installation_descriptor",
+        return patch.object(windows, "load_installation_descriptor",
                             return_value={"configured": True, "source_root": "C:/安装目录/paos"})
 
     def child_run(self, result=None, *, side_effect=None):
         result = result or subprocess.CompletedProcess([], 0, json.dumps(self.receipt).encode(), b"")
-        return patch.object(injection.subprocess, "run", return_value=result, side_effect=side_effect)
+        return patch.object(windows.subprocess, "run", return_value=result, side_effect=side_effect)
 
     def test_wsl_selects_windows_before_http_and_forwards_utf8_stdin_once(self):
         with self.wsl(), patch.dict(os.environ, {"WSL_DISTRO_NAME": "fixture"}), \
                 self.installation(), self.child_run() as run, \
-                patch.object(injection, "_request") as http, \
-                patch.object(injection, "CodexDesktop") as desktop, \
-                patch.object(injection, "_native_lock") as lock:
+                patch.object(base, "request") as http, \
+                patch.object(codex, "CodexDesktop") as desktop, \
+                patch.object(base, "native_lock") as lock:
             result = injection.inject(self.target, "中文提醒 🐾\n$quoted ' body")
         run.assert_called_once()
         http.assert_not_called()
@@ -97,8 +99,8 @@ class WindowsExecutionTests(unittest.TestCase):
             with self.subTest(case=type(case).__name__), self.wsl(), \
                     patch.dict(os.environ, {"WSL_DISTRO_NAME": "fixture"}), self.installation(), \
                     process as run, \
-                    patch.object(injection, "_request") as http, \
-                    patch.object(injection, "CodexDesktop") as desktop:
+                    patch.object(base, "request") as http, \
+                    patch.object(codex, "CodexDesktop") as desktop:
                 with self.assertRaises(injection.InjectionError):
                     injection.inject(self.target, "fixture")
                 run.assert_called_once()
@@ -139,27 +141,27 @@ class WindowsExecutionTests(unittest.TestCase):
             stop = Path(directory) / "STOP"
             stop.touch()
             self.target["stop_file"] = str(stop)
-            with patch.object(injection.subprocess, "run") as run:
+            with patch.object(windows.subprocess, "run") as run:
                 with self.assertRaises(injection.InjectionError):
                     injection.inject(self.target, "fixture")
             run.assert_not_called()
 
     def test_missing_explicit_windows_python_or_installation_fails_before_launch(self):
         with self.wsl(), patch.dict(os.environ, {"WSL_DISTRO_NAME": "fixture"}), \
-                patch.object(injection.subprocess, "run") as run:
+                patch.object(windows.subprocess, "run") as run:
             self.target["extension"].pop("windows_python")
             with self.assertRaises(ValueError):
                 injection.inject(self.target, "fixture")
             self.target["extension"]["windows_python"] = "C:/Python/python.exe"
-            with patch.object(injection, "load_installation_descriptor", return_value={"configured": False}):
+            with patch.object(windows, "load_installation_descriptor", return_value={"configured": False}):
                 with self.assertRaises(injection.InjectionError):
                     injection.inject(self.target, "fixture")
         run.assert_not_called()
 
     def test_explicit_windows_execution_without_wsl_label_calls_once(self):
         with self.wsl(), patch.dict(os.environ, {}, clear=True), self.installation(), \
-                self.child_run() as run, patch.object(injection, "_request") as http, \
-                patch.object(injection, "CodexDesktop") as desktop:
+                self.child_run() as run, patch.object(base, "request") as http, \
+                patch.object(codex, "CodexDesktop") as desktop:
             result = injection.inject(self.target, "unlabelled explicit fixture")
         run.assert_called_once()
         http.assert_not_called()
@@ -173,7 +175,7 @@ class WindowsExecutionTests(unittest.TestCase):
         for execution in ("auto", "windows"):
             target = {"runtime": "codex", "session_id": "fixture-self",
                       "extension": {"execution_environment": execution}}
-            with patch.object(injection, "CodexDesktop") as desktop, self.child_run() as run:
+            with patch.object(codex, "CodexDesktop") as desktop, self.child_run() as run:
                 with self.assertRaises(ValueError):
                     injection.inject(target, "fixture")
             desktop.assert_not_called()
@@ -185,11 +187,11 @@ class WindowsExecutionTests(unittest.TestCase):
             target["extension"] = dict(self.target["extension"])
             if not explicit:
                 target["extension"].pop("execution_environment")
-            with patch.object(injection.os, "name", "nt"), \
-                    patch.object(injection, "_check_stop"), patch.object(injection, "_native_lock"), \
-                    patch.object(injection, "_codex", return_value={"via": "target_extension"}) as codex, self.child_run() as run:
+            with patch.object(os, "name", "nt"), \
+                    patch.object(base, "check_stop"), patch.object(base, "native_lock"), \
+                    patch.object(codex, "send", return_value={"via": "target_extension"}) as native_codex, self.child_run() as run:
                 result = injection.inject(target, "fixture")
-            codex.assert_called_once()
+            native_codex.assert_called_once()
             run.assert_not_called()
             self.assertEqual(result.get("execution_environment"), "windows" if explicit else None)
 
@@ -213,7 +215,7 @@ class WindowsExecutionTests(unittest.TestCase):
         def windows_path(path):
             return subprocess.run(["wslpath", "-w", str(path)], capture_output=True, check=True, text=True).stdout.strip()
         # A disposable Python process prints its Windows PID then exits, no Desktop context.
-        exited = subprocess.run([injection.posix_windows_drive_locator(python), "-c", "import os; print(os.getpid())"],
+        exited = subprocess.run([posix_windows_drive_locator(python), "-c", "import os; print(os.getpid())"],
                                 capture_output=True, check=True, text=True)
         with tempfile.TemporaryDirectory(dir=source) as directory:
             root = Path(directory)
@@ -224,8 +226,8 @@ class WindowsExecutionTests(unittest.TestCase):
             installation.write_text(json.dumps({"schema": "paos-installation/v1", "source_root": windows_path(source),
                 "library_roots_config": windows_path(root / "library.json")}), encoding="utf-8")
             self.target["extension"].update(receiver_runtime_file=windows_path(runtime), windows_python=python)
-            with patch.object(injection, "resolve_installation_path", return_value=installation), \
-                    patch.object(injection.subprocess, "run", wraps=subprocess.run) as run:
+            with patch.object(windows, "resolve_installation_path", return_value=installation), \
+                    patch.object(windows.subprocess, "run", wraps=subprocess.run) as run:
                 view = injection._windows_native(self.target, None, None, receiver_status=True)
             run.assert_called_once()
             self.assertEqual(view["state"], "process_not_running")
@@ -250,9 +252,9 @@ class WindowsExecutionTests(unittest.TestCase):
                 encoding="utf-8")
             self.target["extension"]["windows_python"] = os.environ["PAOS_TEST_WINDOWS_PYTHON"]
             self.target["stop_file"] = windows_path(stop)
-            with patch.object(injection, "resolve_installation_path", return_value=installation), \
-                    patch.object(injection, "_check_stop"), \
-                    patch.object(injection.subprocess, "run", wraps=subprocess.run) as run:
+            with patch.object(windows, "resolve_installation_path", return_value=installation), \
+                    patch.object(base, "check_stop"), \
+                    patch.object(windows.subprocess, "run", wraps=subprocess.run) as run:
                 with self.assertRaisesRegex(injection.InjectionError, "Explicit STOP"):
                     injection.inject(self.target, "offline UTF-8 fixture 中文 🐾")
             run.assert_called_once()

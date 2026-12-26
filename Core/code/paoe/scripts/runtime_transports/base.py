@@ -1,9 +1,9 @@
 """Shared delivery contract and mechanics for native runtime transports.
 
-Runtime modules raise the same two public error classes and never retry.  The
-small host object carries the few functions that callers/tests may replace
-(HTTP request, origin normalization, STOP check and request-id generation), so
-splitting transports does not change the public surface of runtime_injection.
+Runtime modules call these functions as their real effect boundary (HTTP
+request, origin check, STOP/lock gate, request-id generation).  Tests and
+callers patch these functions or their transport module boundary directly;
+there is no compatibility layer in ``runtime_injection``.
 """
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ import errno
 import hashlib
 import json
 import os
+import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Iterator, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -29,8 +29,10 @@ Receipt = dict[str, Any]
 class InjectionError(RuntimeError):
     """A native target cannot accept this reminder now."""
 
-    def __init__(self, message, *, code="native_rejected", state="native_rejected",
-                 repair_owner="target_owner", next_action="原Owner核本人入口；不换路或自动重发。", diagnostic=None):
+    def __init__(self, message: str, *, code: str = "native_rejected", state: str = "native_rejected",
+                 repair_owner: str = "target_owner",
+                 next_action: str = "原Owner核本人入口；不换路或自动重发。",
+                 diagnostic: Mapping[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.state = state
@@ -38,7 +40,7 @@ class InjectionError(RuntimeError):
         self.next_action = next_action
         self.diagnostic = transport_fields(diagnostic)
 
-    def details(self):
+    def details(self) -> dict[str, Any]:
         """返回原生诊断，供 CLI 和跨环境调用逐字段传递。
 
         state 描述宿主现场，error_code 标明具体失败点。投递账使用
@@ -50,9 +52,9 @@ class InjectionError(RuntimeError):
 
 
 class InjectionUncertain(InjectionError):
-    """The one call may have reached Windows; no confirmed receipt, no resend."""
+    """The one call may have reached the native host; no confirmed receipt, no resend."""
 
-    def __init__(self, message, *, diagnostic=None):
+    def __init__(self, message: str, *, diagnostic: Mapping[str, Any] | None = None) -> None:
         super().__init__(message, code="delivery_not_confirmed", state="delivery_uncertain",
                          next_action="保留原业务和回执；交原Owner核实，不重发或换路。", diagnostic=diagnostic)
 
@@ -62,6 +64,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def new_request_id() -> str:
+    """Create the one submission id; callers that patch uuid see this effect."""
+    return uuid.uuid4().hex
+
+
 def check_stop(target: Mapping[str, Any]) -> None:
     if target.get("stop_file") and Path(posix_windows_drive_locator(target["stop_file"])).exists():
         raise InjectionError("Explicit STOP prevents native injection", code="native_stopped", state="native_stopped",
@@ -69,7 +76,7 @@ def check_stop(target: Mapping[str, Any]) -> None:
 
 
 @contextmanager
-def native_lock(target: Mapping[str, Any]):
+def native_lock(target: Mapping[str, Any]) -> Iterator[None]:
     # OS locks release on process exit. The empty file is not an attempt record.
     origin = "" if target["runtime"] == "codex" else target.get("base_url", "")
     key = json.dumps([target["runtime"], origin, target["session_id"]])
@@ -101,8 +108,9 @@ def native_lock(target: Mapping[str, Any]):
             release()
 
 
-def request(target: Mapping[str, Any], origin: str, method: str, path: str, payload=None, token=None,
-            *, request_id=None, authorization=None):
+def request(target: Mapping[str, Any], origin: str, method: str, path: str, payload: Any = None,
+            token: str | None = None, *, request_id: str | None = None,
+            authorization: str | None = None) -> tuple[Any, int]:
     headers = {"Accept": "application/json"}
     data = None
     if payload is not None:
@@ -146,19 +154,3 @@ def error_json(error: HTTPError) -> dict[str, Any]:
     finally:
         error.close()
     return body if isinstance(body, dict) else {}
-
-
-@dataclass(frozen=True)
-class RuntimeHost:
-    """Call-time hooks into the public runtime_injection module.
-
-    Keeping these as call-time callables preserves existing callers that patch
-    request/STOP/installation resolution or request-id generation on the public
-    module, while each protocol module remains independently readable.
-    """
-    request: Callable[..., tuple[Any, int]]
-    origin: Callable[[str], str]
-    check_stop: Callable[[Mapping[str, Any]], None]
-    new_request_id: Callable[[], str]
-    resolve_installation_path: Callable[..., Any]
-    load_installation_descriptor: Callable[..., dict[str, Any]]

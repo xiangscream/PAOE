@@ -36,7 +36,7 @@ class ReceiverConnectionTests(unittest.TestCase):
         self.original = self.runtime.read_bytes()
         process = {"alive": True, "identity": "windows:123", "invocation_matches": True}
         for item in (
-            patch("runtime_injection.Path.home", return_value=self.root),
+            patch("runtime_transports.base.Path.home", return_value=self.root),
             patch.object(receiver.SelfReminder, "from_desktop", return_value=self.current),
             patch("paos_contact._local_pid_alive", return_value=(True, None)),
             patch("wakeup_native.process_identity.process_snapshot", return_value=process),

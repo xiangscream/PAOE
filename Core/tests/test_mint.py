@@ -723,7 +723,7 @@ class MintTests(unittest.TestCase):
         target = {"runtime": "opencode", "session_id": "test-session", "stop_file": str(stop)}
         self.point()
         with patch("paos_mint.load_native_targets", return_value={self.ident: target}), \
-             patch("runtime_injection._opencode") as native:
+             patch("runtime_transports.opencode.send") as native:
             row, = MintRunner(self.f.install).step(self.now)
         native.assert_not_called()
         self.assertEqual(row["receipt"]["reason"], "stopped")

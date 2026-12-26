@@ -17,8 +17,9 @@ from http.client import HTTPException
 from paos_workstation import posix_windows_drive_locator
 from wakeup_native.diagnostics import exception_fields
 
+from . import base
 from .base import (
-    InjectionError, InjectionUncertain, RuntimeHost, Receipt, Target,
+    InjectionError, InjectionUncertain, Receipt, Target,
     connection_refused, error_json,
 )
 
@@ -26,7 +27,7 @@ from .base import (
 DSH_RECEIVER_SCHEMA = "dsh-wake-receiver/v1"
 DSH_MODES = frozenset({"queue", "steer"})
 
-def read_config(target: Mapping[str, Any], *, host: RuntimeHost) -> tuple[str, str]:
+def read_config(target: Mapping[str, Any]) -> tuple[str, str]:
     """Read the receiver discovery and owner-only secret without exposing either."""
     raw = target.get("receiver_file")
     if not isinstance(raw, str) or not raw.strip():
@@ -67,7 +68,7 @@ def read_config(target: Mapping[str, Any], *, host: RuntimeHost) -> tuple[str, s
             state="receiver_not_prepared",
         )
     try:
-        origin = host.origin(url)
+        origin = base.origin(url)
     except ValueError as exc:
         raise InjectionError(
             "dsh receiver url must be an HTTP(S) origin", code="dsh_receiver_invalid",
@@ -103,8 +104,7 @@ def read_config(target: Mapping[str, Any], *, host: RuntimeHost) -> tuple[str, s
     return origin, secret
 
 
-def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
-         request_id: str | None) -> Receipt:
+def send(target: Target, message: str, model: Any, *, request_id: str | None) -> Receipt:
     """Submit one prompt to the DSH receiver; acceptance is not consumption."""
     # A DSH wake inherits the target Session's current model. A one-shot model
     # override would silently change a persistent user choice, so reject it.
@@ -113,9 +113,9 @@ def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
     mode = target.get("mode", "queue")
     if not isinstance(mode, str) or mode not in DSH_MODES:
         raise ValueError("dsh mode must be queue or steer")
-    origin, secret = read_config(target, host=host)
-    host.check_stop(target)
-    request_id = request_id or host.new_request_id()
+    origin, secret = read_config(target)
+    base.check_stop(target)
+    request_id = request_id or base.new_request_id()
     payload = {
         "sessionId": target["session_id"],
         "text": message,
@@ -124,7 +124,7 @@ def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
     }
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     try:
-        result, status = host.request(
+        result, status = base.request(
             target, origin, "POST", "/wake", payload,
             authorization="Bearer " + secret, request_id=request_id,
         )

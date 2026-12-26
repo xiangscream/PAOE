@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_injection as injection
+from runtime_transports import base, windows
 from paos_contact import derive_attach, runtime_contact, save_native_targets
 
 
@@ -31,12 +32,12 @@ class OpenCodeV2Tests(unittest.TestCase):
         self.item = {'data': {'id': self.message_id, 'sessionID': 'ses_original',
                               'type': 'user', 'delivery': 'steer'}}
         for p in (patch.object(Path, 'home', return_value=self.root),
-                  patch.object(injection.uuid, 'uuid4', return_value=uuid.UUID(hex='a' * 32))):
+                  patch.object(base.uuid, 'uuid4', return_value=uuid.UUID(hex='a' * 32))):
             p.start()
             self.addCleanup(p.stop)
 
     def request(self, state=None, last=None):
-        return patch.object(injection, '_request', side_effect=[
+        return patch.object(base, 'request', side_effect=[
             (self.session, 200), ({'data': state or {}}, 200),
             last if last is not None else (self.item, 200)])
 
@@ -75,7 +76,7 @@ class OpenCodeV2Tests(unittest.TestCase):
             if not exact_lookup:
                 responses.insert(0, (self.session, 200))
             with self.subTest(exact_lookup=exact_lookup), \
-                    patch.object(injection, '_request', side_effect=responses) as request:
+                    patch.object(base, 'request', side_effect=responses) as request:
                 with self.assertRaises(injection.InjectionError) as raised:
                     injection.inject(self.target, 'fixture', request_id='b' * 32)
             self.assertEqual(raised.exception.state, 'binding_lost' if exact_lookup else 'native_rejected')
@@ -92,7 +93,7 @@ class OpenCodeV2Tests(unittest.TestCase):
             self.assertEqual(request.call_count, 1)
 
     def test_bad_state_does_not_become_idle(self):
-        with patch.object(injection, '_request', side_effect=[(self.session, 200), ({}, 200)]) as request:
+        with patch.object(base, 'request', side_effect=[(self.session, 200), ({}, 200)]) as request:
             with self.assertRaises(injection.InjectionError):
                 injection.inject(self.target, 'fixture')
         self.assertEqual(request.call_count, 2)
@@ -102,7 +103,7 @@ class OpenCodeV2Tests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
 
     def test_explicit_model_and_unknown_version_reject_without_native_access(self):
-        with patch.object(injection, '_request') as request:
+        with patch.object(base, 'request') as request:
             with self.assertRaisesRegex(ValueError, 'inherit'):
                 injection.inject(self.target, 'fixture', model={'providerID': 'fixture', 'modelID': 'fixture'})
             self.target['api_version'] = 3
@@ -121,7 +122,7 @@ class OpenCodeV2Tests(unittest.TestCase):
                 return self.session, 200
             stop.touch()
             return {'data': {}}, 200
-        with patch.object(injection, '_request', side_effect=respond):
+        with patch.object(base, 'request', side_effect=respond):
             with self.assertRaisesRegex(injection.InjectionError, 'STOP'):
                 injection.inject(self.target, 'fixture')
         self.assertEqual(calls, 2)
@@ -149,7 +150,7 @@ class OpenCodeV2Tests(unittest.TestCase):
             self.assertEqual(raised.exception.diagnostic['request_id'], 'a' * 32)
 
     def test_preflight_auth_failure_never_posts(self):
-        with patch.object(injection, '_request', side_effect=HTTPError('fixture', 401, 'fixture', {}, None)) as request:
+        with patch.object(base, 'request', side_effect=HTTPError('fixture', 401, 'fixture', {}, None)) as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, 'fixture')
         self.assertNotIsInstance(raised.exception, injection.InjectionUncertain)
@@ -164,7 +165,7 @@ class OpenCodeV2Tests(unittest.TestCase):
             for position in (1, 2):
                 responses = [error] if position == 1 else [(self.session, 200), error]
                 with self.subTest(error=type(error).__name__, position=position), \
-                        patch.object(injection, '_request', side_effect=responses) as request:
+                        patch.object(base, 'request', side_effect=responses) as request:
                     with self.assertRaises(injection.InjectionError) as raised:
                         injection.inject(self.target, 'fixture')
                 self.assertNotIsInstance(raised.exception, injection.InjectionUncertain)
@@ -192,12 +193,12 @@ class OpenCodeV2Tests(unittest.TestCase):
         receipt = {'accepted': True, 'runtime': 'opencode', 'session_id': 'ses_original',
                    'message_id': self.message_id, 'api_version': 2}
         installation_path = self.root / 'fixture.json'
-        with patch.object(injection.os, 'name', 'posix'), \
-                patch.object(injection, '_check_stop'), \
-                patch.object(injection, 'load_installation_descriptor', return_value={'configured': True, 'source_root': 'C:/PAOS'}), \
-                patch.object(injection, 'resolve_installation_path', return_value=installation_path), \
-                patch.object(injection.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), b'')) as run, \
-                patch.object(injection, '_request') as request:
+        with patch.object(os, 'name', 'posix'), \
+                patch.object(base, 'check_stop'), \
+                patch.object(windows, 'load_installation_descriptor', return_value={'configured': True, 'source_root': 'C:/PAOS'}), \
+                patch.object(windows, 'resolve_installation_path', return_value=installation_path), \
+                patch.object(windows.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), b'')) as run, \
+                patch.object(base, 'request') as request:
             result = injection.inject(self.target, '中文 fixture')
         run.assert_called_once()
         request.assert_not_called()

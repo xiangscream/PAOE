@@ -12,7 +12,9 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import runtime_injection as injection
+from runtime_transports import base, codex as codex_transport
 from wakeup_native import antigravity_sidecar
+from wakeup_native.codex_app_tools import CodexTargetPipeRuntime
 
 
 class NativeInjectionTests(unittest.TestCase):
@@ -29,7 +31,7 @@ class NativeInjectionTests(unittest.TestCase):
 
     def codex(self, status):
         client = Mock()
-        desktop = patch.object(injection, "CodexDesktop")
+        desktop = patch.object(codex_transport, "CodexDesktop")
         mock = desktop.start()
         mock.return_value.locate.return_value = (client, status)
         self.addCleanup(desktop.stop)
@@ -37,7 +39,7 @@ class NativeInjectionTests(unittest.TestCase):
 
     def opencode(self, state=None):
         self.target = {"runtime": "opencode", "session_id": "ses_original", "base_url": "http://127.0.0.1:4096"}
-        return patch.object(injection, "_request", side_effect=[
+        return patch.object(base, "request", side_effect=[
             ({"id": "ses_original", "directory": "/workspace/中文"}, 200),
             ({} if state is None else {"ses_original": {"type": state}}, 200),
             (None, 204),
@@ -47,7 +49,7 @@ class NativeInjectionTests(unittest.TestCase):
         runtime = self.root / "extension.runtime.json"
         runtime.write_text(json.dumps({"targets": ["original-native-id"], "endpoint": "http://127.0.0.1:4567", "token": "fixture-only"}), encoding="utf-8")
         self.target = {"runtime": "workbuddy", "session_id": "original-native-id", "runtime_file": str(runtime)}
-        return patch.object(injection.uuid, "uuid4", return_value=uuid.UUID(hex=self.request_id))
+        return patch.object(base.uuid, "uuid4", return_value=uuid.UUID(hex=self.request_id))
 
     def antigravity(self):
         runtime = self.root / "antigravity.runtime.json"
@@ -92,7 +94,7 @@ class NativeInjectionTests(unittest.TestCase):
         self.antigravity()
         supplied_id = "c" * 32
         with patch.object(antigravity_sidecar.subprocess, "run", return_value=Mock(returncode=0)) as native, \
-                patch.object(injection.uuid, "uuid4", side_effect=AssertionError("unexpected new ID")):
+                patch.object(base.uuid, "uuid4", side_effect=AssertionError("unexpected new ID")):
             receipt = injection.inject(self.target, "fixture", request_id=supplied_id)
         self.assertEqual(receipt["request_id"], supplied_id)
         native.assert_called_once_with(
@@ -136,7 +138,7 @@ class NativeInjectionTests(unittest.TestCase):
     def test_codex_missing_pipe_before_submission_is_a_definite_rejection(self):
         for error in (FileNotFoundError(2, "fixture-old-pipe"), PermissionError(5, "fixture-denied"),
                       EOFError("fixture-status-eof"), json.JSONDecodeError("fixture-json", "bad", 0)):
-            with self.subTest(error=type(error).__name__), patch.object(injection, "CodexDesktop") as desktop:
+            with self.subTest(error=type(error).__name__), patch.object(codex_transport, "CodexDesktop") as desktop:
                 desktop.return_value.locate.side_effect = error
                 with self.assertRaises(injection.InjectionError) as raised:
                     injection.inject(self.target, "提醒")
@@ -151,7 +153,7 @@ class NativeInjectionTests(unittest.TestCase):
         for error in (OSError("fixture-send"), EOFError("fixture-eof"),
                       json.JSONDecodeError("fixture-json", "bad", 0),
                       UnicodeDecodeError("utf-8", b"\xff", 0, 1, "fixture"),
-                      injection.CodexTargetPipeRuntime("fixture-native")):
+                      CodexTargetPipeRuntime("fixture-native")):
             with self.subTest(error=type(error).__name__):
                 client = self.codex("idle")
                 client.wake.side_effect = error
@@ -176,7 +178,7 @@ class NativeInjectionTests(unittest.TestCase):
         client = DesktopPipeClient("fixture", "caller")
         client._tool_namespaces = {"send_message_to_thread": "desktop"}
         client.request = Mock(return_value={"success": True})
-        with patch.object(injection, "CodexDesktop") as desktop:
+        with patch.object(codex_transport, "CodexDesktop") as desktop:
             desktop.return_value.locate.return_value = (client, "idle")
             receipt = injection.inject(self.target, "fixture", request_id="b" * 32)
         self.assertEqual(receipt["request_id"], "b" * 32)
@@ -186,7 +188,7 @@ class NativeInjectionTests(unittest.TestCase):
                          {"threadId": "original-native-id", "prompt": "fixture"})
 
     def test_invalid_supplied_id_rejected_before_any_native_access(self):
-        with patch.object(injection, "CodexDesktop") as desktop:
+        with patch.object(codex_transport, "CodexDesktop") as desktop:
             for invalid in ("", "A" * 32, "x-secret", 7):
                 with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "request_id"):
                     injection.inject(self.target, "fixture", request_id=invalid)
@@ -196,7 +198,7 @@ class NativeInjectionTests(unittest.TestCase):
         stop = self.root / "STOP"
         stop.touch()
         self.target["stop_file"] = str(stop)
-        with patch.object(injection, "CodexDesktop") as desktop:
+        with patch.object(codex_transport, "CodexDesktop") as desktop:
             with self.assertRaises(injection.InjectionError):
                 injection.inject(self.target, "提醒")
             desktop.assert_not_called()
@@ -245,7 +247,7 @@ class NativeInjectionTests(unittest.TestCase):
         self.assertEqual(request.call_args.args[4]["model"], model)
 
     def test_workbuddy_uses_granted_target_and_native_receipt(self):
-        with self.workbuddy(), patch.object(injection, "_request", return_value=({"session_id": "original-native-id", "clientRequestId": self.request_id, "bridge_result": {"disposition": "queued", "item": {"text": "native internal content"}}}, 200)) as request:
+        with self.workbuddy(), patch.object(base, "request", return_value=({"session_id": "original-native-id", "clientRequestId": self.request_id, "bridge_result": {"disposition": "queued", "item": {"text": "native internal content"}}}, 200)) as request:
             result = injection.inject(self.target, "提醒")
         self.assertTrue(result["accepted"])
         self.assertEqual(result["native_disposition"], "queued")
@@ -256,14 +258,14 @@ class NativeInjectionTests(unittest.TestCase):
         self.assertNotIn("fixture-only", json.dumps(result))
 
     def test_workbuddy_wrong_grant_prevents_post(self):
-        with self.workbuddy(), patch.object(injection, "_request") as request:
+        with self.workbuddy(), patch.object(base, "request") as request:
             self.target["session_id"] = "ungranted"
             with self.assertRaises(injection.InjectionError):
                 injection.inject(self.target, "提醒")
             request.assert_not_called()
 
     def test_workbuddy_ambiguous_receipt_never_retries(self):
-        with self.workbuddy(), patch.object(injection, "_request", return_value=({"session_id": "different", "clientRequestId": self.request_id}, 200)) as request:
+        with self.workbuddy(), patch.object(base, "request", return_value=({"session_id": "different", "clientRequestId": self.request_id}, 200)) as request:
             with self.assertRaises(injection.InjectionError):
                 injection.inject(self.target, "提醒")
             self.assertEqual(request.call_count, 1)
@@ -280,10 +282,10 @@ class NativeInjectionTests(unittest.TestCase):
         code = """
 import sys
 from pathlib import Path
-import runtime_injection as m
+import runtime_transports.base as m
 m.Path.home = classmethod(lambda cls: Path(sys.argv[1]))
 try:
-    with m._native_lock({'runtime':'codex','session_id':'original-native-id'}):
+    with m.native_lock({'runtime':'codex','session_id':'original-native-id'}):
         print('acquired')
 except m.InjectionError:
     print('busy')
@@ -292,7 +294,7 @@ except m.InjectionError:
         env = {**os.environ, "PYTHONPATH": str(SCRIPTS)}
         def child():
             return subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(self.root)], env=env, capture_output=True, text=True, encoding="utf-8")
-        with injection._native_lock(self.target):
+        with base.native_lock(self.target):
             result = child()
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertEqual(result.stdout.strip(), "busy")

@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_injection as injection
+from runtime_transports import base, codex
 from wakeup_native.codex_receiver import SelfReminder, make_server
 
 
@@ -41,7 +42,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
         return server
 
     def send(self):
-        return injection._codex_extension_send(self.target, "private-fixture-prompt", None)
+        return codex.extension_send(self.target, "private-fixture-prompt", None)
 
     def rows(self):
         return [json.loads(line) for line in self.log.getvalue().splitlines()]
@@ -53,7 +54,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
 
     def test_real_http_correlates_stages_and_forwards_id_to_native_metadata(self):
         self.server()
-        with patch.object(injection.uuid, "uuid4", return_value=Mock(hex=self.request_id)):
+        with patch.object(base.uuid, "uuid4", return_value=Mock(hex=self.request_id)):
             result = self.send()
         self.assertTrue(result["accepted"])
         self.assertEqual(result["request_id"], self.request_id)
@@ -66,9 +67,9 @@ class CodexDiagnosticsTests(unittest.TestCase):
 
     def test_supplied_request_id_must_match_receiver_receipt(self):
         reply = {"accepted": True, "session_id": "fixture-self", "request_id": "d" * 32}
-        with patch.object(injection, "_request", return_value=(reply, 200)) as request:
+        with patch.object(base, "request", return_value=(reply, 200)) as request:
             with self.assertRaises(injection.InjectionUncertain) as raised:
-                injection._codex_extension_send(self.target, "fixture", None, request_id=self.request_id)
+                codex.extension_send(self.target, "fixture", None, request_id=self.request_id)
         request.assert_called_once()
         self.assertEqual(request.call_args.kwargs["request_id"], self.request_id)
         self.assertEqual(raised.exception.diagnostic["request_id"], self.request_id)
@@ -88,7 +89,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
                   "extension": {"receiver_runtime_file": str(runtime)}}
         with patch("paos_contact._codex_receiver_view",
                    side_effect=AssertionError("caller process query must not run")):
-            result = injection._codex_extension_send(target, "private-fixture-prompt", None)
+            result = codex.extension_send(target, "private-fixture-prompt", None)
         self.assertTrue(result["accepted"])
         self.client.wake.assert_called_once_with("fixture-self", "private-fixture-prompt", request_id=result["request_id"])
 
@@ -106,7 +107,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
         target = {"runtime": "codex", "session_id": "fixture-self",
                   "extension": {"receiver_runtime_file": str(runtime)}}
         with self.assertRaises(injection.InjectionError) as raised:
-            injection._codex_extension_send(target, "private-fixture-prompt", None)
+            codex.extension_send(target, "private-fixture-prompt", None)
         self.assertEqual(raised.exception.code, "receiver_identity_mismatch")
         self.client.wake.assert_not_called()
 
@@ -127,9 +128,9 @@ class CodexDiagnosticsTests(unittest.TestCase):
             ({"session_id": "fixture-self", "accepted": True,
               "process_identity": "windows:999"}, 200),
         ]
-        with patch.object(injection, "_request", side_effect=responses):
+        with patch.object(base, "request", side_effect=responses):
             with self.assertRaises(injection.InjectionUncertain) as raised:
-                injection._codex_extension_send(target, "private-fixture-prompt", None)
+                codex.extension_send(target, "private-fixture-prompt", None)
         self.assertEqual(raised.exception.code, "delivery_not_confirmed")
         self.assertEqual(raised.exception.diagnostic["reason"], "receiver_identity_mismatch")
 
@@ -147,9 +148,9 @@ class CodexDiagnosticsTests(unittest.TestCase):
                   "extension": {"receiver_runtime_file": str(runtime)}}
         missing_status = HTTPError("http://fixture/status", 404, "not found", {},
                                    io.BytesIO(b"{}"))
-        with patch.object(injection, "_request", side_effect=missing_status):
+        with patch.object(base, "request", side_effect=missing_status):
             with self.assertRaises(injection.InjectionError) as raised:
-                injection._codex_extension_send(target, "private-fixture-prompt", None)
+                codex.extension_send(target, "private-fixture-prompt", None)
         self.assertEqual(raised.exception.code, "receiver_status_unavailable")
         self.client.wake.assert_not_called()
 
@@ -213,7 +214,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
         self.assert_private_absent([value, self.rows()])
 
     def test_http_timeout_keeps_request_id_without_retry(self):
-        with patch.object(injection, "_request", side_effect=URLError(TimeoutError("private-exception-text"))) as request:
+        with patch.object(base, "request", side_effect=URLError(TimeoutError("private-exception-text"))) as request:
             with self.assertRaises(injection.InjectionUncertain) as raised:
                 self.send()
         request.assert_called_once()
@@ -225,7 +226,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
         self.assert_private_absent(value)
 
     def test_connection_refused_keeps_definite_offline(self):
-        with patch.object(injection, "_request", side_effect=URLError(ConnectionRefusedError(errno.ECONNREFUSED, "private-exception-text"))):
+        with patch.object(base, "request", side_effect=URLError(ConnectionRefusedError(errno.ECONNREFUSED, "private-exception-text"))):
             with self.assertRaises(injection.InjectionError) as raised:
                 self.send()
         self.assertNotIsInstance(raised.exception, injection.InjectionUncertain)
@@ -239,8 +240,8 @@ class CodexDiagnosticsTests(unittest.TestCase):
             "token": "private-fixture-token", "native_status": "private-exception-text",
             "winerror": 10053, "http_status": 200}}
         error = HTTPError("http://fixture", 409, "private-exception-text", {}, io.BytesIO(json.dumps(body).encode()))
-        with patch.object(injection.uuid, "uuid4", return_value=Mock(hex=self.request_id)), \
-                patch.object(injection, "_request", side_effect=error):
+        with patch.object(base.uuid, "uuid4", return_value=Mock(hex=self.request_id)), \
+                patch.object(base, "request", side_effect=error):
             with self.assertRaises(injection.InjectionError) as raised:
                 self.send()
         self.assertEqual(raised.exception.diagnostic["request_id"], self.request_id)
@@ -251,7 +252,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
         import paos
         diagnostic = {"request_id": self.request_id, "phase": "http_wait", "exception_type": "TimeoutError"}
         error = injection.InjectionUncertain("Codex receiver response not confirmed; do not resend", diagnostic=diagnostic)
-        with patch("paos_cli_wake.load_native_targets", return_value={"fixture-home": self.target}), \
+        with patch("paos_contact.load_native_targets", return_value={"fixture-home": self.target}), \
                 patch("paos_cli_wake.native_inject", side_effect=error) as send:
             result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
                 message_id="fixture-source", sender_id="fixture-sender", subject="fixture")
@@ -269,7 +270,7 @@ class CodexDiagnosticsTests(unittest.TestCase):
         error = injection.InjectionError("Codex receiver rejected (HTTP 503)",
                                          code="native_unavailable", state="native_unavailable",
                                          diagnostic=diagnostic)
-        with patch("paos_cli_wake.load_native_targets", return_value={"fixture-home": self.target}), \
+        with patch("paos_contact.load_native_targets", return_value={"fixture-home": self.target}), \
                 patch("paos_cli_wake.native_inject", side_effect=error) as send:
             result = paos._inject_from_contact_store(Path(self.temp.name), agent_id="fixture-home",
                 message_id="fixture-rejected-source", sender_id="fixture-sender", subject="fixture")

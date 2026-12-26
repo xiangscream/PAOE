@@ -25,7 +25,7 @@ from paos_installation import write_installation_descriptor
 from paos_library import ensure_workflow_library, ensure_skill_library, register_library_roots
 from paos_todo import render_todo, parse_todo
 from paos_registry import ProjectRegistry, RegistryProblem
-import runtime_injection
+from runtime_transports import base
 
 
 class HeadlessTests(unittest.TestCase):
@@ -519,7 +519,7 @@ class HeadlessTests(unittest.TestCase):
 
         args = ("agent", "send", "3002", "--to", staff, "--subject", "跨项目提醒",
                 "--body", "邮件正文标记", "--message-id", message_id, "--remind")
-        with patch.object(runtime_injection, "_request", side_effect=sidecar) as request:
+        with patch.object(base, "request", side_effect=sidecar) as request:
             result = self.call(*args)[1]
             self.call(*args)
         self.assertEqual(request.call_count, 1)

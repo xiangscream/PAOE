@@ -19,7 +19,7 @@ class ReceiverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        home = patch("runtime_injection.Path.home", return_value=Path(self.temp.name))
+        home = patch("runtime_transports.base.Path.home", return_value=Path(self.temp.name))
         home.start()
         self.addCleanup(home.stop)
         self.stop = Path(self.temp.name) / "STOP"

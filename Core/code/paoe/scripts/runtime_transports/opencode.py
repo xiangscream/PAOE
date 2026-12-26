@@ -19,13 +19,14 @@ from http.client import HTTPException
 from paos_workstation import posix_windows_drive_locator
 from wakeup_native.diagnostics import exception_fields
 
+from . import base
 from .base import (
-    InjectionError, InjectionUncertain, RuntimeHost, Receipt, Target,
+    InjectionError, InjectionUncertain, Receipt, Target,
     connection_refused,
 )
 
 
-def preflight_error(exc: BaseException, session_lookup: bool, *, host: RuntimeHost) -> InjectionError:
+def preflight_error(exc: BaseException, session_lookup: bool) -> InjectionError:
     diagnostic = {"phase": "status_read", **exception_fields(exc)}
     if connection_refused(exc):
         return InjectionError("OpenCode connection refused; no reminder delivered",
@@ -40,29 +41,28 @@ def preflight_error(exc: BaseException, session_lookup: bool, *, host: RuntimeHo
                           code="opencode_preflight_failed", diagnostic=diagnostic)
 
 
-def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
-         request_id: str | None) -> Receipt:
+def send(target: Target, message: str, model: Any, *, request_id: str | None) -> Receipt:
     version = target.get("api_version", 1)
     if version == 2:
-        return send_v2(target, message, model, host=host, request_id=request_id)
+        return send_v2(target, message, model, request_id=request_id)
     if version != 1:
         raise ValueError("OpenCode api_version must be 1 or 2; no automatic API switching")
     if model is not None and (not isinstance(model, dict) or not all(isinstance(model.get(k), str) and model[k].strip() for k in ("providerID", "modelID"))):
         raise ValueError("OpenCode model requires native providerID and modelID")
-    origin = host.origin(target.get("base_url", ""))
+    origin = base.origin(target.get("base_url", ""))
     session_path = "/session/" + quote(target["session_id"], safe="")
     session_lookup = True
     try:
-        session, status = host.request(target, origin, "GET", session_path)
+        session, status = base.request(target, origin, "GET", session_path)
         if status != 200 or not isinstance(session, dict) or session.get("id") != target["session_id"] or not isinstance(session.get("directory"), str) or not session["directory"].strip():
             raise InjectionError("OpenCode exact session/directory could not be resolved")
         query = "?" + urlencode({"directory": session["directory"]})
         session_lookup = False
-        states, status = host.request(target, origin, "GET", "/session/status" + query)
+        states, status = base.request(target, origin, "GET", "/session/status" + query)
         if status != 200 or not isinstance(states, dict):
             raise InjectionError("OpenCode native status is unavailable")
     except (HTTPError, URLError, OSError, ValueError, HTTPException) as exc:
-        raise preflight_error(exc, session_lookup, host=host) from exc
+        raise preflight_error(exc, session_lookup) from exc
     # OpenCode v1.18.33 native admission: prompt 先写 user，loop 复用同一 run
     # handle（SessionRunState.ensureRunning；effect/runner Running/ShellThenRun
     # 同 handle，after-shell 继续原 runner）。busy 新输入经同一 prompt_async
@@ -76,11 +76,11 @@ def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
     payload = {"parts": [{"type": "text", "text": message}]}
     if model is not None:
         payload["model"] = model
-    host.check_stop(target)
+    base.check_stop(target)
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     options = {"request_id": request_id} if request_id is not None else {}
     try:
-        _, status = host.request(target, origin, "POST", session_path + "/prompt_async" + query, payload, **options)
+        _, status = base.request(target, origin, "POST", session_path + "/prompt_async" + query, payload, **options)
     except HTTPError as exc:
         exc.close()
         diagnostic["http_status"] = exc.code
@@ -101,26 +101,26 @@ def send(target: Target, message: str, model: Any, *, host: RuntimeHost,
     return {"http_status": status, "native_state": native["type"]}
 
 
-def v2_connection(target: Mapping[str, Any], *, host: RuntimeHost) -> tuple[str, str, str]:
+def v2_connection(target: Mapping[str, Any]) -> tuple[str, str, str]:
     credentials = json.loads(Path(posix_windows_drive_locator(target["auth_file"])).read_text(encoding="utf-8-sig"))
     password = credentials.get("password") if isinstance(credentials, dict) else None
     if not isinstance(password, str) or not password:
         raise ValueError("OpenCode auth_file requires a nonempty server password")
     authorization = "Basic " + base64.b64encode(("opencode:" + password).encode("utf-8")).decode("ascii")
-    origin = host.origin(target.get("base_url", ""))
+    origin = base.origin(target.get("base_url", ""))
     session_path = "/api/session/" + quote(target["session_id"], safe="")
     return origin, session_path, authorization
 
 
-def confirm_submission(target: Mapping[str, Any], request_id: str, *, host: RuntimeHost) -> bool | None:
+def confirm_submission(target: Mapping[str, Any], request_id: str) -> bool | None:
     """Read one original session journal. Only positive evidence changes an uncertain result."""
     if target.get("runtime") != "opencode" or target.get("api_version") != 2:
         return None
     if os.name != "nt" and (target.get("extension") or {}).get("execution_environment") == "windows":
         return None
     try:
-        origin, session_path, auth = v2_connection(target, host=host)
-        response, status = host.request(target, origin, "GET", session_path + "/message", authorization=auth)
+        origin, session_path, auth = v2_connection(target)
+        response, status = base.request(target, origin, "GET", session_path + "/message", authorization=auth)
     except HTTPError as error:
         error.close()
         return None
@@ -136,21 +136,20 @@ def confirm_submission(target: Mapping[str, Any], request_id: str, *, host: Runt
     return None
 
 
-def send_v2(target: Target, message: str, model: Any, *, host: RuntimeHost,
-            request_id: str | None) -> Receipt:
+def send_v2(target: Target, message: str, model: Any, *, request_id: str | None) -> Receipt:
     # The existing OpenCode session owns its model.
     if model is not None:
         raise ValueError("OpenCode v2 reminders inherit the session model; configure its model separately")
-    origin, session_path, authorization = v2_connection(target, host=host)
+    origin, session_path, authorization = v2_connection(target)
     session_lookup = True
     try:
-        response, status = host.request(target, origin, "GET", session_path, authorization=authorization)
+        response, status = base.request(target, origin, "GET", session_path, authorization=authorization)
         session = response.get("data") if isinstance(response, dict) else None
         directory = session.get("location", {}).get("directory") if isinstance(session, dict) else None
         if status != 200 or not isinstance(session, dict) or session.get("id") != target["session_id"] or not isinstance(directory, str) or not directory.strip():
             raise InjectionError("OpenCode v2 exact session/location could not be resolved")
         session_lookup = False
-        response, status = host.request(target, origin, "GET", "/api/session/active", authorization=authorization)
+        response, status = base.request(target, origin, "GET", "/api/session/active", authorization=authorization)
         states = response.get("data") if isinstance(response, dict) else None
         if status != 200 or not isinstance(states, dict):
             raise InjectionError("OpenCode v2 active-session snapshot is unavailable")
@@ -158,13 +157,13 @@ def send_v2(target: Target, message: str, model: Any, *, host: RuntimeHost,
         if not isinstance(native, dict) or native.get("type") not in {"running", "idle"}:
             raise InjectionError("OpenCode v2 active-session state is unrecognizable")
     except (HTTPError, URLError, OSError, ValueError, HTTPException) as exc:
-        raise preflight_error(exc, session_lookup, host=host) from exc
-    request_id = request_id or host.new_request_id()
+        raise preflight_error(exc, session_lookup) from exc
+    request_id = request_id or base.new_request_id()
     message_id = "msg_" + request_id
-    host.check_stop(target)
+    base.check_stop(target)
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     try:
-        response, status = host.request(target, origin, "POST", session_path + "/prompt",
+        response, status = base.request(target, origin, "POST", session_path + "/prompt",
                                     {"id": message_id, "text": message}, authorization=authorization,
                                     request_id=request_id)
     except HTTPError as exc:

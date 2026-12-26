@@ -76,9 +76,12 @@ class TransportSplitTests(unittest.TestCase):
         self.assertIs(injection.InjectionError, base.InjectionError)
         self.assertIs(injection.InjectionUncertain, base.InjectionUncertain)
         self.assertTrue(issubclass(injection.InjectionUncertain, injection.InjectionError))
-        for name in ("_codex", "_opencode", "_antigravity", "_dsh", "_dot", "confirm_submission",
-                     "_windows_native", "_codex_extension_send", "_native_lock", "_request"):
+        for name in ("inject", "confirm_submission", "_windows_native", "_request", "_native_lock", "main"):
             self.assertTrue(callable(getattr(injection, name)), name)
+        for removed in ("_codex", "_opencode", "_antigravity", "_dsh", "_dot", "_check_stop",
+                        "_codex_extension_send", "_opencode_preflight_error", "_opencode_v2_connection",
+                        "_dsh_config", "_extension_reminder"):
+            self.assertFalse(hasattr(injection, removed), removed)
 
 
 if __name__ == "__main__":

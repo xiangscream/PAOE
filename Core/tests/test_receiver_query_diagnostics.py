@@ -13,7 +13,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "code" / "paoe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import paos_contact
-import runtime_injection
+from runtime_transports import base, codex
 from wakeup_native import process_identity
 
 
@@ -78,8 +78,8 @@ class ReceiverQueryDiagnosticTests(unittest.TestCase):
         ]
         with patch("paos_contact._codex_receiver_view",
                    side_effect=AssertionError("caller process query must not run")), \
-                patch.object(runtime_injection, "_request", side_effect=responses) as request:
-            result = runtime_injection._codex_extension_send(self.target, "message", None)
+                patch.object(base, "request", side_effect=responses) as request:
+            result = codex.extension_send(self.target, "message", None)
         self.assertTrue(result["accepted"])
         self.assertEqual([call.args[2] for call in request.call_args_list], ["GET", "POST"])
         self.assertEqual([call.args[3] for call in request.call_args_list], ["/status", "/send"])

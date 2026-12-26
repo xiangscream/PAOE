@@ -17,6 +17,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import paos_wakeup
 import runtime_injection as injection
+from runtime_transports import base
 from paos_contact import runtime_contact, save_native_targets
 from paos_installation import write_installation_descriptor
 
@@ -40,7 +41,7 @@ class DshInjectionTests(unittest.TestCase):
         self.target = {"runtime": "dsh", "session_id": "dsh-session",
                        "receiver_file": str(self.receiver)}
         for p in (patch.object(Path, "home", return_value=self.home),
-                  patch.object(injection.uuid, "uuid4", return_value=uuid.UUID(hex=self.request_id))):
+                  patch.object(base.uuid, "uuid4", return_value=uuid.UUID(hex=self.request_id))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -70,7 +71,7 @@ class DshInjectionTests(unittest.TestCase):
         return HTTPError("http://127.0.0.1:8791/wake", status, "fixture", {}, io.BytesIO(body))
 
     def test_accepted_receipt_preserves_request_identity_and_never_exposes_secret(self):
-        with patch.object(injection, "_request", return_value=self.accepted()) as request:
+        with patch.object(base, "request", return_value=self.accepted()) as request:
             result = injection.inject(self.target, "读取本人 TODO\n中文")
         self.assertEqual(result, {
             "accepted": True, "runtime": "dsh", "session_id": "dsh-session",
@@ -90,7 +91,7 @@ class DshInjectionTests(unittest.TestCase):
 
     def test_supplied_id_is_used_in_header_payload_and_receipt(self):
         supplied_id = 'c' * 32
-        with patch.object(injection, '_request', return_value=self.accepted(requestId=supplied_id)) as request:
+        with patch.object(base, 'request', return_value=self.accepted(requestId=supplied_id)) as request:
             result = injection.inject(self.target, 'fixture', request_id=supplied_id)
         request.assert_called_once()
         self.assertEqual(request.call_args.kwargs['request_id'], supplied_id)
@@ -99,7 +100,7 @@ class DshInjectionTests(unittest.TestCase):
 
     def test_missing_session_requires_receiver_machine_code(self):
         error = self.http_error(404, code='session/not-found')
-        with patch.object(injection, '_request', side_effect=error) as request:
+        with patch.object(base, 'request', side_effect=error) as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, 'fixture', request_id='b' * 32)
         request.assert_called_once()
@@ -109,13 +110,13 @@ class DshInjectionTests(unittest.TestCase):
 
     def test_steer_mode_is_forwarded_and_echoed(self):
         self.target["mode"] = "steer"
-        with patch.object(injection, "_request", return_value=self.accepted(mode="steer")) as request:
+        with patch.object(base, "request", return_value=self.accepted(mode="steer")) as request:
             result = injection.inject(self.target, "提醒")
         self.assertEqual(request.call_args.args[4]["mode"], "steer")
         self.assertEqual(result["native_disposition"], "steer")
 
     def test_explicit_model_is_rejected_before_any_native_access(self):
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaisesRegex(ValueError, "不接受显式 model"):
                 injection.inject(self.target, "提醒", model="human-model")
         request.assert_not_called()
@@ -124,7 +125,7 @@ class DshInjectionTests(unittest.TestCase):
         for mode in ("later", ["queue"]):
             with self.subTest(mode=mode):
                 self.target["mode"] = mode
-                with patch.object(injection, "_request") as request:
+                with patch.object(base, "request") as request:
                     with self.assertRaisesRegex(ValueError, "queue or steer"):
                         injection.inject(self.target, "提醒")
                 request.assert_not_called()
@@ -135,13 +136,13 @@ class DshInjectionTests(unittest.TestCase):
             ({"receiver_file": str(self.root / "missing.json")}, "dsh_receiver_missing"),
         ]
         for target, code in cases:
-            with self.subTest(code=code), patch.object(injection, "_request") as request:
+            with self.subTest(code=code), patch.object(base, "request") as request:
                 with self.assertRaises(injection.InjectionError) as raised:
                     injection.inject({**self.target, **target}, "提醒")
                 self.assertEqual(raised.exception.code, code)
                 request.assert_not_called()
         self.write_record(schema="other")
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")
         self.assertEqual(raised.exception.code, "dsh_receiver_invalid")
@@ -149,13 +150,13 @@ class DshInjectionTests(unittest.TestCase):
 
     def test_non_loopback_endpoint_and_missing_secret_never_post(self):
         self.write_record(url="http://localhost:8791")
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")
         self.assertEqual(raised.exception.code, "dsh_receiver_invalid")
         request.assert_not_called()
         self.write_record(secretFile=str(self.dsh / "missing-secret"))
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")
         self.assertEqual(raised.exception.code, "dsh_secret_unreadable")
@@ -163,7 +164,7 @@ class DshInjectionTests(unittest.TestCase):
 
     def test_invalid_receiver_port_is_a_config_error_not_a_crash(self):
         self.write_record(url="http://127.0.0.1:99999")
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")
         self.assertEqual(raised.exception.code, "dsh_receiver_invalid")
@@ -177,7 +178,7 @@ class DshInjectionTests(unittest.TestCase):
 
     def test_non_utf8_secret_is_a_structured_config_error_without_echo(self):
         self.secret_file.write_bytes(b"\xff" * 64)
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")
         self.assertEqual(raised.exception.code, "dsh_secret_unreadable")
@@ -209,7 +210,7 @@ class DshInjectionTests(unittest.TestCase):
         stop = self.root / "STOP"
         stop.touch()
         self.target["stop_file"] = str(stop)
-        with patch.object(injection, "_request") as request:
+        with patch.object(base, "request") as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")
         self.assertEqual(raised.exception.state, "native_stopped")
@@ -221,7 +222,7 @@ class DshInjectionTests(unittest.TestCase):
                               (409, "native_busy"), (413, "native_rejected"),
                               (503, "native_unavailable")):
             with self.subTest(status=status), patch.object(
-                    injection, "_request", side_effect=self.http_error(status)) as request:
+                    base, "request", side_effect=self.http_error(status)) as request:
                 with self.assertRaises(injection.InjectionError) as raised:
                     injection.inject(self.target, "提醒")
                 self.assertNotIsInstance(raised.exception, injection.InjectionUncertain)
@@ -241,7 +242,7 @@ class DshInjectionTests(unittest.TestCase):
         ]
         for failure in failures:
             with self.subTest(kind=type(failure).__name__), patch.object(
-                    injection, "_request", side_effect=failure) as request:
+                    base, "request", side_effect=failure) as request:
                 with self.assertRaises(injection.InjectionUncertain) as raised:
                     injection.inject(self.target, "提醒")
                 self.assertFalse(raised.exception.details()["retry"])
@@ -254,7 +255,7 @@ class DshInjectionTests(unittest.TestCase):
                   URLError(ConnectionRefusedError(errno.ECONNREFUSED, "fixture")))
         for failure in errors:
             with self.subTest(kind=type(failure).__name__), patch.object(
-                    injection, "_request", side_effect=failure) as request:
+                    base, "request", side_effect=failure) as request:
                 with self.assertRaises(injection.InjectionError) as raised:
                     injection.inject(self.target, "提醒")
                 self.assertNotIsInstance(raised.exception, injection.InjectionUncertain)
@@ -272,7 +273,7 @@ class DshInjectionTests(unittest.TestCase):
         ]
         for payload in cases:
             with self.subTest(payload=payload), patch.object(
-                    injection, "_request", return_value=payload) as request:
+                    base, "request", return_value=payload) as request:
                 with self.assertRaises(injection.InjectionError) as raised:
                     injection.inject(self.target, "提醒")
                 self.assertIsInstance(raised.exception, injection.InjectionUncertain)
@@ -280,7 +281,7 @@ class DshInjectionTests(unittest.TestCase):
                 self.assertEqual(request.call_count, 1)
 
     def test_receipt_accepted_false_is_a_definite_refusal(self):
-        with patch.object(injection, "_request",
+        with patch.object(base, "request",
                           return_value=({"ok": True, "accepted": False}, 200)) as request:
             with self.assertRaises(injection.InjectionError) as raised:
                 injection.inject(self.target, "提醒")

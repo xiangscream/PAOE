@@ -17,25 +17,24 @@ from http.client import HTTPException
 from paos_workstation import posix_windows_drive_locator
 from wakeup_native.diagnostics import exception_fields
 
+from . import base
 from .base import (
-    InjectionError, InjectionUncertain, RuntimeHost, Receipt, Target,
+    InjectionError, InjectionUncertain, Receipt, Target,
     connection_refused, error_json,
 )
 
 
-def workbuddy(target: Target, message: str, model: Any, *, host: RuntimeHost,
-              request_id: str | None) -> Receipt:
+def workbuddy(target: Target, message: str, model: Any, *, request_id: str | None) -> Receipt:
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise ValueError("WorkBuddy model must be a nonempty native model name")
-    return extension_reminder(target, message, model, "WorkBuddy", host=host, request_id=request_id)
+    return extension_reminder(target, message, model, "WorkBuddy", request_id=request_id)
 
 
-def antigravity(target: Target, message: str, model: Any, *, host: RuntimeHost,
-                request_id: str | None) -> Receipt:
+def antigravity(target: Target, message: str, model: Any, *, request_id: str | None) -> Receipt:
     if model is not None:
         raise ValueError("Antigravity reminders use the registered conversation's model")
     try:
-        return extension_reminder(target, message, None, "Antigravity", host=host, request_id=request_id)
+        return extension_reminder(target, message, None, "Antigravity", request_id=request_id)
     except FileNotFoundError as exc:
         raise InjectionError(
             "Antigravity Sidecar has no receiver registration",
@@ -46,23 +45,23 @@ def antigravity(target: Target, message: str, model: Any, *, host: RuntimeHost,
 
 
 def extension_reminder(target: Target, message: str, model: Any, product: str, *,
-                       host: RuntimeHost, request_id: str | None) -> Receipt:
+                       request_id: str | None) -> Receipt:
     """Send once to a host extension with an explicit local conversation grant."""
     runtime = json.loads(Path(posix_windows_drive_locator(target["runtime_file"])).read_text(encoding="utf-8"))
     if target["session_id"] not in runtime["targets"]:
         raise InjectionError(f"{product} target is outside the extension grant")
-    origin = host.origin(runtime["endpoint"])
+    origin = base.origin(runtime["endpoint"])
     parsed = urlsplit(origin)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port or not runtime["token"]:
         raise InjectionError(f"{product} requires its authorized loopback extension")
-    request_id = request_id or host.new_request_id()
+    request_id = request_id or base.new_request_id()
     payload = {"session_id": target["session_id"], "message": message, "clientRequestId": request_id}
     if model is not None:
         payload["modelId"] = model
-    host.check_stop(target)
+    base.check_stop(target)
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     try:
-        result, status = host.request(target, origin, "POST", "/send", payload, runtime["token"])
+        result, status = base.request(target, origin, "POST", "/send", payload, runtime["token"])
     except HTTPError as exc:
         diagnostic.update(exception_fields(exc), http_status=exc.code)
         if product == "Antigravity" and exc.code == 400:
