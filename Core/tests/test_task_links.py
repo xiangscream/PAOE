@@ -489,6 +489,47 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(read_todo(self.paths[A])["tasks"][0]["source_refs"], ["sent-mail:3002:still-open"])
         self.assertEqual(self.paths[B].read_bytes(), other)
 
+    def accept_lead(self):
+        self.call("task", "accept", A, "--task", "X", "--artifact", "proof.md",
+                  "--basis", "proof.md", "--remaining", "None")
+
+    def test_accepted_lead_keeps_history_as_each_member_retires(self):
+        for who in (B, ROOT):
+            self.change("--assign", who + "/X")
+            self.finish(who)
+        self.accept_lead()
+        original = self.paths[A].read_bytes()
+        for who in (B, ROOT):
+            edge, = self.view(who)["incoming"]
+            self.assertFalse(edge["protected"])
+            self.write(who, lambda rows: rows.pop(0))
+            self.assertEqual(self.paths[A].read_bytes(), original)
+
+    def test_accepted_lead_never_releases_other_assignments_or_waits(self):
+        self.change("--assign")
+        self.accept_lead()
+        self.assertTrue(self.view(B)["incoming"][0]["protected"])
+        self.change("--wait-for", home=ROOT, condition="review")
+        self.finish(B)
+        self.assertIn("incoming_dependency", str(self.write(B, lambda rows: rows.pop(0), ok=False)))
+        self.change("--wait-for", home=ROOT, condition="review", remove=True)
+        self.change("--assign", home=ROOT)
+        self.assertIn("incoming_dependency", str(self.write(B, lambda rows: rows.pop(0), ok=False)))
+        self.finish(ROOT)
+        self.assertIn("incoming_dependency", str(self.write(B, lambda rows: rows.pop(0), ok=False)))
+
+    def test_accepted_lead_releases_completed_claim_after_mail_delivery(self):
+        mid = "past-brief"
+        self.f.send(mid, "--task", "X")
+        self.call("mail", "claim", "3002", B, mid, "--task", "X")
+        self.call("mail", "result", "3002", B, mid, "--result", "handled")
+        self.finish(B)
+        self.accept_lead()
+        before = self.paths[A].read_bytes()
+        self.call("input-cleanup", B, "--task", "X", "--preserved-ref", "proof.md")
+        self.write(B, lambda rows: rows.pop(0))
+        self.assertEqual(self.paths[A].read_bytes(), before)
+
     def test_assignment_claim_and_tracking_have_separate_meanings(self):
         self.f.send('tracked')
         self.call('mail', 'track', '3002', A, 'tracked', '--task','X')
