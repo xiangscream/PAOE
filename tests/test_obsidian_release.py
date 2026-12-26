@@ -19,6 +19,7 @@ class PluginPackageTests(unittest.TestCase):
     def test_runtime_only_with_one_core(self):
         adapter = 'Core/code/paoe/adapters/dsh-wake/'
         self.source[adapter + 'index.mjs'] = b'entry'
+        self.source['Core/code/paoe/scripts/verify.py'] = b'not shipped'
         for path in ('tests/foo.js', 'watch.test.mjs', 'node_modules/foo.js', '__pycache__/x.pyc'):
             self.source[adapter + path] = b'not shipped'
         files = bundle.plugin_files(self.source, {'python.exe': b'python', 'LICENSE.txt': b'license'})

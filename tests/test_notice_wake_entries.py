@@ -237,8 +237,12 @@ class SidecarOnboardingTests(unittest.TestCase):
                  patch.object(self.agy, "register", return_value=(target, runtime)), \
                  patch.object(self.agy, "verify", side_effect=change), \
                  patch.object(sys, "argv", ["antigravity.py", "--session-id", self.session]):
-                with self.assertRaises(ValueError):
-                    self.agy.main()
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(self.agy.main(), 2)
+                failure = {"stop": "Sidecar 已暂停", "disabled": "Sidecar 已暂停",
+                           "other": "原会话已归属另一工位", "changed": "已有绑定不匹配"}
+                self.assertIn(failure[case], errors.getvalue())
             store = load_native_targets(self.root, installation_path=install) or {}
             self.assertEqual(store.get("S999", {}).get("runtime"), "opencode" if case == "changed" else None)
             self.config.write_bytes(original)
@@ -252,8 +256,11 @@ class SidecarOnboardingTests(unittest.TestCase):
              patch.object(sys, "argv", ["antigravity.py", "--session-id", self.session]), \
              patch.object(self.agy.time, "monotonic", side_effect=[0, 16]), \
              patch.object(self.agy.subprocess, "run") as run:
-            with self.assertRaises(FileNotFoundError):
-                self.agy.main()
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), patch("paos_wakeup.bind_wakeup") as bind:
+                self.assertEqual(self.agy.main(), 2)
+                self.assertIn("Antigravity", errors.getvalue())
+                bind.assert_not_called()
             run.assert_not_called()
 
     def test_registration_preserves_peers_and_reuses_project(self):

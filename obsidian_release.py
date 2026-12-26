@@ -33,7 +33,14 @@ def embedded_python(raw: bytes) -> dict[str, bytes]:
     return files
 
 
+# Build and repository checks rely on the test tree shipped only with the source.
+SOURCE_ONLY = {'Core/code/paoe/scripts/' + item for item in
+               ('check_architecture.py', 'release_check.py', 'verify.ps1', 'verify.py')}
+
+
 def runtime_file(name: str) -> bool:
+    if name in SOURCE_ONLY:
+        return False
     path = PurePosixPath(name)
     return (not {'test', 'tests', '.pytest_cache', '__pycache__', 'node_modules'}.intersection(path.parts)
             and path.stem != 'test' and '.test.' not in path.name and path.name != '.gitignore'
