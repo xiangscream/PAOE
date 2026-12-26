@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,7 +9,7 @@ from typing import Any, Sequence, TypedDict
 
 from paos_content import (changes_db, db_path, original_version, pack, record_version,
                           save_snapshot, scoped_file, snapshot_original)
-from paos_todo import parse_home_task, render_todo, write_todo
+from paos_todo import task_snapshot, render, with_refs, write_todo
 
 
 class StageRequest(TypedDict):
@@ -23,31 +22,6 @@ class StageRequest(TypedDict):
     next: str
     waiting: str
     current: bool
-
-
-def task_snapshot(home: dict[str, Any], task_id: str) -> tuple[Path, str, dict, dict]:
-    """只读一次 TODO，返回路径、整表指纹、文档和其中的任务对象。改任务也会改内存中的文档。"""
-    path = Path(home["home_path"]) / "TODO.md"
-    raw = path.read_bytes()
-    doc, task = parse_home_task(home, task_id, raw)
-    return path, hashlib.sha256(raw).hexdigest(), doc, task
-
-
-def render(doc: dict[str, Any]) -> str:
-    """把候选文档渲染成合法 TODO 文本。调用者可先验证格式再提交外部动作。"""
-    return render_todo(
-        home_kind=doc["home_kind"],
-        home_id=doc["home_id"],
-        project_id=doc["project_id"],
-        pinned=doc["pinned"],
-        tasks=doc["tasks"],
-        **doc["current"],
-    )
-
-
-def with_refs(existing: Sequence[str], extra: Sequence[str]) -> list[str]:
-    """按首次出现顺序合并原件引用，重入时不追加同一来源。"""
-    return list(dict.fromkeys([*existing, *extra]))
 
 
 def _apply(doc: dict, task: dict, req: StageRequest, marker: str) -> bool:

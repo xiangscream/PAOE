@@ -23,7 +23,7 @@ from paos_guidance import (
 )
 from paos_phase_stop import executable_tasks
 from paos_registry import ProjectRegistry, RegistryProblem
-from paos_stage import task_snapshot
+from paos_todo import task_snapshot
 from paos_todo import GUIDANCE_FIELDS, read_todo, write_todo, TodoProblem
 from paos_wake_delivery import deferred_mail, deliver, prior_reminder, target_for_home
 from paos_wake_receipt import legacy_wake_receipt, rejection_kind

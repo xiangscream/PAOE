@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from paos_guide_paths import guide_path
-from paos_todo import TodoProblem, parse_todo, task_header_id
+from paos_todo import TodoProblem, parse_todo, task_beginnings
 from paos_workstation import posix_windows_drive_locator
 
 
@@ -544,9 +544,9 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                     task_source_refs = list(task["source_refs"])
                     if not stable:
                         rows = _section(todo_text, "# Tasks").splitlines(keepends=True)[1:]
-                        start = next(i for i, row in enumerate(rows) if task_header_id(row) == task_id)
-                        end = next((i for i in range(start + 1, len(rows)) if task_header_id(rows[i])),
-                                   len(rows))
+                        starts = task_beginnings(rows)
+                        start = starts[task_id]
+                        end = next((i for i in starts.values() if i > start), len(rows))
                         task_body = "".join(rows[start:end]).strip()
                         documents.append(
                             {

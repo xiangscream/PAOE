@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from paos_content import original_version, pack, scoped_file
 from paos_context import _section, local_source
-from paos_stage import render, task_snapshot
+from paos_todo import render, task_snapshot
 from paos_todo import parse_todo, read_todo, write_todo
 from paos_todo_groups import project_groups
 

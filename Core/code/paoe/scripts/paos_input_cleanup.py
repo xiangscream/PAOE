@@ -160,7 +160,7 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
     owner saves the useful instruction before deleting the envelope. The MID
     stays attached until the deletion receipt has committed.
     """
-    from paos_stage import task_snapshot
+    from paos_todo import task_snapshot
     from paos_todo import write_todo
 
     if not notice["read"] or notice["read_by_home_id"] != home["home_id"]:
@@ -201,7 +201,7 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
 
 def _release_locator(home, mid, task_id):
     """Resume safely after a committed transfer. Do not rewrite other sources."""
-    from paos_stage import task_snapshot
+    from paos_todo import task_snapshot
     from paos_todo import write_todo, read_todo
     if not any(t["id"] == task_id for t in read_todo(Path(home["home_path"]) / "TODO.md")["tasks"]):
         return  # The entire task has since left the active sheet.

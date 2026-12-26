@@ -14,7 +14,7 @@ from paos_notice import NoticeProblem
 from paos_presence import latest_stage
 from paos_registry import ProjectRegistry, RegistryProblem
 from paos_workstation import posix_windows_drive_locator
-from paos_stage import task_snapshot
+from paos_todo import task_snapshot
 from paos_todo import TodoProblem, split_present, write_todo
 
 READ_ERRORS = (ValueError, OSError, TodoProblem, HomeProblem, MailProblem,
@@ -205,6 +205,8 @@ def change_link(installation: Path, args: Namespace) -> dict:
     改派分两步。先关联新任务，再点名解除旧分工。第二步失败时保留两条关系，
     核对本线已有的接手任务后再解除旧关系。不会改成员的任务。
     """
+    if hasattr(args, "journal"):
+        return args.journal(installation, args)
     if args.task_command == "lines":
         return project_lines(installation, args.project, cross_project=args.cross_project)
     if args.task_command == "compact":
@@ -669,6 +671,8 @@ def view(installation, project, owner, ident):
 
 
 def add_link_parsers(group):
+    from paos_journal import add_journal_commands
+    add_journal_commands(group)
     update = group.add_parser("update", help="按本人任务号更新打算、呈现入口或切换焦点")
     update.add_argument("home")
     update.add_argument("task")
