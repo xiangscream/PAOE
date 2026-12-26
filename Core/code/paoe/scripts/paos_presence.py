@@ -7,13 +7,17 @@ from paos_content import changes_db, pack, read_changes_db
 from paos_phase_stop import executable_tasks
 
 
-def bound_target(installation, home):
-    """Resolve the same registered Contact used by native reminders."""
+def registered_target(installation, home):
+    """Look up the Contact without requiring a native session for read-only views."""
     from paos_contact import load_native_targets
     from paos_wake_delivery import target_for_home
     targets = load_native_targets(Path(home['project_root'] or home['home_path']),
                                   installation_path=installation) or {}
-    target = target_for_home(targets, home['home_id'], installation)
+    return target_for_home(targets, home['home_id'], installation)
+
+
+def bound_target(installation, home):
+    target = registered_target(installation, home)
     if not isinstance(target, dict) or not target.get('session_id'):
         raise ValueError('本人原生会话尚未绑定')
     return target
@@ -46,8 +50,10 @@ def report(data, home, bound_session, session, state, *, generation=None):
 def _report(data, home, bound_session, session, state, generation, turn_id):
     if not home or not session or session != bound_session:
         raise ValueError('原会话与本人绑定不一致')
-    if state not in {'active', 'sleeping'}:
-        raise ValueError('会话状态仅支持 active 或 sleeping')
+    if state == 'ended_error' and turn_id is None:
+        raise ValueError('异常结束须由原生回合报告')
+    if state not in {'active', 'sleeping', 'ended_error'}:
+        raise ValueError('未知会话状态')
     with changes_db(data) as db:
         db.execute('''CREATE TABLE IF NOT EXISTS session_presence (
             home TEXT PRIMARY KEY, session TEXT NOT NULL,
@@ -83,9 +89,25 @@ def _report(data, home, bound_session, session, state, generation, turn_id):
         else:
             if type(generation) is not int or not row or row['session'] != session or row['generation'] != generation:
                 raise ValueError('休眠报告不属于当前回合')
+            # An error and a clean end grant different permissions. The first
+            # terminal event wins even if a manual sleep arrives afterwards.
+            if row['state'] == state:
+                return {'home': home, **dict(row)}
+            if row['state'] != 'active':
+                raise ValueError('该回合已有不同的结束状态')
             seq = generation
             db.execute('UPDATE session_presence SET state=? WHERE home=?', (state, home))
     return {'home': home, 'session': session, 'generation': seq, 'state': state}
+
+
+def session_states(db, sessions: dict[str, str | None]) -> dict[str, str]:
+    """One narrow read for a visible board. A previous session cannot stand in for a new one."""
+    if db is None or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_presence'").fetchone():
+        return {}
+    return {row["home"]:row["state"]
+            for row in db.execute("SELECT home, session, state FROM session_presence")
+            if row["session"] and sessions.get(row["home"]) == row["session"]}
 
 
 def read_record(db, home, bound_session):

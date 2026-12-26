@@ -571,7 +571,16 @@ def _catalog_json(
     }
 
 
-def _safe_publish_generated(path: Path, text: str) -> None:
+# 0.4.0 wrote these exact starter pages with platform line endings and no
+# generated marker. Rebuilding one uses the normal write path, never a rename
+# of the old file before the new catalog is ready.
+STARTER_CATALOGS = {
+    kind: tuple(f"# {label}{nl}{nl}[[README|使用说明]]{nl}".encode() for nl in ("\n", "\r\n"))
+    for kind, label in (("skill", "技能"), ("workflow", "工作流"))
+}
+
+
+def _safe_publish_generated(path: Path, text: str, kind: str) -> None:
     if path.exists():
         if not path.is_file():
             raise LibraryProblem(
@@ -587,7 +596,7 @@ def _safe_publish_generated(path: Path, text: str) -> None:
                 f"无法确认现有 Catalog 是否由 PAOS 生成：{path}",
                 {"path": str(path), "cause": str(exc)},
             ) from exc
-        if GENERATED_MARKER not in existing:
+        if GENERATED_MARKER not in existing and existing.encode() not in STARTER_CATALOGS[kind]:
             raise LibraryProblem(
                 "library_catalog_conflict",
                 "现有 CATALOG.md 不是 PAOS 生成文件，拒绝覆盖。",
@@ -660,7 +669,7 @@ def refresh_workflow_catalog(root: Path) -> dict[str, Any]:
     skipped: list[dict[str, Any]] = []
     items = scan_workflows(root, skipped=skipped)
     payload = _catalog_json("workflow", root, items, skipped)
-    _safe_publish_generated(root / "CATALOG.md", render_workflow_catalog(items))
+    _safe_publish_generated(root / "CATALOG.md", render_workflow_catalog(items), "workflow")
     _atomic_write_text(
         root / ".paos" / "catalog.json",
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
@@ -681,7 +690,7 @@ def refresh_skill_catalog(root: Path) -> dict[str, Any]:
         copy["stats"] = stats[item["id"]]
         enriched.append(copy)
     payload = _catalog_json("skill", root, enriched, skipped)
-    _safe_publish_generated(root / "CATALOG.md", render_skill_catalog(enriched))
+    _safe_publish_generated(root / "CATALOG.md", render_skill_catalog(enriched), "skill")
     _atomic_write_text(
         root / ".paos" / "catalog.json",
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",

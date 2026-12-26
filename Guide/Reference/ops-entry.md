@@ -54,15 +54,15 @@ $targetProject = '3004'  # 接手人所在项目，查对方唤醒状态时用
 
 ### 铸币检查点接续
 
-需要按明确时间或交付条件接续时，读[铸币程序：显式检查点接续](../mint-checkpoints.md)。先在本人已有Task登记准确安排与来源；普通即时任务直接推进，没有安排时如实保留下一步／等待。
+从[Mint 提醒与原会话接续](../mint-checkpoints.md)查看已有预约与上游通知。已接入自动登记的工位无需手报。只想稍后查看一次，用 `mint arm` 即可。
 
 | 要做的事 | 命令 | 使用时机 |
 | --- | --- | --- |
-| 开工自报活跃 | `paos mint presence <本人Sxxx> --session <原会话ID> --state active` | 保存回执中的 `generation`。 |
-| 停轮自报休眠 | `paos mint presence <本人Sxxx> --session <同一原会话ID> --state sleeping --generation <本轮序号>` | 先写好成果、下一步和等待，再使用本轮开工回执的序号。 |
+| 无自动登记时报告开工 | `paos mint presence <本人Sxxx> --session <原会话ID> --state active` | 保存回执中的 `generation`。 |
+| 无自动登记时报告休眠 | `paos mint presence <本人Sxxx> --session <同一原会话ID> --state sleeping --generation <本轮序号>` | 先写好成果、下一步和等待，再使用本轮开工回执的序号。 |
 | 回读本人会话状态 | `paos mint presence-status <本人Sxxx>` | 核对原会话状态和回合序号。若本轮已选续工项，回读任务和原请求号。Rooter 使用本人登记 Home。 |
-| 预先登记业务接入点 | `paos mint plan <本人Sxxx> --task <TaskID> --id <检查点ID> --on claim\|doing\|stage --at <带时区时间> --source-ref <原件>` | 在该次接手、进入doing或阶段交付前登记；`--on`只选一个值。 |
-| 直接预约到时回看 | `paos mint arm <本人Sxxx> --task <TaskID> --id <检查点ID> --at <带时区时间> --source-ref <原件>` | 已明确预约，直接激活该点。 |
+| 原有条件触发安排 | `paos mint plan <本人Sxxx> --task <TaskID> --id <检查点ID> --on claim\|doing\|stage --at <带时区时间> --source-ref <原件>` | 在该次接手、进入doing或阶段交付前登记；`--on`只选一个值。 |
+| 直接预约到时回看 | `paos mint arm <本人Sxxx> --task <TaskID> --id <检查点ID> --at <带时区时间> --source-ref <原件>` | 等待中的任务只提醒核对交付。 |
 | 取消一个预约 | `paos mint cancel <本人Sxxx> --task <TaskID> --id <检查点ID>` | 改期先取消原点，再用新ID预约。 |
 | 暂停／恢复本人铸币接续 | `paos mint pause <本人Sxxx> --reason "暂停原因"`；`paos mint resume <本人Sxxx>` | 保留其他联系能力；resume不移除原STOP。 |
 

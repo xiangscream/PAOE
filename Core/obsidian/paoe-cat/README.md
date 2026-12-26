@@ -1,6 +1,6 @@
 # PAOE CAT · 独立圆桌插件
 
-本插件随 PAOE 0.4.0 发行，在 Obsidian 中独立提供 CAT 圆桌入口，不依赖 System 画板。
+CAT 圆桌随 PAOE 发行，在 Obsidian 中单独启用。关掉画板仍能在原房间讨论。
 
 ## 来源与署名
 

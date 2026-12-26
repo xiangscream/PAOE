@@ -196,6 +196,104 @@ def seed_notes(vault: Path, workspace: Path) -> list[str]:
     return created
 
 
+def _stable_absolute_path(raw: object) -> Path | None:
+    from paos_workstation import posix_windows_drive_locator
+
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    path = Path(posix_windows_drive_locator(text)).expanduser()
+    return path.resolve() if path.is_absolute() else None
+
+
+def _registered_experience_root(installation: Path, descriptor: dict) -> Path | None:
+    direct = _stable_absolute_path(descriptor.get("experience_root"))
+    if direct is not None:
+        return direct
+    try:
+        from paos_registry import ProjectRegistry
+
+        record = ProjectRegistry(installation).read_record("3005")
+    except (OSError, ValueError):
+        return None
+    return _stable_absolute_path(record.get("root_path"))
+
+
+def _registered_library_roots(
+    descriptor: dict,
+) -> tuple[Path | None, Path | None, Path | None]:
+    from paos_library import load_library_roots
+
+    config = _stable_absolute_path(descriptor.get("library_roots_config"))
+    if config is None:
+        return None, None, None
+    try:
+        roots = load_library_roots(config, validate_roots=False)
+    except (OSError, ValueError):
+        return None, None, None
+    if not roots.get("registered"):
+        return None, None, None
+    workflow = _stable_absolute_path(roots.get("workflow_root"))
+    skill = _stable_absolute_path(roots.get("skill_root"))
+    libraries = (
+        workflow.parent
+        if workflow is not None and skill is not None and workflow.parent == skill.parent
+        else None
+    )
+    return libraries, workflow, skill
+
+
+def _seed_reconnected_memory(installation: Path, vault: Path, descriptor: dict) -> bool:
+    """Add only a missing root memory note, preserving existing handwriting."""
+    from urllib.parse import quote
+
+    target = vault / "记忆.md"
+    if target.exists() or target.is_symlink():
+        return False
+    text = (RELEASE / "记忆.md").read_text(encoding="utf-8")
+
+    def prefix(root: Path) -> str:
+        return "obsidian://open?path=" + quote(root.as_posix() + "/", safe="")
+
+    experience = _registered_experience_root(installation, descriptor)
+    if experience is not None:
+        text = text.replace("obsidian://open?vault=EXM&file=", prefix(experience))
+    libraries, workflow, skill = _registered_library_roots(descriptor)
+    if workflow is not None:
+        text = text.replace(
+            "obsidian://open?vault=Libraries&file=workflow%2FCATALOG.md",
+            "obsidian://open?path=" + quote((workflow / "CATALOG.md").as_posix(), safe=""),
+        )
+    if skill is not None:
+        text = text.replace(
+            "obsidian://open?vault=Libraries&file=skill%2FCATALOG.md",
+            "obsidian://open?path=" + quote((skill / "CATALOG.md").as_posix(), safe=""),
+        )
+    if libraries is not None:
+        text = text.replace("obsidian://open?vault=Libraries&file=", prefix(libraries))
+    try:
+        with target.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+    except FileExistsError:
+        return False
+    return True
+
+
+def _migrate_pristine_legacy_catalogs(descriptor: dict) -> None:
+    """Reuse normal catalog generation for 0.4.0's unedited starter pages only."""
+    from paos_library import STARTER_CATALOGS, refresh_skill_catalog, refresh_workflow_catalog
+
+    _, workflow, skill = _registered_library_roots(descriptor)
+    for root, kind, refresh in ((workflow, "workflow", refresh_workflow_catalog),
+                                (skill, "skill", refresh_skill_catalog)):
+        if root is None:
+            continue
+        target = root / "CATALOG.md"
+        if target.is_file() and not target.is_symlink():
+            if target.read_bytes() in STARTER_CATALOGS[kind]:
+                refresh(root)
+
+
 def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> dict:
     """Adopt the current vault without replacing an existing project, binding or draft."""
     import sys
@@ -210,13 +308,15 @@ def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> di
         if original != vault:
             raise ValueError(f"这台机器已接入 {original}，请回原库继续。")
         # The installation also owns real staff numbers, private credentials and the data root.
-        # An update changes just the version location. It never reseeds the working notes.
-        write_installation_descriptor(
+        # A reconnect changes just the program location and preserves existing notes.
+        descriptor = write_installation_descriptor(
             installation,
             source_root=str(PROGRAM),
             system_root=str(vault),
             library_roots_config=cfg["library_roots_config"],
         )
+        _seed_reconnected_memory(installation, vault, descriptor)
+        _migrate_pristine_legacy_catalogs(descriptor)
         action = "reconnected"
     else:
         root = (workspace or installation.parent / "Workspace").expanduser().resolve()
@@ -250,7 +350,11 @@ def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> di
 
 def create_workspace(installation: Path, folder: Path, *, vault: Path | None = None) -> dict:
     """Seed a fresh workspace only. The descriptor is written last, when all paths exist."""
-    from paos_library import ensure_skill_library, ensure_workflow_library, register_library_roots
+    from paos_library import (
+        refresh_skill_catalog,
+        refresh_workflow_catalog,
+        register_library_roots,
+    )
 
     root = folder.expanduser().resolve()
     if installation.exists():
@@ -276,13 +380,11 @@ def create_workspace(installation: Path, folder: Path, *, vault: Path | None = N
     for name in ("Topics", "Projects", "Daily", "Sessions", "Materials", "Background", "心得"):
         (memory / name).mkdir()
     workflow, skill = library / "workflow", library / "skill"
-    ensure_workflow_library(workflow)
-    ensure_skill_library(skill)
+    refresh_workflow_catalog(workflow)
+    refresh_skill_catalog(skill)
     (library / "INDEX.md").write_text(
         "# 方法库\n\n[[workflow/CATALOG|工作流]] · [[skill/CATALOG|技能]]\n", encoding="utf-8"
     )
-    for path, label in ((workflow, "工作流"), (skill, "技能")):
-        (path / "CATALOG.md").write_text(f"# {label}\n\n[[README|使用说明]]\n", encoding="utf-8")
     roots, numbers = data / "library-roots.json", data / "AGENT-NUMBERS.json"
     register_library_roots(roots, workflow_root=workflow, skill_root=skill)
     numbers.write_text("{}\n", encoding="utf-8")

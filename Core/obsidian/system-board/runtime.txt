@@ -2,6 +2,7 @@ manifest.json
 main.js
 worker.js
 canvas.js
+reading.js
 opinion.js
 cat.js
 open.js

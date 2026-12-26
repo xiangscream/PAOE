@@ -18,9 +18,10 @@ SCRIPTS = Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scrip
 sys.path.insert(0,str(SCRIPTS))
 from paos_agent_numbers import load_numbers, resolve_numbers_path
 from paos_contact import _team_role_summaries, load_native_targets
-from paos_content import read_changes_db
+from paos_content import db_path, read_changes_db
+from paos_data_paths import contact_store_path
 from paos_installation import effective_data_root, load_installation_descriptor
-from paos_presence import read_record
+from paos_presence import read_record, session_states
 from paos_registry import ProjectRegistry
 from paos_task_links import READ_ERRORS, present_target, split_target, waits
 from paos_todo import parse_todo, split_present
@@ -144,10 +145,28 @@ class Reader:
         except ERRORS as exc:
             person['error']=str(exc)
 
+    def bound_sessions(self) -> dict[str, str | None]:
+        targets = load_native_targets(self.data, installation_path=self.install) or {}
+        return {who: (targets.get(who) or targets.get(p['staff']) or {}).get('session_id')
+                for who, p in self.people.items()}
+
+    def presence_changes(self, rebound: bool) -> dict[str, str]:
+        """Host events change visibility without editing the task, layout or activity history."""
+        if rebound:
+            self.sessions = self.bound_sessions()
+        with read_changes_db(self.data) as db:
+            latest = session_states(db, self.sessions)
+        delta = {}
+        for who, person in self.people.items():
+            state = latest.get(who, 'unknown')
+            if state != person.get('presence'):
+                person['presence'] = delta[who] = state
+        return delta
+
     def snapshot(self, changed: list[str] | None = None) -> dict:
         """Full refresh reconciles all homes. A TODO event refreshes only
         the named homes and invalidates presence for changed bindings.
-        Unrelated presence is the last observation, never a delivery check.
+        Session changes are delivered independently, without re-reading any TODO.
         """
         self.reads=[]
         full = changed is None
@@ -159,20 +178,22 @@ class Reader:
 
         # Contact is one installation file. A rebind invalidates the old state
         # even when only a different person's TODO triggered this refresh.
-        targets = load_native_targets(self.data, installation_path=self.install) or {}
-        sessions = {who: (targets.get(who) or targets.get(p['staff']) or {}).get('session_id')
-                    for who, p in self.people.items()}
-        affected = set(homes)
-        affected.update(who for who, sid in sessions.items() if full or sid != self.sessions.get(who))
-        with read_changes_db(self.data) as db:
-            for who in affected:
-                sid = sessions[who]
-                state = read_record(db, who, sid) if sid else None
-                self.people[who]['presence'] = state['state'] if state else 'unknown'
-        self.sessions = sessions
+        if full:
+            self.presence_changes(True)
+        else:
+            sessions = self.bound_sessions()
+            affected = set(homes)
+            affected.update(who for who, sid in sessions.items() if sid != self.sessions.get(who))
+            with read_changes_db(self.data) as db:
+                for who in affected:
+                    sid = sessions[who]
+                    state = read_record(db, who, sid) if sid else None
+                    self.people[who]['presence'] = state['state'] if state else 'unknown'
+            self.sessions = sessions
         snapshot=dict(people=list(self.people.values()),errors=self.errors,
                     roots={pid:str(root) for pid,root in self.roots.items()},
                     watch={who:str(f) for who,f in self.files.items()},
+                    journal=str(db_path(self.data)),contacts=str(contact_store_path(self.install)),
                     registration=str(self.registration),reads=self.reads,layout=layout.layout(self.layout_file))
         try:
             self.signals.observe(snapshot, self.roots, changed=None if full else set(homes))
@@ -413,6 +434,9 @@ class Reader:
     def request(self, op: str, value: object) -> object:
         """Route one UI operation. The worker reports failures with the same request ID."""
         if op=='snapshot':return self.snapshot(value)
+        if op=='presence':
+            self.reads=[]
+            return self.presence_changes(bool(value))
         if op=='member':return self.text(value)[0]
         if op=='preview':return self.preview(value)
         if op=='intent':return self.intent(value)

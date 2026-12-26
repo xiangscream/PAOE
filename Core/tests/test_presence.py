@@ -12,6 +12,27 @@ from paos_todo import parse_todo, render_todo
 
 
 class PresenceTests(unittest.TestCase):
+    def test_native_error_does_not_grant_sleep_or_replace_a_later_turn(self):
+        from paos_presence import report_native
+        with tempfile.TemporaryDirectory() as directory:
+            args = (Path(directory), 'S010', 'orig', 'orig')
+            report_native(*args, 'active', 'a')
+            failed = report_native(*args, 'ended_error', 'a')
+            self.assertEqual(report_native(*args, 'ended_error', 'a'), failed)
+            with self.assertRaises(ValueError):
+                report_native(*args, 'sleeping', 'a')
+            with self.assertRaises(ValueError):
+                report(*args, 'sleeping', generation=failed['generation'])
+            with self.assertRaises(ValueError):
+                report(*args, 'ended_error', generation=failed['generation'])
+            fresh = report_native(*args, 'active', 'b')
+            with self.assertRaises(ValueError):
+                report_native(*args, 'ended_error', 'a')
+            self.assertEqual(read(*args[:3]), fresh)
+            report_native(*args, 'sleeping', 'b')
+            with self.assertRaises(ValueError):
+                report_native(*args, 'ended_error', 'b')
+
     def test_native_turn_survives_manual_reporting_and_stale_end(self):
         from paos_presence import report_native
         with tempfile.TemporaryDirectory() as directory:

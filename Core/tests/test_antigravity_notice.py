@@ -5,7 +5,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,6 +16,8 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 CORE = Path(__file__).resolve().parents[1]
@@ -64,6 +68,7 @@ class AntigravityRegisterTests(unittest.TestCase):
                          (project_id, key, key))
         self.assertTrue(data["permissionGrants"]["v2Migrated"])
         sidecar = json.loads((folder / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertNotIn("-B", sidecar["args"])
         self.assertIn("--conversation", sidecar["args"])
         self.assertIn(self.SESSION, sidecar["args"])
         self.assertIn("--stop-file", sidecar["args"])
@@ -102,6 +107,21 @@ class AntigravityRegisterTests(unittest.TestCase):
         self.register()
         self.assertEqual(config_path.read_bytes(), before_config)
         self.assertEqual(project.read_bytes(), before_project)
+
+    def test_existing_sidecar_launch_settings_reenter_without_b_rewrite(self):
+        folder = self.root / "config/sidecars/paoe-wake-s032"
+        self.register()
+        sidecar = folder / "sidecar.json"
+        config = self.root / "config/config.json"
+        before_sidecar, before_config = sidecar.read_bytes(), config.read_bytes()
+        launch = json.loads(before_sidecar)
+        self.assertNotIn("-B", launch["args"])
+        self.register()
+        self.assertEqual(sidecar.read_bytes(), before_sidecar)
+        self.assertEqual(config.read_bytes(), before_config)
+        self.assertEqual(launch["args"], [self.scripts.as_posix() + "/wakeup_native/antigravity_sidecar.py",
+                                         "--conversation", self.SESSION,
+                                         "--stop-file", (folder / "STOP").as_posix()])
 
     def test_partial_install_without_config_adopts_existing_project_and_grants(self):
         project_id = str(uuid4())
@@ -264,6 +284,123 @@ class AntigravityBodyModeTests(unittest.TestCase):
         self.assertIs(value["listening"], False)
         self.assertIn("原会话不存在", value["error"])
         self.assertEqual(err.getvalue(), "")
+
+
+class AntigravitySidecarEntryTests(unittest.TestCase):
+    SESSION = "abcdef12-1234-5678-1234-567812345678"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.pkg = self.root / "paoe-core/Core/code/paoe/scripts"
+        (self.pkg / "wakeup_native").mkdir(parents=True)
+        self.sidecar = self.pkg / "wakeup_native/antigravity_sidecar.py"
+        shutil.copyfile(SCRIPTS / "wakeup_native/antigravity_sidecar.py", self.sidecar)
+        shutil.copyfile(SCRIPTS / "paos_event_server.py", self.pkg / "paos_event_server.py")
+        self.data_dir = self.root / "sidecar-data/data"
+        self.data_dir.mkdir(parents=True)
+        self.runtime = self.data_dir / "wake-receiver.json"
+        self.stop = self.root / "STOP"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        fake = self.bin / ("agentapi.exe" if os.name == "nt" else "agentapi")
+        fake.write_bytes(b"fixture")
+        if os.name != "nt":
+            fake.chmod(0o755)
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"}}
+        self.env["ANTIGRAVITY_EXECUTABLE_DATA_DIR"] = str(self.data_dir)
+        self.env["PATH"] = str(self.bin) + os.pathsep + self.env.get("PATH", "")
+
+    def launch_settings(self):
+        return {
+            "display_name": "PAOE wake S032",
+            "command": Path(sys.executable).as_posix(),
+            "args": [self.sidecar.as_posix(), "--conversation", self.SESSION,
+                     "--stop-file", self.stop.as_posix()],
+            "restart_policy": "on-failure",
+        }
+
+    def launch(self, command, args):
+        process = subprocess.Popen([command, *args], cwd=self.root, env=self.env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE)
+        self.addCleanup(self.stop_process, process)
+        return process
+
+    def stop_process(self, process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+    def wait_runtime(self, process):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                error = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
+                self.fail(f"sidecar exited {process.returncode}: {error}")
+            try:
+                data = json.loads(self.runtime.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                time.sleep(0.05)
+                continue
+            if data.get("targets") == [self.SESSION] and data.get("token"):
+                return data
+            time.sleep(0.05)
+        self.fail("sidecar did not publish wake-receiver.json")
+
+    def test_existing_sidecar_launch_without_b_writes_no_cache_and_reenters(self):
+        settings = self.launch_settings()
+        self.assertNotIn("-B", settings["args"])
+        first_process = self.launch(settings["command"], settings["args"])
+        first = self.wait_runtime(first_process)
+        self.stop_process(first_process)
+        self.runtime.unlink()
+        second_process = self.launch(settings["command"], settings["args"])
+        second = self.wait_runtime(second_process)
+        self.stop_process(second_process)
+        self.assertEqual(first["targets"], [self.SESSION])
+        self.assertEqual(second["targets"], [self.SESSION])
+        self.assertFalse(list(self.root.rglob("*.pyc")))
+        self.assertFalse(list(self.root.rglob("__pycache__")))
+
+    def test_stop_is_still_a_send_fence_for_sidecar_launched_without_b(self):
+        self.stop.write_text("STOP", encoding="utf-8")
+        settings = self.launch_settings()
+        process = self.launch(settings["command"], settings["args"])
+        runtime = self.wait_runtime(process)
+        request = Request(runtime["endpoint"] + "/send",
+                          data=json.dumps({"session_id": self.SESSION, "message": "fixture",
+                                           "clientRequestId": "a" * 32}).encode("utf-8"),
+                          headers={"Authorization": "Bearer " + runtime["token"],
+                                   "Content-Type": "application/json"},
+                          method="POST")
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(request, timeout=5)
+        self.assertEqual(raised.exception.code, 400)
+        self.assertEqual(json.loads(raised.exception.read())["error"], "native_stopped")
+        self.stop_process(process)
+        self.assertTrue(self.stop.is_file())
+        self.assertFalse(list(self.root.rglob("*.pyc")))
+
+    def test_antigravity_entry_imports_local_module_without_cache_without_b(self):
+        notices = self.root / "notices"
+        notices.mkdir()
+        entry = notices / "antigravity.py"
+        shutil.copyfile(NOTICES / "antigravity.py", entry)
+        shutil.copyfile(NOTICES / "wake_entry.py", notices / "wake_entry.py")
+        result = subprocess.run([sys.executable, str(entry), "--help"], cwd=self.root,
+                                env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertFalse(list(notices.rglob("*.pyc")))
+        self.assertFalse(list(notices.rglob("__pycache__")))
 
 
 if __name__ == "__main__":

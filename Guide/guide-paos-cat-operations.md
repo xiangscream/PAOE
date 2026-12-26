@@ -111,7 +111,7 @@ paos cat close <room> --from <负责人Sxxx> --action continue
 ```
 
 - 讨论后的分工、结论和成果回到既有事实源：任务原话、下一步和分配写 `task log` / `task resume`（多人共用一份稿用 `--note`），项目结论写项目正文；CAT 不另建任务、角色卡或正式交付副本，也不把房内消息当成任务验收。任务与阶段交付按 [TODO 与铸币](TODO-AND-MINT.md)、[操作入口](Reference/ops-entry.md)办理。
-- 普通共享讨论房不绑定任务计划，关房不要求计划号或任务号。只有明确的 `0` 类团队房/专用目标房才走原有真实审批：团队计划、两次 Human 放行与角色卡见项目 [WORK-LEAD](../Project-Template/WORK-LEAD.md)；`human_confirm` 房间必须由 Human 明确确认，整项验收沿 `accept-goal` / `task accept` 原流程，不由 CAT 讨论或普通 `--action confirm` 冒充 Human 批准。关房不删除消息，历史仍可读，也不代替正式验收。
+- 需要持续讨论时，直接在 CAT 邀请同事。普通房间无需任务号。`0` 类由负责人按[主导工作](../Project-Template/WORK-LEAD.md)汇总约定。原来按计划开出的房间沿用原号。`human_confirm` 房间需用户明确同意关闭，保留讨论记录。房间关闭和作品验收分开记录。
 
 ## 旧入口去向
 

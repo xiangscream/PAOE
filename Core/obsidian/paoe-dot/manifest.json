@@ -1,7 +1,7 @@
 {
   "id": "paoe-dot",
   "name": "PAOE Dot 桥",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "minAppVersion": "1.8.0",
   "author": "PAOE",
   "isDesktopOnly": true,

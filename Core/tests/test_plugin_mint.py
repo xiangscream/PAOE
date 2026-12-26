@@ -33,7 +33,8 @@ class MintPluginContractTests(unittest.TestCase):
     def test_manifest_runtime_and_service_entry(self):
         manifest = json.loads((PLUGIN / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["id"], "paoe-mint")
-        self.assertEqual(manifest["version"], "0.4.0")
+        core = json.loads((PLUGIN.parent / "paoe-core" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], core["version"])
         self.assertEqual(manifest["minAppVersion"], "1.8.0")
         self.assertIs(manifest["isDesktopOnly"], True)
         self.assertTrue(manifest["name"])

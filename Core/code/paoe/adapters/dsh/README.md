@@ -24,7 +24,7 @@ Windows 默认从 PATH 调用 `python`，也可在同一配置中填写 `python`
 
 安装负责人先更新同一套 Core 的 `paos_presence.py`、`paos_mint.py`，核对 `paos mint presence --help` 有 `--runtime` 和 `--turn-id`。待选定会话空闲后更新插件包，保留已有 sessions 和 installation 配置，正常重载。不要改原生绑定、模型或 STOP。
 
-首次进入业务步骤时插件核对 Contact，登记一次 active。同一轮的后续步骤和压缩沿用原号。`agent/turn-stopping` 之后仍可继续执行。只有同一轮的 `turn/end` 确认 completed 且没有 STOP 或上下文阻断时，才按原号登记 sleeping。新回合优先，旧结束无权覆盖。中断、错误和进程消失不等于正常结束。休眠失败查宿主日志中的 PAOE sleep failed，核原号，不按时长推定休眠。
+首次进入业务步骤时插件核对 Contact，登记一次 active。同一轮的后续步骤和压缩沿用原号。`agent/turn-stopping` 之后仍可继续执行。只有同一轮的 `turn/end` 确认 completed 且没有 STOP 或上下文阻断时，才按原号登记 sleeping。新回合优先，旧结束无权覆盖。同轮明确 error、aborted、interrupted 登记 ended_error，保留未办任务和未发提醒。进程消失不推定结束。登记失败查宿主日志中的 PAOE end presence failed，核原号，不按时长推定休眠。
 
 在一次正常业务中用 `paos --json mint presence-status <员工号>` 核对开始和结束的状态、原会话及同一个 generation。Agent 无需手报。旧手报在原生回合内只返回当前 active 和 managed=native。若要回退，先让已开始的原生回合正常结束，再撤换插件，最后回退 Core。异常中断后先核原会话，下一次真实开工可建立新一轮。
 

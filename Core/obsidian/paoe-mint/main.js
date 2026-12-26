@@ -6,6 +6,9 @@ const KEY = 'mint';
 const TITLE = 'PAOE Mint · 提醒';
 const DESCRIPTION = '按原 TODO 检查点定时回看，并查看工位有效提醒。';
 
+const TASK_STATE_LABELS = { todo: '待办', doing: '办理中', waiting: '等待', done: '已结束', cancelled: '已取消' };
+const PRESENCE_LABELS = { active: '活跃', sleeping: '休眠', ended_error: '异常结束' };
+
 function pad(value) {
   return String(value).padStart(2, '0');
 }
@@ -50,28 +53,64 @@ function projectHomes(detected) {
   return homes;
 }
 
-function reminderReport(result, project, home) {
-  const tasks = result && result.todo && Array.isArray(result.todo.tasks)
-    ? result.todo.tasks : [];
-  const lines = [];
+function homeOptions(homes) {
+  return Object.fromEntries(Object.entries(homes).map(([home, project]) => [home, `${home} · ${project}`]));
+}
+
+function taskChoices({ tasks, focus }) {
+  const options = {};
   for (const task of tasks) {
-    if (!task || task.state === 'done' || task.state === 'cancelled') continue;
-    const label = [task.id, task.title].filter(Boolean).join(' · ') || '未命名任务';
-    for (const point of Array.isArray(task.checkpoints) ? task.checkpoints : []) {
-      if (!point || point.cancelled) continue;
-      const state = point.armed ? '已激活' : '待触发';
-      lines.push(`检查点 ${label} → ${point.id || '?'}（${point.on || 'manual'} · ${state}） ${point.at || ''} · ${point.source_ref || ''}`);
+    const state = TASK_STATE_LABELS[task.state];
+    const hint = task.waiting ? '等待：' + task.waiting : state;
+    options[task.id] = [task.id, task.title, hint].filter(Boolean).join(' · ');
+  }
+  const first = Object.keys(options)[0];
+  if (!first) return { options: { '': '该工位暂无在办任务' }, selected: '' };
+  return { options, selected: options[focus] ? focus : first };
+}
+
+// This view never opens an inbox. All the relevant facts come from a
+// single read for the selected home, including those with no bound session.
+function runtimeLines(view) {
+  const state = view.presence?.state;
+  const session = view.bound ? PRESENCE_LABELS[state] || '暂无回合记录' : '未绑定会话';
+  const lines = ['会话 · ' + session];
+  if (view.stopped) lines.push('已停用唤醒');
+  if (view.mint_paused !== null) lines.push(['自动提醒已暂停', view.mint_paused].filter(Boolean).join(' · '));
+  if (view.deferred.length) lines.push('忙时暂缓 · ' + view.deferred.map(item => item.reminder_key).join('、'));
+  for (const item of view.sleep_mail_pending) {
+    lines.push('静默待收 · ' + item.sender + ' · ' + item.mid);
+  }
+  return lines;
+}
+
+function reminderReport(view, project, home) {
+  const appointments = [], links = [], actions = [];
+  for (const task of view.tasks) {
+    const label = [task.id, task.title].filter(Boolean).join(' · ');
+    if (task.waiting) links.push(label + ' · ' + task.waiting);
+    for (const point of task.checkpoints) {
+      if (point.cancelled) continue;
+      const state = point.armed ? '已预约' : '待触发';
+      appointments.push([label, state, point.id, point.at, point.note || point.source_ref].filter(Boolean).join(' · '));
+      actions.push({ label: '取消预约 ' + point.id + '（' + task.id + '）', home, task: task.id, id: point.id });
     }
-    for (const item of Array.isArray(task.notify_after) ? task.notify_after : []) {
-      if (!item) continue;
-      lines.push(`交付后提醒 ${label} → ${item.to || '?'}（${item.when || '?'}）${item.source_ref ? ' · ' + item.source_ref : ''}`);
+    for (const item of task.notify_after) {
+      links.push(label + ' · 交付后提醒 ' + item.to + (item.source_ref ? ' · ' + item.source_ref : ''));
+    }
+    for (const ref of task.source_refs) {
+      if (ref.startsWith('assign:')) links.push(label + ' · 交给 ' + ref.slice(7));
+      if (ref.startsWith('wait-for:')) {
+        const [who, details] = ref.slice(9).split(/ (.*)/s);
+        const reason = details && JSON.parse(details).condition;
+        links.push(label + ' · 等 ' + who + (reason ? '（' + reason + '）' : ''));
+      }
     }
   }
-  const title = `工位 ${home} 的有效提醒`;
-  const text = lines.length
-    ? `项目 ${project}\n\n${lines.map((line, index) => `${index + 1}. ${line}`).join('\n')}`
-    : `项目 ${project}\n\n当前没有有效的定时或交付提醒。`;
-  return { title, text, lines };
+  const lines = runtimeLines(view);
+  lines.push('', '预约', ...(appointments.length ? appointments : ['当前没有预约。']));
+  if (links.length) lines.push('', '正在等的事', ...links);
+  return { title: home + ' · ' + project, text: lines.join('\n'), actions };
 }
 
 class MintFormModal extends Modal {
@@ -86,15 +125,17 @@ class MintFormModal extends Modal {
   onOpen() {
     this.titleEl.setText(this.config.title);
     this.contentEl.empty();
+    this.controls = [];
     for (const field of this.config.fields) {
-      const control = { value: field.value || '' };
+      const control = { value: field.value || '', component: null };
       const setting = new Setting(this.contentEl).setName(field.label);
       if (field.options) {
         const keys = Object.keys(field.options);
         if (!control.value) control.value = keys[0] || '';
         setting.addDropdown(dropdown => {
+          control.component = dropdown;
           dropdown.addOptions(field.options).setValue(control.value);
-          dropdown.onChange(value => { control.value = value; });
+          dropdown.onChange(value => { this.choose(field.key, value); });
         });
       } else {
         setting.addText(text => {
@@ -110,6 +151,40 @@ class MintFormModal extends Modal {
     cancel.addEventListener('click', () => this.close());
     this.submit = buttons.createEl('button', { text: this.config.submitLabel, cls: 'mod-cta' });
     this.submit.addEventListener('click', () => this.submitForm());
+  }
+
+  control(key) {
+    const item = this.controls.find(entry => entry.field.key === key);
+    return item ? item.control : null;
+  }
+
+  setOptions(key, options, value) {
+    const item = this.controls.find(entry => entry.field.key === key);
+    if (!item) return;
+    item.field.options = options;
+    const keys = Object.keys(options);
+    item.control.value = value && Object.prototype.hasOwnProperty.call(options, value) ? value : (keys[0] || '');
+    const dropdown = item.control.component;
+    if (dropdown) {
+      if (dropdown.selectEl && typeof dropdown.selectEl.replaceChildren === 'function') {
+        dropdown.selectEl.replaceChildren();
+      }
+      dropdown.addOptions(options);
+      dropdown.setValue(item.control.value);
+    }
+  }
+
+  async choose(key, value) {
+    const item = this.controls.find(entry => entry.field.key === key);
+    if (!item) return;
+    item.control.value = value;
+    if (typeof item.field.onChange === 'function') {
+      try {
+        await item.field.onChange(value, this);
+      } catch (error) {
+        new Notice(`操作未完成：${(error && error.message) || error}`, 7000);
+      }
+    }
   }
 
   async submitForm() {
@@ -137,10 +212,13 @@ class MintFormModal extends Modal {
 }
 
 class MintReportModal extends Modal {
-  constructor(app, title, text) {
+  constructor(app, title, text, actions = []) {
     super(app);
     this.reportTitle = title;
     this.reportText = text;
+    this.actions = actions;
+    this.busy = false;
+    this.actionButtons = [];
   }
 
   onOpen() {
@@ -149,6 +227,30 @@ class MintReportModal extends Modal {
     const body = this.contentEl.createEl('pre', { text: this.reportText });
     body.style.whiteSpace = 'pre-wrap';
     body.style.userSelect = 'text';
+    this.actionButtons = [];
+    for (let index = 0; index < this.actions.length; index++) {
+      const row = this.contentEl.createDiv('paoe-mint-action');
+      const button = row.createEl('button', { text: this.actions[index].label, cls: 'mod-warning' });
+      button.addEventListener('click', () => this.runAction(index, button));
+      this.actionButtons.push(button);
+    }
+  }
+
+  async runAction(index, button = null) {
+    const action = this.actions[index];
+    if (!action || this.busy) return;
+    this.busy = true;
+    if (button) button.disabled = true;
+    try {
+      await action.run();
+      this.close();
+      if (typeof action.reload === 'function') await action.reload();
+    } catch (error) {
+      new Notice(`操作未完成：${(error && error.message) || error}`, 7000);
+      if (button) button.disabled = false;
+    } finally {
+      this.busy = false;
+    }
   }
 
   onClose() {
@@ -209,35 +311,35 @@ class MintPlugin extends Plugin {
     modal.open();
   }
 
-  openReport(title, text) {
-    this.openModal(new MintReportModal(this.app, title, text));
+  openReport(title, text, actions = []) {
+    this.openModal(new MintReportModal(this.app, title, text, actions));
+  }
+
+  openReminderReport(report, detected) {
+    const actions = (report.actions || []).map(item => ({
+      label: item.label,
+      run: () => this.cancelReminder(item.home, item.task, item.id),
+      reload: async () => {
+        const fresh = await this.queryReminders(item.home, detected);
+        this.openReminderReport(fresh, detected);
+      },
+    }));
+    this.openReport(report.title, report.text, actions);
   }
 
   async queryReminders(home, detected) {
     const api = this.requireApi();
     if (!api) return null;
-    let h = String(home || '').trim();
-    let inventory = detected;
-    let project = '';
-    // Keep the previous explicit project+home call usable, while the UI derives
-    // the project from install detect for the normal one-home path.
-    if (typeof detected === 'string' && /^\d+$/.test(h) && detected.trim()) {
-      project = h;
-      h = detected.trim();
-      inventory = null;
+    // The original command allowed an explicit project and home.
+    let project;
+    if (typeof detected === 'string') {
+      [project, home] = [home, detected];
+    } else {
+      project = projectHomes(detected || await api.cli(['install', 'detect']))[home];
     }
-    if (!h) throw new Error('请选择工位');
-    if (!project) {
-      const detected = inventory && typeof inventory === 'object'
-        ? inventory : await api.cli(['install', 'detect']);
-      project = projectHomes(detected)[h];
-      if (!project) throw new Error(`已登记工位中没有 ${h}`);
-    }
-    const result = await api.cli(project === 'rooter'
-      ? ['attention', 'rooter-show']
-      : ['attention', 'show', project, h]);
-    if (result && result.ok === false) throw new Error(result.error || '查询失败');
-    return reminderReport(result, project, h);
+    if (!project) throw new Error('已登记工位中没有 ' + home);
+    const view = await api.cli(['mint', 'presence-status', home, '--reminders']);
+    return reminderReport(view, project, home);
   }
 
   async scheduleReview(values) {
@@ -266,6 +368,15 @@ class MintPlugin extends Plugin {
     return result;
   }
 
+  async cancelReminder(home, task, id) {
+    const api = this.requireApi();
+    if (!api) return null;
+    const result = await api.cli(['mint', 'cancel', home, '--task', task, '--id', id]);
+    if (result && result.ok === false) throw new Error(result.error || '取消失败');
+    new Notice(`已取消预约：${home}/${task} · ${id}`, 5000);
+    return result;
+  }
+
   async openReminderQuery() {
     const api = this.requireApi();
     if (!api) return;
@@ -276,13 +387,12 @@ class MintPlugin extends Plugin {
       this.openModal(new MintFormModal(this.app, this, {
         title: '查看工位有效提醒',
         fields: [{
-          key: 'home', label: '工位',
-          options: Object.fromEntries(Object.entries(homes).map(([home, project]) => [home, `${home} · ${project}`])),
+          key: 'home', label: '工位', options: homeOptions(homes),
         }],
         submitLabel: '查看',
         onSubmit: async values => {
           const report = await this.queryReminders(values.home, detected);
-          this.openReport(report.title, report.text);
+          this.openReminderReport(report, detected);
         },
       }));
     } catch (error) {
@@ -290,24 +400,57 @@ class MintPlugin extends Plugin {
     }
   }
 
-  openReviewForm() {
-    if (!this.requireApi()) return;
-    this.openModal(new MintFormModal(this.app, this, {
-      title: '给已有任务预约一次回看',
-      fields: [
-        { key: 'home', label: '工位', placeholder: '例如 S032' },
-        { key: 'task', label: '已有任务', placeholder: '例如 T1' },
-        { key: 'localAt', label: '当地日期和时间', inputType: 'datetime-local' },
-        { key: 'note', label: '说明（可选）', placeholder: '一句话说明回看时要做什么' },
-      ],
-      submitLabel: '预约',
-      onSubmit: async values => { await this.scheduleReview(values); },
-    }));
+  async openReviewForm() {
+    const api = this.requireApi();
+    if (!api) return;
+    try {
+      const detected = await api.cli(['install', 'detect']);
+      const homes = projectHomes(detected);
+      const keys = Object.keys(homes);
+      if (!keys.length) throw new Error('当前安装没有已登记的工位');
+      let loadVersion = 0;
+      const loadChoices = async home =>
+        taskChoices(await api.cli(['mint', 'presence-status', home, '--reminders']));
+      // Never read a colleague's tasks just because their name happens to be first.
+      const initialHome = keys.length === 1 ? keys[0] : '';
+      const initial = initialHome ? await loadChoices(initialHome)
+        : { options: { '': '先选工位' }, selected: '' };
+      this.openModal(new MintFormModal(this.app, this, {
+        title: '给已有任务预约一次回看',
+        fields: [
+          {
+            key: 'home', label: '工位', options: initialHome ? homeOptions(homes) : { '': '选择工位', ...homeOptions(homes) }, value: initialHome,
+            onChange: async (home, modal) => {
+              const version = ++loadVersion;
+              if (!home) return modal.setOptions('task', { '': '先选工位' }, '');
+              modal.setOptions('task', { '': '正在读取任务…' }, '');
+              try {
+                const loaded = await loadChoices(home);
+                if (version !== loadVersion) return;
+                modal.setOptions('task', loaded.options, loaded.selected);
+              } catch (error) {
+                if (version === loadVersion) {
+                  modal.setOptions('task', { '': `读取任务失败：${(error && error.message) || error}` }, '');
+                }
+                throw error;
+              }
+            },
+          },
+          { key: 'task', label: '在办任务', options: initial.options, value: initial.selected },
+          { key: 'localAt', label: '当地日期和时间', inputType: 'datetime-local' },
+          { key: 'note', label: '说明（可选）', placeholder: '一句话说明回看时要做什么' },
+        ],
+        submitLabel: '预约',
+        onSubmit: async values => { await this.scheduleReview(values); },
+      }));
+    } catch (error) {
+      new Notice(`操作未完成：${(error && error.message) || error}`, 7000);
+    }
   }
 
   onunload() {
     for (const modal of [...this.modals]) {
-      try { modal.close(); } catch (_) { /* UI already closed */ }
+      modal.close();
     }
     this.modals.clear();
     this.api = null;

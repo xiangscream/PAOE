@@ -36,6 +36,31 @@ async function exercise(){
   }
   assert.equal((await registeredTools(installation)).body,'本机登记')
   assert.equal((await registeredTools(path.resolve('.paos/installation.json'))).body,'甲库登记')
+  // First use: the generated index is enough. The files can be in independent
+  // directories. An empty catalog is a valid state, a damaged menu is not.
+  write('new.json',JSON.stringify({library_roots_config:path.resolve('new-roots.json')}))
+  const newRoots={skill_root:path.resolve('新 技能'),workflow_root:path.resolve('文档/工作流')}
+  write('new-roots.json',JSON.stringify(newRoots))
+  write('文档/工作流/.paos/catalog.json',JSON.stringify({kind:'workflow',items:[]}))
+  write('新 技能/proof/SKILL.md','---\nid: "proof"\ntitle: 校对\n---\n检查原件')
+  assert.deepEqual(await methods('workflow','new.json'),[])
+  assert.deepEqual(await methods('skill','new.json'),[])
+  assert.deepEqual(await methods('tool','new.json'),[])
+  assert.equal(await registeredTools('new.json'),null)
+  write('new-roots.json',JSON.stringify({...newRoots,tool_catalog:path.resolve('local.md')}))
+  assert.equal(await (await methods('tool','new.json'))[0].original(),'本机登记')
+  write('新 技能/.paos/catalog.json',JSON.stringify({kind:'skill',items:[
+   {id:'proof',title:'校对',status:'active',relative_path:'proof\\SKILL.md'},
+   {id:'retired',title:'旧件',status:'retired',relative_path:'retired/SKILL.md'}]}))
+  const entries=await methods('skill','new.json')
+  assert.deepEqual(entries.map(r=>r.title),['校对'])
+  assert.equal(await entries[0].original(),'检查原件')
+  write('新 技能/proof/SKILL.md','---\nid: other\n---\n已换稿')
+  await assert.rejects(entries[0].original(),/身份/)
+  write('新 技能/Skill技能库.md','有意选用，格式损坏')
+  await assert.rejects(methods('skill','new.json'),/没有读到现行分类/)
+  write('skill/.paos/catalog.json','{}')
+  assert.equal((await methods('skill',installation))[0].id,'proof')
   write('skill/proof/SKILL.md','---\nid: proof\nstatus: retired\n---\n旧稿')
   await assert.rejects((await methods('skill',installation))[0].original(),/已归档/)
   if(process.platform==='win32'){

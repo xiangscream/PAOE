@@ -305,8 +305,14 @@ class StageCliTests(unittest.TestCase):
         got = self.cli(*self.args, "--guide-ref", "Guide/TODO-AND-MINT.md#开工对齐")
         hint = got["guidance_hint"]
         self.assertTrue(hint["guidance_expanded"])
-        self.assertIn("先读原输入", hint["excerpt"])
         self.assertTrue(hint["guide_ref"].endswith("/Guide/TODO-AND-MINT.md#开工对齐"))
+        # Authors can edit the wording. Check that the launcher delivered the
+        # opening of this release's section, not yesterday's cached prompt.
+        source = Path(hint["guide_ref"].split("#")[0]).read_text(encoding="utf-8")
+        opening = source.split("### 开工对齐\n", 1)[1].split("\n### ", 1)[0]
+        first_sentence = opening.split("```paoe-ssot\n", 1)[1].split("。", 1)[0].strip()
+        self.assertTrue(first_sentence)
+        self.assertTrue(hint["excerpt"].startswith(first_sentence), hint["excerpt"])
 
     def test_missing_source_has_no_task_or_content_effect(self):
         before = self.todo.read_bytes()

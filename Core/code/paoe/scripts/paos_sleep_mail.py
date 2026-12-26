@@ -39,6 +39,15 @@ def _exists(db):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_mail'").fetchone()
 
 
+def waiting_for(db, recipient):
+    """Exclude in-flight sends. Their delivery may already have taken effect."""
+    if not _exists(db):
+        return []
+    return [dict(row) for row in db.execute(
+        """SELECT sender, mid, generation FROM sleep_mail
+           WHERE recipient=? AND state='waiting' ORDER BY rowid""", (recipient,))]
+
+
 def _row(db, key):
     if _exists(db):
         return db.execute('SELECT * FROM sleep_mail WHERE project=? AND mid=?', key).fetchone()

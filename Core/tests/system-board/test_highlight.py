@@ -260,6 +260,7 @@ class HighlightTests(unittest.TestCase):
 
     def test_main_reads_highlight_from_directory_events(self):
         main_script = (BOARD / 'main.js').read_text(encoding='utf8')
+        worker_script = (BOARD / 'worker.js').read_text(encoding='utf8')
         with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             host = Path(tmp) / 'main.html'
             host.write_text('<!doctype html><body></body>', encoding='utf8')
@@ -267,14 +268,15 @@ class HighlightTests(unittest.TestCase):
             try:
                 page = browser.new_page()
                 page.goto(host.as_uri())
-                result = page.evaluate("""async mainScript=>{
+                result = page.evaluate("""async ([mainScript,workerScript])=>{
                   const files={},pending={}
                   const highlightFile='/B/data/runtime/system-board/highlight.json'
                   let highlight=JSON.stringify({nodes:['S901'],note:'初次打开'})
                   const watchers=[]
                   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
-                  function emit(name){
-                    for(const w of watchers)if(w.folder===highlightDir()&&!w.closed)w.cb('rename',name)
+                  let hasContactDir=false
+                  function emit(name,dir=highlightDir()){
+                    for(const w of watchers)if(w.folder===dir&&!w.closed)w.cb('rename',name)
                   }
                   function highlightDir(){return '/B/data/runtime/system-board'}
                   const fs={
@@ -283,7 +285,7 @@ class HighlightTests(unittest.TestCase):
                       watchers.push(w)
                       return {on(){},close(){w.closed=true}}
                     },
-                    existsSync(){return true},
+                    existsSync(dir){return dir!=='/B/data/contact'||hasContactDir},
                     readFileSync(file){
                       if(file===highlightFile){
                         if(highlight===null)throw Object.assign(Error('ENOENT'),{code:'ENOENT'})
@@ -303,6 +305,7 @@ class HighlightTests(unittest.TestCase):
                   const path={
                     resolve:value=>value,
                     join:(...parts)=>parts.join('/').replace(/\\/+/g,'/'),
+                    basename:file=>file.split('/').pop(),
                     dirname:file=>file.slice(0,file.lastIndexOf('/'))||'.'
                   }
                   const state={updates:[],highlights:[],positions:[],errors:[],asks:[]}
@@ -312,8 +315,10 @@ class HighlightTests(unittest.TestCase):
                     async ask(op,who){
                       state.asks.push(op)
                       if(op==='cat'||op==='cat_post')return who.url
-                      if(op==='snapshot')return {people:[],errors:{},roots:{},registration:'/registry',watch:{},layout:{}}
+                      if(op==='snapshot')return {people:[],errors:{},roots:{},registration:'/registry',watch:{},layout:{},
+                        journal:'/B/data/content/events.sqlite3',contacts:'/B/data/contact/native-targets.json'}
                       if(op==='layout')return {S901:{x:1,y:2}}
+                      if(op==='presence')return {S901:who?'active':'ended_error'}
                       return {}
                     },
                     close(){stops++}
@@ -322,6 +327,7 @@ class HighlightTests(unittest.TestCase):
                     apiRef=api
                     return {
                       update(snap){state.updates.push(JSON.parse(JSON.stringify(snap)))},
+                      presence(changes){state.presence=changes.S901},
                       focusTarget(target){state.target=target},
                       highlight(value){state.highlights.push(JSON.parse(JSON.stringify(value)))},
                       position(rows){state.positions.push(rows)},
@@ -335,19 +341,33 @@ class HighlightTests(unittest.TestCase):
                     addCommand(){}
                     addRibbonIcon(){}
                   }
+                  class Component{
+                    addChild(child){return child}
+                    removeChild(){}
+                  }
                   class ItemView{
                     constructor(leaf){this.app=leaf.app;this.contentEl=leaf.contentEl}
                     registerEvent(){}
+                    addChild(child){return child}
+                    removeChild(){}
                   }
                   function fakeRequire(name){
-                    if(name==='obsidian')return {Plugin,ItemView}
+                    if(name==='obsidian')return {Plugin,ItemView,Component,MarkdownRenderer:{render:async()=>{}}}
                     if(name==='electron')return {shell:{}}
                     if(name==='fs')return fs
                     if(name==='path')return path
                     const base=name.split('/').pop()
-                    if(base==='worker.js')return function(script,api){
-                      starts++;state.install=api.installation;return worker
+                    if(name==='child_process')return {}
+                    if(base==='worker.js'){
+                      // Test the real directory subscriptions. Only the Python
+                      // process is replaced by the controlled reader above.
+                      const module={exports:{}}
+                      new Function('require','module','exports',workerScript)(fakeRequire,module,module.exports)
+                      function start(script,api){starts++;state.install=api.installation;return worker}
+                      start.watch=module.exports.watch
+                      return start
                     }
+                    if(base==='reading.js')return ()=>{}
                     if(base==='canvas.js')return makeBoard
                     if(base==='cat.js')return ()=>''
                     if(base==='opinion.js')return ()=>{}
@@ -423,6 +443,15 @@ class HighlightTests(unittest.TestCase):
                   await sleep(160)
                   report.asksAfterLayout=[...state.asks]
                   report.positions=state.positions.length
+                  emit('events.sqlite3-wal','/B/data/content')
+                  await sleep(160)
+                  report.hostEnd=state.presence
+                  hasContactDir=true
+                  emit('contact','/B/data')
+                  await sleep(160)
+                  emit('native-targets.json','/B/data/contact')
+                  await sleep(160)
+                  report.hostChange=[state.presence,state.updates.length,state.asks.slice(-3)]
                   report.errors=state.errors
                   try{await apiRef.ask('cat','')}catch(e){report.offline=e.message}
                   connect({...core,catUrl:'http://127.0.0.1:19701'})
@@ -439,7 +468,7 @@ class HighlightTests(unittest.TestCase):
                   report.closedWatchers=watchers.every(w=>w.closed)
                   contentEl.remove()
                   return report
-                }""", main_script)
+                }""", [main_script, worker_script])
                 self.assertEqual(result['initialUpdates'], 1, result)
                 self.assertEqual(result['localMethods'], ['/B/install.json']*2)
                 self.assertIn('未启用',result['offline'])
@@ -452,12 +481,14 @@ class HighlightTests(unittest.TestCase):
                 self.assertIn('未找到',result['missing'])
                 self.assertEqual(result['initialHighlight'], {'nodes': ['S901'], 'note': '初次打开'})
                 self.assertEqual(result['initialHighlights'], 1)
-                self.assertEqual(result['asksAfterSignal'], ['snapshot'])
+                self.assertEqual(result['asksAfterSignal'], ['snapshot', 'presence'])
                 self.assertEqual(result['signal'], {'nodes': ['S902'], 'note': '目录更新'})
                 self.assertEqual(result['updatesAfterSignal'], 1)
                 self.assertEqual(result['clearedFile'], {'nodes': [], 'note': ''})
                 self.assertEqual(result['clearedSignal'], {'nodes': [], 'note': ''})
-                self.assertEqual(result['asksAfterLayout'], ['snapshot', 'layout'])
+                self.assertEqual(result['asksAfterLayout'], ['snapshot', 'presence', 'layout'])
+                self.assertEqual(result['hostEnd'], 'ended_error')
+                self.assertEqual(result['hostChange'], ['active', 1, ['presence']*3])
                 self.assertEqual(result['positions'], 1)
                 self.assertEqual(result['errors'], [])
                 self.assertTrue(result['closedWatchers'])

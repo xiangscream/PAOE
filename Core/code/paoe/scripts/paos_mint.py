@@ -108,6 +108,68 @@ def sleep_turn_key(session, generation):
     return 'sleep-turn:' + pack([session, generation])
 
 
+def timer_key(task, point):
+    return pack(['at', task['id'], point['id']])
+
+
+def filter_pending_points(db, home, tasks):
+    """Read only the exact timer keys in this TODO. Never edit the original points.
+
+    Active Homes leave no attempt until submission. A native busy refusal, in
+    contrast, already has a receipt and is not an automatic retry.
+    """
+    keys = {timer_key(task, p) for task in tasks for p in task['checkpoints'] if not p['cancelled']}
+    if keys and db is not None and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_runs'").fetchone():
+        for row in db.execute("""SELECT checkpoint_id FROM mint_runs
+                                 WHERE target_home=? AND checkpoint_id IN
+                                 (SELECT value FROM json_each(?))""", (home, pack(sorted(keys)))):
+            keys.remove(row[0])
+    for task in tasks:
+        task['checkpoints'] = [p for p in task['checkpoints'] if timer_key(task, p) in keys]
+
+
+def reminder_status(installation, data, home):
+    """Read one Home's open appointments and queue identifiers without consuming them."""
+    from paos_presence import read_record, registered_target
+    from paos_sleep_mail import waiting_for
+    from paos_wake_delivery import deferred_ids
+    from paos_workstation import posix_windows_drive_locator
+
+    who = home['home_id']
+    doc = home_todo(home)
+    fields = ('id', 'title', 'state', 'waiting', 'checkpoints', 'notify_after')
+    tasks = []
+    for task in doc['tasks']:
+        if task['state'] in {'done', 'cancelled'}:
+            continue
+        # Send only explicit dependencies. Years of mail references are not
+        # needed to choose a task or decide whether a reminder is still due.
+        item = {field: task[field] for field in fields}
+        item['source_refs'] = [ref for ref in task['source_refs'] if ref.startswith(('wait-for:', 'assign:'))]
+        tasks.append(item)
+    ids = [ref[5:] for ref in doc['current']['context_refs'] if ref.startswith('task:')]
+    focus = next((task['id'] for task in tasks if ids == [task['id']]), '')
+    target = registered_target(installation, home) or {}
+    session = target.get('session_id')
+    stop = target.get('stop_file')
+    stopped = bool(session and stop and Path(posix_windows_drive_locator(stop)).exists())
+    pause = data / 'mint-paused' / who
+    try:
+        reason = pause.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        reason = None
+    # A single snapshot keeps the generation and both queues consistent.
+    with read_changes_db(data) as db:
+        if db is not None:
+            db.execute('BEGIN')
+        filter_pending_points(db, who, tasks)
+        return dict(ok=True, home=who, focus=focus, tasks=tasks, bound=bool(session),
+                    presence=read_record(db, who, session) if session else None,
+                    mint_paused=reason, stopped=stopped,
+                    deferred=deferred_ids(db, who), sleep_mail_pending=waiting_for(db, who))
+
+
 def sleep_status(data, home, session):
     from paos_presence import read_record
 
@@ -201,6 +263,29 @@ def reserve(data, home, key, source='', request_id='', *, sleep_turn=''):
             db.execute('INSERT INTO mint_runs VALUES(?,?,?,?)',
                        (home, sleep_turn, 'claimed', pack({'node': key, 'source': source})))
     return True
+
+
+def defer_batch(data, home, points, sleep_node, observed):
+    """Return only this unsent batch to the scheduler after a presence change.
+
+    A timer also reserves its transition ID. Keeping that ID (even as
+    suppressed) would silently consume the timer until the task changes.
+    """
+    with ledger(data) as db:
+        db.execute('BEGIN IMMEDIATE')
+        for key, _, shared, _ in points:
+            row = db.execute("SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
+                             (home, key)).fetchone()
+            reservation = json.loads(row[0])
+            if reservation.get('reason') != 'reserved_before_submit':
+                raise ValueError('检查点已不属于本次未发送批次')
+            keys = [key, reservation['attempt_key'], 'source:' + shared if shared else '']
+            db.executemany("DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status='uncertain'",
+                           ((home, k) for k in keys if k))
+            observed.discard((home, key, reservation['check_request_id']))
+            if sleep_node and key == sleep_node[0]['key']:
+                db.execute("DELETE FROM mint_runs WHERE target_home=? AND checkpoint_id=? AND status='claimed'",
+                           (home, sleep_node[1]))
 
 
 def finish(data, home, key, receipt, *, release=()):
@@ -397,7 +482,7 @@ class MintRunner:
             for task in doc['tasks']:
                 for p in task['checkpoints']:
                     if p['armed'] and datetime.fromisoformat(p['at']) <= now:
-                        yield owner, pack(['at', task['id'], p['id']]), p['source_ref'], task['id'], p['cancelled'], ''
+                        yield owner, timer_key(task, p), p['source_ref'], task['id'], p['cancelled'], ''
                 for item in task['notify_after']:
                     when, source = item['when'], item['source_ref']
                     matched = []
@@ -542,7 +627,7 @@ class MintRunner:
                 home = resolve_home_by_registry(target, installation_file=str(self.installation))
                 homes[target] = home
             is_paused = self._is_paused(target, paused)
-            # 本人报活跃时尚未发送，检查点留待休眠。宿主实际拒绝 busy 才会留下拒绝回执。
+            # 活跃或异常结束时保留检查点，等后续正常休眠。宿主实际拒绝 busy 才会留下拒绝回执。
             if not (is_paused or cancelled):
                 if target in active_homes:
                     continue
@@ -554,7 +639,7 @@ class MintRunner:
                     presence = read_presence(self.data, target, binding['session_id']) if binding else None
                     presences[target] = (binding, presence)
                 _, presence = presences[target]
-                if presence and presence['state'] == 'active':
+                if presence and presence['state'] in {'active', 'ended_error'}:
                     active_homes.add(target)
                     continue
             targets[target] = home
@@ -572,12 +657,20 @@ class MintRunner:
             eligible = any(t['id'] == task_id for t in available) if task_id else True
             if task_id:
                 p_id = parts[2]
-                live = next((p for t in fresh['tasks'] if t['id'] == task_id
-                             for p in t['checkpoints'] if p['id'] == p_id), None)
+                owner_task = next((t for t in fresh['tasks'] if t['id'] == task_id), None)
+                live = next((p for p in owner_task['checkpoints'] if p['id'] == p_id), None) if owner_task else None
                 cancelled = (cancelled or live is None or live['cancelled'] or not live['armed']
                              or datetime.fromisoformat(live['at']) > now)
                 label = f'本人Task {task_id}，检查点 {p_id}'
                 next_action = task_plan(fresh, task_id)
+                # An explicit appointment permits a review, not execution.
+                # A transition to waiting must not resurrect an old attempt.
+                if (not cancelled and owner_task['state'] == 'waiting' and live['on'] == 'manual'
+                        and not any(r.startswith('wait-for:') for r in owner_task['source_refs'])
+                        and read_checkpoint(self.data, target, key) is None):
+                    eligible = True
+                    label = f'仅核对等待条件，不自动解除等待。{label}'
+                    next_action = '查看回件或原等待依据'
             else:
                 owner, source_task, item, event = parts
                 source_doc, source_error = self._todo_snapshot(self.homes[owner], todos)
@@ -701,18 +794,28 @@ class MintRunner:
                         targets: dict[str, dict[str, Any]],
                         sleep_nodes: dict[str, tuple[dict[str, Any], str]],
                         rows: list[dict[str, Any]]) -> None:
-        from paos_presence import bound_target, runnable_nodes
+        from paos_presence import bound_target, read as read_presence, runnable_nodes
 
         for target, points in groups.items():
             home = targets[target]
+            # Recheck after collection. Even a timer grouped with a sleep
+            # reminder must wait if a new turn has started or failed.
+            try:
+                binding = bound_target(self.installation, home)
+            except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
+                binding = None  # Delivery reports a missing binding as before.
+            if binding:
+                presence = read_presence(self.data, target, binding['session_id'])
+                if presence and presence['state'] in {'active', 'ended_error'}:
+                    defer_batch(self.data, target, points, sleep_nodes.get(target), self.observed)
+                    continue
             if target in sleep_nodes:
                 node, turn = sleep_nodes[target]
                 # Recheck responsibility and pause immediately before submit;
                 # a sleeping reservation must not outlive a changed Home.
                 try:
-                    binding = bound_target(self.installation, home)
                     fresh = home_todo(home)
-                    eligible = node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
+                    eligible = binding and node in runnable_nodes(self.data, target, binding['session_id'], fresh, now)
                 except (OSError, ValueError, TodoProblem, HomeProblem, AttentionServiceProblem, RegistryProblem):
                     eligible = False
                 if self._is_paused(target) or not eligible:
@@ -798,7 +901,9 @@ def add_parser(sub):
             cmd.add_argument('--subject', required=True)
             cmd.add_argument('--body', required=True, help='Text, @UTF-8-file or - for stdin')
     for name in ('arm', 'plan', 'cancel'):
-        cmd = commands.add_parser(name)
+        cmd = commands.add_parser(name, description=(
+            '预约一次回看。等待中的任务只提醒核对等待条件，不会自动解除等待。'
+            if name == 'arm' else None))
         cmd.add_argument('home')
         cmd.add_argument('--task', required=True)
         cmd.add_argument('--id', required=True)
@@ -821,7 +926,7 @@ def add_parser(sub):
     presence = commands.add_parser('presence', help='Report the bound original session state')
     presence.add_argument('home')
     presence.add_argument('--session', required=True)
-    presence.add_argument('--state', choices=['active', 'sleeping'], required=True)
+    presence.add_argument('--state', choices=['active', 'sleeping', 'ended_error'], required=True)
     presence.add_argument('--generation', type=int)
     presence.add_argument('--turn-id', help='Stable native turn ID shared by start and end hooks')
     presence.add_argument('--runtime', help='Native hook runtime, checked against the current Contact')
@@ -834,6 +939,8 @@ def add_parser(sub):
     clear_gate.add_argument('--task', required=True)
     presence_status = commands.add_parser('presence-status', help='Read the bound session state and last automatic attempt')
     presence_status.add_argument('home')
+    presence_status.add_argument('--reminders', action='store_true',
+                                 help='只读本工位在办任务、预约与待收编号，无需绑定会话')
     closeout_status = commands.add_parser('closeout-status', help='Read persisted TODO closeout events and delivery outcomes')
     closeout_status.add_argument('home')
     node = commands.add_parser('node-register', help='Register an explicit business checkpoint')
@@ -892,8 +999,10 @@ def execute(args: Namespace, installation: Path) -> dict[str, Any]:
     if args.mint_command == 'presence-status':
         from paos_presence import bound_target
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
-        target = bound_target(installation, home)
         data = effective_data_root(load_installation_descriptor(installation))
+        if args.reminders:
+            return reminder_status(installation, data, home)
+        target = bound_target(installation, home)
         return {'ok': True, 'home': home['home_id'],
                 **sleep_status(data, home['home_id'], target['session_id'])}
     if args.mint_command in {'reload-register', 'reload-read'}:

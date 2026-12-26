@@ -71,8 +71,10 @@ export function executionPresence(core, state, sessionID, type) {
   const key = start ? randomUUID() : state.executionKey
   if (!key) return state.pendingPresence
   state.executionKey = start ? key : undefined
+  const presence = start ? 'active'
+    : type === 'session.execution.succeeded' ? 'sleeping' : 'ended_error'
   state.pendingPresence = (state.pendingPresence ?? Promise.resolve())
-    .then(() => core.presence(state.target, sessionID, start ? 'active' : 'sleeping', key, 'opencode'))
+    .then(() => core.presence(state.target, sessionID, presence, key, 'opencode'))
     .catch(error => console.error('PAOE OpenCode presence:', state.target.home, error.message))
   return state.pendingPresence
 }

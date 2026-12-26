@@ -59,6 +59,60 @@ class SystemBoard(unittest.TestCase):
             state = install.parents[1]/'data/runtime/system-board/layout.json'
             self.assertEqual(json.loads(state.read_text('utf8'))['S901']['x'], 200+index)
 
+    def test_host_events_refresh_the_original_session_without_touching_tasks(self):
+        """Reading a new turn must not write a log entry or lose the work graph."""
+        import reader
+        from unittest.mock import patch
+        from paos_presence import report
+        r = self.reader
+        targets = {'S901': dict(session_id='first')}
+        with patch.object(reader, 'load_native_targets', return_value=targets):
+            r.snapshot()
+            original = r.people['S901']['tasks']
+            with patch.object(r, 'refresh', side_effect=AssertionError('unexpected TODO read')), \
+                 patch.object(r.signals, 'observe', side_effect=AssertionError('unexpected log write')):
+                report(r.data, 'S901', 'first', 'first', 'active')
+                self.assertEqual(r.request('presence', False), {'S901': 'active'})
+                # A new generation showing the same label causes no repaint.
+                turn = report(r.data, 'S901', 'first', 'first', 'active')
+                self.assertEqual(r.request('presence', False), {})
+                report(r.data, 'S901', 'first', 'first', 'sleeping', generation=turn['generation'])
+                self.assertEqual(r.request('presence', False), {'S901': 'sleeping'})
+                targets['S901']['session_id'] = 'other'
+                self.assertEqual(r.request('presence', True), {'S901': 'unknown'})
+                self.assertIs(original, r.people['S901']['tasks'])
+                self.assertEqual(r.reads, [])
+
+    def test_file_notifications_follow_the_journal_and_rebind_even_without_a_todo(self):
+        """Use the actual directory subscriber, in a temporary vault, including WAL mode."""
+        import subprocess
+        plugin = Path(os.environ.get('BOARD_PLUGIN', CORE/'obsidian/system-board'))
+        code = """
+          const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict')
+          const {watch} = require(path.join(process.argv[1], 'worker.js'))
+          const journal = path.resolve('events.sqlite3')
+          const contacts = path.resolve('contact/native-targets.json')
+          const snap = {journal, contacts, registration:process.cwd(), roots:{}, watch:{}}
+          const events = []
+          const timeout = setTimeout(()=>{throw Error('no final result: '+events)},5000)
+          const close = watch(snap,process.cwd(),
+            ()=>{throw Error('unrelated snapshot requested')},
+            rebound=>{
+              events.push(rebound)
+              if(events.length===1){
+                fs.mkdirSync('contact')
+                fs.writeFileSync(contacts,'{}')
+              }else{
+                assert.deepEqual(events,[false,true])
+                clearTimeout(timeout)
+                close()
+              }
+            },message=>{throw Error(message)})
+          fs.writeFileSync(journal+'-wal','changed')
+        """
+        subprocess.run(['node', '-e', code, str(plugin.resolve())], check=True, timeout=12,
+                       cwd=self.root)
+
     def test_partial_refresh_reads_only_changed_home_and_changed_binding(self):
         from unittest.mock import patch
         import reader

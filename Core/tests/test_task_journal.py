@@ -1,4 +1,6 @@
 """Exercise original task files, a real local inbox and the public CLI with no live network."""
+from datetime import date, timedelta
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -25,6 +27,32 @@ class Journal(unittest.TestCase):
 
     def start(self, *more):
         return self.call("new", B, "--title", "整理讲稿", "--next", "读开场", *more)
+
+    def test_new_keeps_both_wait_notes_on_original_task(self):
+        self.assertNotIn('guidance_hint', self.start())
+        doc = read_todo(self.path)
+        doc['tasks'][0].update(state='waiting', waiting='等作者')
+        doc['current']['waiting'] = '等原稿链接'
+        from paos_todo import fingerprint_todo
+        write_todo(self.path, doc, expected_fingerprint=fingerprint_todo(self.path))
+        self.assertEqual(self.start()['task_id'], 'T2')
+        doc = read_todo(self.path)
+        self.assertEqual(doc['tasks'][0]['waiting'], '等作者（切换前补充：等原稿链接）')
+        self.assertEqual(doc['tasks'][0]['state'], 'waiting')
+        self.assertFalse(doc['current']['waiting'])
+        self.assertEqual(doc['current']['context_refs'], ['task:T2'])
+
+    def test_new_cannot_guess_which_task_owns_a_wait(self):
+        from paos_todo import fingerprint_todo
+        self.start()
+        self.start()
+        doc = read_todo(self.path)
+        doc['current'].update(context_refs=['task:T1', 'task:T2'], waiting='等回复')
+        write_todo(self.path, doc, expected_fingerprint=fingerprint_todo(self.path))
+        before = self.path.read_bytes()
+        result = self.call('new', B, '--title', '第三项', '--next', '读信', ok=False)
+        self.assertIn('等待归属不清', str(result))
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_number_survives_retirement_and_handwritten_ids(self):
         self.assertEqual(self.start()["task_id"], "T1")
@@ -121,6 +149,32 @@ class Journal(unittest.TestCase):
         self.call("friction",B,"--body","同一稿重复提审")
         self.assertIn("重复提审",self.call("week",A)["text"])
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_week_includes_dated_handwriting_without_rewriting_linked_headings(self):
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        note = self.f.rooter / "FRICTIONS.md"
+        body = (f"## {monday} · 周一\n\n原稿\n\n## 原题\n\n{today}，补记\n\n"
+                f"## {monday - timedelta(days=1)}\n\n后来提及 {today}\n\n"
+                f"## 未标日期\n\n引用 {today}\n\n## 2026-02-31\n\n手误\n")
+        note.write_text(body, encoding="utf8")
+        result = self.call("week")
+        self.assertEqual(result["count"], 2)
+        self.assertIn("补记", result["text"])
+        self.assertNotIn("后来提及", result["text"])
+        self.assertEqual(note.read_text(encoding="utf8"), body)
+
+    def test_week_before_and_after_assigning_an_owner(self):
+        config = json.loads(self.f.install.read_text(encoding="utf8"))
+        config.update(system_root=str(self.f.vault), rooter_home="")
+        self.f.install.write_text(json.dumps(config), encoding="utf8")
+        self.assertEqual(self.call("week")["count"], 0)
+        self.call("friction", B, "--body", "开始共用")
+        config["rooter_home"] = str(self.f.rooter)
+        self.f.install.write_text(json.dumps(config), encoding="utf8")
+        self.call("friction", A, "--body", "仍用同一份")
+        self.assertEqual(self.call("week", A)["count"], 2)
+        self.assertFalse((self.f.rooter / "FRICTIONS.md").exists())
 
     def test_same_heading_after_focus_and_legacy_write(self):
         self.start()

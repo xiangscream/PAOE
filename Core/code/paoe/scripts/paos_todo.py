@@ -80,9 +80,13 @@ def focus_task(doc: dict[str, Any], target: dict[str, Any]) -> None:
     previous = next((t for t in doc["tasks"] if ids == [t["id"]]), None)
     waiting = current["waiting"]
     if waiting:
-        if (not previous or previous["state"] in {"done", "cancelled"}
-                or previous["waiting"] not in ("", waiting)):
+        if not previous or previous["state"] in {"done", "cancelled"}:
             _bad("Current 等待归属不清，请先核对原任务。")
+        if previous["waiting"] not in ("", waiting):
+            if previous["state"] != "waiting":
+                _bad("Current 等待归属不清，请先核对原任务。")
+            # Both notes refer to this same wait. Neither field has a timestamp.
+            waiting = f'{previous["waiting"]}（切换前补充：{waiting}）'
         previous["waiting"] = waiting
     if previous and not previous.get("plan") and previous["state"] not in {"done", "cancelled"}:
         previous["plan"] = current["next_action"]

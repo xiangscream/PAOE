@@ -90,4 +90,4 @@ node Core/tests/system-board/methods.cjs
 python -B -X utf8 Core/tests/system-board/interaction.py
 ```
 
-交互和宿主测试需要 Python Playwright 与 Chromium。送信仅在临时工位中验证，CAT 使用模拟房间。实际采用前，在桌面 Obsidian 用首页链接分别打开关闭和后台状态的画板，核对高光、标签页焦点和旧布局。真实数据与截图留在库外。
+独立测试使用 Playwright、Chromium 和 `markdown-it-py==4.0.0`。它只在测试里代替桌面的 Markdown 接口。正式阅读使用 Obsidian 自带的渲染器。送信仅在临时工位中验证，CAT 使用模拟房间。实际采用前，在桌面 Obsidian 用首页链接分别打开关闭和后台状态的画板，核对高光、标签页焦点和旧布局。真实数据与截图留在库外。

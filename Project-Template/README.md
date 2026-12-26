@@ -22,7 +22,7 @@
 ├── Workstations/
 │   └── <Sxxx>/
 │       ├── ENTRY.md    # 工位运行入口、环境恢复与职责导航
-│       ├── TODO.md     # 唯一生效行动状态机（Pinned / Current / Tasks）
+│       ├── TODO.md     # 本人任务、当前打算和下一步（Pinned / Current / Tasks）
 │       └── mailbox/    # 接收的 Durable Mail 原件与共享收件选择标记
 └── Archive/            # 库内历史简短导航；大批历史正文置于库外
 ```

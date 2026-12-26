@@ -152,11 +152,13 @@ module.exports=function mount(root,api){
        items.replaceChildren();read.replaceChildren()
        if(kind==='local'){
          const book=await lib.registeredTools()
-         if(seq===key)read.append(el('pre','',book.body))
+         if(seq===key)read.append(el('pre','',book?.body||'本机还没有登记工具。'))
          return
        }
        const list=await lib.methods(kind)
        if(seq!==key)return
+       if(!list.length)items.textContent=kind==='tool'?'还没有登记工具。':
+        '还没有可选的'+title+'。添加后执行 paos library catalog '+kind+' --root "'+title+'库路径" 更新目录。'
        for(const entry of list)items.append(button(entry.title,async()=>{
          const content=await entry.original()
          if(seq!==key)return
@@ -252,9 +254,13 @@ module.exports=function mount(root,api){
      for(const p of people){
        const caption=[p.staff,p.pid||'System',p.role].join(' · ')
        if(![caption,...p.tasks.map(t=>t.title)].join(' ').toLowerCase().includes(q.value.trim().toLowerCase()))continue
-       list.append(button(caption+'　'+p.tasks.length+' 项',()=>{
+       const row=button(caption+'　'+p.tasks.length+' 项',()=>{
          close();pinned.add(p.id);open.add(p.id);render();locate(p.id)
-       }))
+       })
+       const state=el('span','',' · '+status(p))
+       state.dataset.personState=p.id
+       row.append(state)
+       list.append(row)
      }
      if(!list.children.length)list.textContent='未找到成员'
    }
@@ -378,47 +384,9 @@ module.exports=function mount(root,api){
      body.append(group)
    }
  }
- // Interpret standalone Obsidian block IDs only in Markdown prose. A fenced
- // example, an inline caret or quoted text is part of the author's words.
- function* markdownLines(text){
-   let fence=''
-   for(const raw of text.split(/\r?\n/)){
-     const marker=raw.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/)
-     if(fence||marker){
-       if(!fence)fence=marker[1]
-       else if(marker&&marker[1].startsWith(fence)&&!marker[2].trim())fence=''
-       yield {line:raw,code:true}
-       continue
-     }
-     const anchor=raw.match(/^ {0,3}(\^[a-zA-Z0-9-]+)[ \t]*$/)
-     if(anchor){yield {anchor:anchor[1]};continue}
-     const heading=raw.match(/^ {0,3}(#{1,6})[ \t]+(.+)/)
-     yield {line:heading?heading[2]:raw,level:heading?.[1].length}
-   }
- }
- function markdown(body,d,scope){
-   let previous,target
-   for(const {line,level,anchor,code} of markdownLines(d.text)){
-     if(anchor){
-       if(anchor===d.anchor)target=previous
-       continue
-     }
-     const row=el(level?'h3':'div','line')
-     if(line.trim())previous=row
-     if(code){row.textContent=line;body.append(row);continue}
-     let end=0
-     for(const m of line.matchAll(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
-       row.append(line.slice(end,m.index),button(m[1],()=>preview(d.pid,m[2].replace(/^<|>$/g,''),d.name,scope)))
-       end=m.index+m[0].length
-     }
-     row.append(line.slice(end));body.append(row)
-     if(d.anchor&&!target&&row.textContent===d.anchor)target=row
-   }
-   if(d.anchor){
-     if(target)target.scrollIntoView({block:'nearest'})
-     else body.prepend(el('p','','未找到原章节 · '+d.anchor))
-   }
- }
+ // Keep navigation and the author history on the same native renderer.
+ const reading={el,button,preview,render:api.renderMarkdown}
+ function story(host,d){return api.read(host,d,null,reading,true)}
  // The side panel reads the authors' own sources only when opened.
  function fold(parent,label,load){
    const box=el('details'),content=el('div')
@@ -432,42 +400,11 @@ module.exports=function mount(root,api){
    }
    return box
  }
- // Display the author's own headings and quotes. No inferred decisions or required template.
- function story(host,d){
-   if(d.kind!=='md'){host.append(el('div','line',d.text));return}
-   let block=host
-   for(const {line,level,code,anchor} of markdownLines(d.text)){
-     if(anchor||!line.trim())continue
-     if(code){block.append(el('p','line',line));continue}
-     if(level){
-       // task log writes dated sections. A response can itself end with
-       // another heading (for example a list of references).
-       const journal=(level===2||level===3)&&/^(\d{4}-\d\d-\d\dT\S+|\d+ 月 \d+ 日)/.exec(line)
-       if(level===2||journal){
-         block=el('section','turn')
-         if(journal)block.dataset.record=journal[1]
-         host.append(block)
-       }
-       block.append(el(level===1?'h2':'h3','',line))
-       continue
-     }
-     const row=el(line.startsWith('>')?'blockquote':'p','line')
-     const text=line.replace(/^> ?/,'')
-     let end=0
-     for(const m of text.matchAll(/\*\*(.+?)\*\*|\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g)){
-       row.append(text.slice(end,m.index))
-       if(m[1])row.append(el('b','',m[1]))
-       else row.append(button(m[2],()=>preview(d.pid,m[3].replace(/^<|>$/g,''),d.name)))
-       end=m.index+m[0].length
-     }
-     row.append(text.slice(end));block.append(row)
-   }
- }
  async function readDraft(host,doc){
    const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
    host.replaceChildren()
    if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
-   story(host,draft)
+   await story(host,draft)
  }
  // Keep the author's order across channels. Expand an explicit board reference
  // where it was cited. Never infer which response belongs to a prompt by time.
@@ -536,7 +473,11 @@ module.exports=function mount(root,api){
        group.append(main)
        await readDraft(main,current).catch(e=>{main.textContent=e.message})
      }else{
-       if(a.body)group.append(el('div','line',[...markdownLines(a.body)].filter(r=>!r.anchor).map(r=>r.line).join('\n')))
+       if(a.body){
+         const body=el('div')
+         group.append(body)
+         await story(body,{kind:'md',text:a.body,pid:contributors[0].drafts.at(-1)?.pid})
+       }
        if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
        group.append(el('p','quiet','作者尚未关联独立稿。'))
      }
@@ -552,7 +493,13 @@ module.exports=function mount(root,api){
        for(const {snapshot,result,file} of c.stages){
          fold(part,result,async text=>{
            const saved=await api.ask('intent',{...source,snapshot})
-           text.replaceChildren(el('small','',file),el('div','line',saved.text))
+           text.replaceChildren(el('small','',file))
+           const content=el('div')
+           text.append(content)
+           if(/\.(?:md|markdown)$/i.test(file)){
+             const known=[...c.drafts].at(-1)?.pid
+             await story(content,{kind:'md',text:saved.text,pid:known})
+           }else content.append(el('div','line',saved.text))
          })
        }
      })
@@ -645,7 +592,7 @@ module.exports=function mount(root,api){
      view.body.append(el('p','','原入口已迁移。请外开原版，保留配套文件的相对位置。'),el('p','line',decodeURI(d.url)))
      return
    }
-   if(d.kind==='md')markdown(view.body,d,scope)
+   if(d.kind==='md')await api.read(view.body,d,scope,reading)
    else if(d.kind==='txt')view.body.append(el('pre','',d.text))
    else if(d.kind==='url')view.body.append(button('在浏览器打开 '+d.url,launch))
    else if(d.kind==='pdf')view.body.append(el('p','line','请从上方打开 PDF'))
@@ -712,14 +659,45 @@ module.exports=function mount(root,api){
    }}
    box.append(raw);c.append(box)
  }
+ function status(p){
+   if(p.error)return '不可读'
+   if(p.presence==='ended_error')return '异常结束'
+   if(p.presence==='active')return '活跃'
+   if(p.presence==='sleeping')return p.tasks.some(t=>t.waiting)?'休眠 · 等待':'休眠'
+   return '暂无记录'
+ }
+ // Keep idle people without work off the canvas. They remain searchable in
+ // Members, including the outcome of an interrupted session.
+ function onCanvas(p){
+   return p.tasks.length>0||p.presence==='active'||Boolean(p.error)||pinned.has(p.id)
+ }
+ function signature(p){return JSON.stringify([p,open.has(p.id)])}
+ function presence(changes){
+   let membershipChanged=false
+   for(const p of people){
+     if(!Object.hasOwn(changes,p.id))continue
+     const before=onCanvas(p)
+     p.presence=changes[p.id]
+     if(before!==onCanvas(p))membershipChanged=true
+     const card=cards.get(p.id)
+     if(card){
+       card.node.querySelector('.identity small').textContent=status(p)
+       card.signature=signature(p)
+     }
+   }
+   for(const label of panel.querySelectorAll('[data-person-state]')){
+     const person=people.find(p=>p.id===label.dataset.personState)
+     if(person)label.textContent=' · '+status(person)
+   }
+   if(membershipChanged)render()
+ }
  function person(p){
    const node=el('section','node'),main=el('div','main'),art=el('div','art'),content=el('div')
    art.innerHTML=api.cat(p.staff)
    const identity=el('div','identity'),label=el('span')
    const role=[p.pid||'System',p.role].filter(Boolean).join(' · ')
    label.append(el('b','',p.staff),el('i','role',role));label.title=role
-   const state=p.error?'不可读':p.presence==='active'?'活跃':p.presence==='sleeping'?(p.tasks.some(t=>t.waiting)?'休眠 · 等待':'休眠'):'未自报'
-   identity.append(label,el('small','',state))
+   identity.append(label,el('small','',status(p)))
    const focus=p.tasks.find(t=>t.id===p.focus)
    const title=el('h2','',focus?.title.replace(/^claim: /,'')||(p.tasks.length===1?p.tasks[0].title.replace(/^claim: /,''):p.tasks.length?p.tasks.length+' 项未完 · 未指定焦点':'暂无未完事项'))
    title.title=title.textContent
@@ -837,7 +815,7 @@ module.exports=function mount(root,api){
    paths()
  }
  function render(){
-   const docs=new Map(),active=people.filter(p=>p.tasks.length||p.presence==='active'||p.error||pinned.has(p.id))
+   const docs=new Map(),active=people.filter(onCanvas)
    const cols=Math.min(3,Math.max(1,Math.floor(stage.clientWidth/440)))
    const measure=[]
    graph=[]
@@ -902,7 +880,7 @@ module.exports=function mount(root,api){
      else scene.append(node)
      cards.set(id,{node,x:left,y:upper,baseY:upper,label,signature:index,anchor:node.classList.contains('work')?node.offsetHeight/2:107})
    }
-   for(const p of active)put(p.id,person(p),p.staff,JSON.stringify([p,open.has(p.id)]))
+   for(const p of active)put(p.id,person(p),p.staff,signature(p))
    for(const [id,d] of docs){
      const node=el('section','node work')
      const label=[...d.people].join(' · ')
@@ -989,5 +967,5 @@ module.exports=function mount(root,api){
    if(e.key==='Escape')close()
    if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
  }
- return {update,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,presence,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
 }

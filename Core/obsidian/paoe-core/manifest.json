@@ -1,7 +1,7 @@
 {
   "id": "paoe-core",
   "name": "PAOE 主体",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "minAppVersion": "1.8.0",
   "description": "在这个库登记项目与工位，沿原会话收发消息、唤醒同事，接回共同经历。",
   "author": "PAOE",

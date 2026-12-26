@@ -122,7 +122,9 @@ test('failed or interrupted work and STOP do not release the queue', async () =>
     await h.request()
     if (kind === 'completed') h.fixture.stopFile = true
     await h.hooks.get('session/event')(h.agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind } } })
-    assert.deepEqual(h.fixture.presence.map(row => row[0]), ['active'])
+    const [start] = h.fixture.presence
+    const failed = ['aborted', 'interrupted', 'error'].includes(kind)
+    assert.deepEqual(h.fixture.presence, failed ? [start, ['ended_error', start[1]]] : [start])
   }
 })
 

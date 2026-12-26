@@ -1,4 +1,4 @@
-const {Plugin,ItemView}=require('obsidian')
+const {Plugin,ItemView,Component,MarkdownRenderer}=require('obsidian')
 const fs=require('fs'), path=require('path')
 const {shell}=require('electron')
 const id='system-board'
@@ -21,46 +21,6 @@ function writeHighlight(file,value){
     try{fs.unlinkSync(temp)}catch(_){}
     throw e
   }
-}
-
-// Watch only while visible. A directory notification names the affected home;
-// it is not a request to reload every vault.
-function watch(snapshot,dir,refresh,issue){
-  const watchers=[],queue=new Set()
-  let timer,full=false,geometry=false,signal=false
-  function invalidate(who){
-    if(who===null) full=true
-    else if(who==='geometry') geometry=true
-    else if(who==='signal') signal=true
-    else queue.add(who)
-    if(!timer)timer=setTimeout(()=>{
-      timer=null
-      const changed=full?null:[...queue]
-      const viewOnly=!full&&!queue.size
-      const onlyLayout=viewOnly&&geometry,onlyHighlight=viewOnly&&signal
-      full=false;geometry=false;signal=false;queue.clear()
-      refresh(changed,onlyLayout,onlyHighlight)
-    },90)
-  }
-  function on(folder,fn){
-    try{
-      const w=fs.watch(folder,{persistent:false},(_,name)=>fn(name))
-      w.on('error',e=>issue(e.message))
-      watchers.push(w)
-    }catch(e){issue(e.message)}
-  }
-  on(dir,n=>{
-    if(n==='layout.json')invalidate('geometry')
-    else if(n==='highlight.json')invalidate('signal')
-  })
-  on(snapshot.registration,n=>{if(!n||n.endsWith('.json'))invalidate(null)})
-  for(const root of Object.values(snapshot.roots)){
-    if(fs.existsSync(root))on(root,n=>{if(!n||n==='TEAM.md'||n==='Workstations')invalidate(null)})
-  }
-  for(const [home,file] of Object.entries(snapshot.watch)){
-    on(path.dirname(file),n=>{if(!n||n==='TODO.md')invalidate(home)})
-  }
-  return ()=>{clearTimeout(timer);for(const w of watchers)w.close()}
 }
 
 // Use the vault root explicitly. A missing note must not create a second memory.
@@ -125,6 +85,13 @@ class SystemView extends ItemView{
     const doc=host.ownerDocument,win=doc.defaultView
     const stateDir=path.join(core.data,'runtime','system-board')
     const highlightFile=path.join(stateDir,'highlight.json')
+    // The board keeps static text and its own link handlers. Do not keep
+    // the renderer or its event subscriptions alive when the user moves on.
+    const renderMarkdown=async(markdown,target)=>{
+      const part=this.addChild(new Component())
+      try{await MarkdownRenderer.render(this.app,markdown,target,'',part)}
+      finally{this.removeChild(part)}
+    }
     const styles=doc.createElement('style')
     styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
     root.append(styles)
@@ -145,7 +112,7 @@ class SystemView extends ItemView{
       if(op==='cat_post')value={...value,url:requireCat()}
       return current.ask(op,value)
     }
-    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,
+    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,renderMarkdown,read:load('reading.js'),
       // Only the reader returns a checked local file, never take a path from an HTML frame.
       mediaBytes:file=>fs.promises.readFile(file),
       methods:()=>{
@@ -165,6 +132,16 @@ class SystemView extends ItemView{
       const target=pendingFocus
       pendingFocus=null
       try{board.focusTarget(target)}catch(e){report(e)}
+    }
+    async function updatePresence(rebind){
+      const session=epoch
+      if(!current)return
+      try{
+        // The same reader serializes note and host events. A disposed view
+        // cannot apply its last result to the next one.
+        const changes=await current.ask('presence',rebind)
+        if(session===epoch&&Object.keys(changes).length)board.presence(changes)
+      }catch(e){if(session===epoch)report(e)}
     }
     async function refresh(changed,onlyLayout=false,onlyHighlight=false){
       const session=epoch
@@ -189,7 +166,8 @@ class SystemView extends ItemView{
         flushFocus()
         if(changed===null){
           unwatch?.()
-          unwatch=watch(snap,stateDir,refresh,report)
+          unwatch=start.watch(snap,stateDir,refresh,updatePresence,report)
+          updatePresence(true)
           // Reconcile files touched while attaching the initial watchers.
           board.highlight(readHighlight(highlightFile))
           const recent=Object.entries(snap.watch).filter(([,file])=>{
