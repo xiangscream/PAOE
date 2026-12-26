@@ -1,0 +1,50 @@
+// Exercise the same module as the desktop view in a disposable home.
+const assert=require('node:assert/strict')
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const {spawnSync}=require('node:child_process')
+
+function write(name,body){
+  const file=path.resolve(name)
+  fs.mkdirSync(path.dirname(file),{recursive:true})
+  fs.writeFileSync(file,body)
+}
+
+async function exercise(){
+  assert.equal(os.homedir(),process.cwd())
+  const plugin=process.env.BOARD_PLUGIN||path.join(__dirname,'../../obsidian/system-board')
+  const {methods,registeredTools}=require(path.resolve(plugin,'methods.mjs'))
+  write('.paos/installation.json',JSON.stringify({library_roots_config:path.resolve('roots.json')}))
+  write('roots.json',JSON.stringify({
+    skill_root:path.resolve('skill'),workflow_root:path.resolve('workflow'),tool_catalog:path.resolve('local.md')
+  }))
+  write('workflow/Workflow流程库.md','| 任务场景 | 首选入口与关键阶段直达 |\n| **WF-01** | [走查](Workflows/wf-check.md) |')
+  write('workflow/Workflows/wf-check.md','---\nid: wf-check\nstatus: active\n---\n走查步骤')
+  write('skill/Skill技能库.md','## 现行 active Skill\n- [校对](proof/校对.md)')
+  write('skill/proof/校对.md','[打开](SKILL.md)')
+  write('skill/proof/SKILL.md','---\nid: proof\nstatus: active\n---\n校对步骤')
+  write('tool/Tool工具库.md','| 当前想做什么 | 工具说明页 |\n| 看原件 | [查看](view.md) |')
+  write('tool/view.md','工具用法')
+  write('local.md','本机登记')
+  for(const [kind,expected] of [['workflow','走查步骤'],['skill','校对步骤'],['tool','工具用法']]){
+    const rows=await methods(kind)
+    assert.equal(rows.length,1)
+    assert.equal(await rows[0].original(),expected)
+  }
+  assert.equal((await registeredTools()).body,'本机登记')
+  write('skill/proof/SKILL.md','---\nid: proof\nstatus: retired\n---\n旧稿')
+  await assert.rejects((await methods('skill'))[0].original(),/已归档/)
+  console.log('PASS plugin-local workflow, skill, tool, local catalog and retirement')
+}
+
+if(process.argv[2]==='--fixture'){
+  exercise().catch(error=>{console.error(error);process.exitCode=1})
+}else{
+  const tmp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'board-methods-'))
+  try{
+    const result=spawnSync(process.execPath,[__filename,'--fixture'],{
+      cwd:tmp,stdio:'inherit',env:{...process.env,HOME:tmp,USERPROFILE:tmp}
+    })
+    if(result.error)throw result.error
+    assert.equal(result.status,0)
+  }finally{fs.rmSync(tmp,{recursive:true})}
+}

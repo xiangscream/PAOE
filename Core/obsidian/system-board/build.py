@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 RUNTIME = (
     'manifest.json', 'main.js', 'worker.js', 'canvas.js', 'opinion.js',
     'cat.js', 'open.js', 'style.css', 'card.css', 'reader.py', 'feedback.py',
-    'board_signals.py', 'layout.py',
+    'board_signals.py', 'layout.py', 'methods.mjs',
 )
 
 

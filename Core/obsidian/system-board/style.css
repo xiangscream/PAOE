@@ -102,7 +102,8 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .alert:empty{display:none}
 @container (max-width:700px){header,footer{gap:3px;padding:4px 8px}nav{gap:0}button{padding:0 5px}.panel.wide{width:100%}.hint{display:none}.panel article{padding:12px}.panel .reading>.comment{margin:16px 12px 20px}}
 .comment{margin:20px 0;border-top:2px solid #171717}
-.comment input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
+.cat-notice{margin:8px 0;font-size:13px}
+:is(.cat-notice,.comment) input[type=checkbox]{width:auto;margin:0;accent-color:#171717}
 .comment .row{flex-wrap:wrap;gap:6px;justify-content:flex-end;margin:10px 0}
 .comment textarea{margin-top:8px}
 .comment .primary{background:#171717;color:white}

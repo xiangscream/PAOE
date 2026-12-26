@@ -9,8 +9,7 @@ import unittest
 from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(CORE / "tests/board"))
-from verify import fixture
+from vault_fixture import fixture
 sys.path.insert(0, str(CORE / "obsidian/system-board"))
 
 

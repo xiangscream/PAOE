@@ -271,12 +271,17 @@ module.exports=function mount(root,api){
      const key='paoe.system.cat.'+room.id
      const draft=JSON.parse(api.legacy.getItem(key)||'{}')
      const body=el('textarea'),log=el('div'),status=el('div','line'),quote=el('div','row')
+     const notice=el('label','row cat-notice'),notify=el('input')
+     notify.type='checkbox'
+     notice.append(notify,'同时提醒房内参与者')
      body.value=draft.body||'';body.placeholder='在当前房间继续讨论…'
      let pending=draft.id||'',reply=draft.reply||''
      function save(){
        if(body.value||pending||reply)api.legacy.setItem(key,JSON.stringify({body:body.value,id:pending,reply}))
        else api.legacy.removeItem(key)
        body.readOnly=!!pending;send.disabled=!!pending||!body.value.trim()
+       notify.disabled=!!pending
+       send.textContent=notify.checked?'发送并提醒房内参与者':'发送到原房间 · 不提醒'
        quote.replaceChildren()
        if(reply){
          quote.append('回复 '+reply)
@@ -302,16 +307,20 @@ module.exports=function mount(root,api){
        }
        save()
      }
-     const send=button('发送到原房间 · 不提醒',async()=>{
+     const send=button('',async()=>{
        if(pending||!body.value.trim())return
+       // Reminder consent applies to one send only, never to a restored draft.
+       const remind=notify.checked
+       notify.checked=false
        pending='board-'+win.crypto.randomUUID().replaceAll('-','')
        save()
        status.textContent='核对原号 '+pending
-       await api.ask('cat_post',{id:pending,room:room.id,body:body.value,reply})
+       await api.ask('cat_post',{id:pending,room:room.id,body:body.value,reply,notify:remind})
        await read()
      })
      body.oninput=save
-     thread.body.append(button('刷新原房',read),log,quote,body,send,status)
+     notify.onchange=save
+     thread.body.append(button('刷新原房',read),log,quote,body,notice,send,status)
      save();await read()
    }))
  }

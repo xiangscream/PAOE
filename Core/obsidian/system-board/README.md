@@ -1,6 +1,6 @@
 # System 画板 · 隔离试用
 
-从 System 的命令面板选择「打开 System 画板」。默认展示有未完工作的成员、明确的分工和等待、任务填过的成果。团队里能找到未上板的人。点「展开 TODO」在原位读任务和等待，点「完整 TODO 原文」才取整份。点分工定位到那个人，查看不会替本人切换焦点。在 Markdown、TXT 正文或成员 TODO 上划选文字，按 Ctrl+C 复制。拖猫或卡片空白处移动节点。拖动画布留白平移，Ctrl 加滚轮缩放，F 全览，Ctrl 点头像多选。点成果读原稿，点「本次交付」看阶段材料。点 CAT 回到原房。消息下可选「回复」，发送到原房间，当前入口不提醒成员。读回原消息号才能确认已发送。结果不明时点「刷新原房」，保留原号等待核对。
+从 System 的命令面板选择「打开 System 画板」。默认展示有未完工作的成员、明确的分工和等待、任务填过的成果。团队里能找到未上板的人。点「展开 TODO」在原位读任务和等待，点「完整 TODO 原文」才取整份。点分工定位到那个人，查看不会替本人切换焦点。在 Markdown、TXT 正文或成员 TODO 上划选文字，按 Ctrl+C 复制。拖猫或卡片空白处移动节点。拖动画布留白平移，Ctrl 加滚轮缩放，F 全览，Ctrl 点头像多选。点成果读原稿，点「本次交付」看阶段材料。点 CAT 回到原房。消息下可选「回复」，默认静默发送。要提醒房内参与者，勾选「同时提醒房内参与者」，再点「发送并提醒房内参与者」。勾选只对本次发送生效，输入 @工号不会自动开启提醒。读回原消息号才能确认已发送。结果不明时点「刷新原房」，保留原号等待核对。
 
 ## 从项目直达任务
 
@@ -54,7 +54,7 @@ python -B board_signals.py read --since "2026-12-22T09:00:00+08:00"
 
 ## 负责试装的人
 
-在仓库根运行 `python -B -X utf8 Core/obsidian/system-board/build.py dist`。生成的 ZIP 只有一个 `system-board/` 目录，内含 13 个运行文件。它需要桌面 Obsidian、Python、已登记的 System 库和配套的 PAOE Core。方法选择器使用 System 库的 `Core/obsidian/board/methods.mjs`。无需安装试点插件。
+在仓库根运行 `python -B -X utf8 Core/obsidian/system-board/build.py dist`。生成的 ZIP 只有一个 `system-board/` 目录，内含 14 个运行文件，包括方法选择器 `methods.mjs`。它需要桌面 Obsidian、Python、已登记的 System 库和配套的 PAOE Core。无需旧项目插件、网页服务或试点插件。
 
 先在副本关闭插件，备份旧运行文件。将 ZIP 解压到该库的插件目录，原位覆盖同名运行文件，保留 `layout.json`、`highlight.json`、旧版映射和本机存储。重启测试窗口，核对已有位置、草稿与原号回执。回退时恢复原配套版本的程序，保留新增的业务原件和本机记录。
 
@@ -80,6 +80,7 @@ python -B board_signals.py read --since "2026-12-22T09:00:00+08:00"
 ```powershell
 python -B -X utf8 -m unittest discover -s Core/tests/system-board -p "test*.py"
 node Core/tests/system-board/open.cjs
+node Core/tests/system-board/methods.cjs
 python -B -X utf8 Core/tests/system-board/interaction.py
 ```
 

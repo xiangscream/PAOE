@@ -7,8 +7,7 @@ from playwright.sync_api import sync_playwright,expect
 
 core=Path(__file__).resolve().parents[2]
 board=Path(os.environ.get('BOARD_PLUGIN',core/'obsidian/system-board')).resolve()
-sys.path.insert(0,str(core/'tests/board'))
-from verify import fixture,member as write_member,save
+from vault_fixture import fixture,member as write_member,save
 sys.path.insert(0,str(board))
 
 def capture(page,name):
@@ -62,11 +61,14 @@ def run(root,browser):
     p.goto(host.as_uri())
     lost=[]
     messages=[dict(seq=1,id='m1',body='讨论原话',sender_id='S901')]
+    reminders=[]
     def ask(op,value=None):
         if op=='cat':return dict(messages=messages) if value else dict(rooms=[dict(title='演练',message_count=1,id='room-test')])
         if op=='cat_post':
-            assert value['room']=='room-test' and value['reply']=='m1'
-            messages.append(dict(seq=2,id=value['id'],body=value['body'],sender_id='human'))
+            assert value['room']=='room-test'
+            assert value['reply']==('m1' if not reminders else '')
+            reminders.append(value['notify'])
+            messages.append(dict(seq=len(messages)+1,id=value['id'],body=value['body'],sender_id='human'))
             return dict(ok=True)
         if op=='feedback' and value['text'] in ('投递前中断','提醒前中断'):
             from unittest.mock import patch
@@ -419,7 +421,36 @@ def run(root,browser):
     p.locator('.panel textarea').fill('回复原消息')
     p.get_by_text('发送到原房间 · 不提醒',exact=True).click()
     expect(p.locator('.panel')).to_contain_text('已在原房间读到第 2 条')
-    assert len(messages)==2
+    assert reminders==[False]
+    notify=p.get_by_label('同时提醒房内参与者')
+    notify.check()
+    p.locator('.panel textarea').fill('本条需要接手')
+    p.get_by_text('发送并提醒房内参与者',exact=True).click()
+    expect(p.locator('.panel')).to_contain_text('已在原房间读到第 3 条')
+    expect(notify).not_to_be_checked()
+    p.locator('.panel textarea').fill('@S901 只作记录')
+    p.get_by_text('发送到原房间 · 不提醒',exact=True).click()
+    expect(p.locator('.panel')).to_contain_text('已在原房间读到第 4 条')
+    assert reminders==[False,True,False]
+    p.get_by_text('关闭',exact=True).click()
+    # Legacy items are still readable with no project UI installed.
+    p.evaluate("""()=>{
+        localStorage.setItem('poe.cat.draft.old-room','未发的讨论')
+        localStorage.setItem('poe.collab.2101','原协作草稿')
+        localStorage.setItem('paoe-board-readonly:2101:receipts:old','旧单回执')
+    }""")
+    save(root/'项目 2101/.obsidian/plugins/paoe-board-readonly/data.json',{'publications':'Works/show'})
+    p.get_by_text('旧版记录',exact=True).click()
+    p.get_by_text('CAT 草稿 · old-room',exact=True).click()
+    expect(p.get_by_text('未发的讨论',exact=True)).to_be_visible()
+    p.get_by_text('2101',exact=True).click()
+    for key,body in [('poe.collab.2101','原协作草稿'),('paoe-board-readonly:2101:receipts:old','旧单回执')]:
+        p.get_by_text(key,exact=True).click()
+        expect(p.get_by_text(body,exact=True)).to_be_visible()
+    p.get_by_text('查看历史展示',exact=True).first.click()
+    expect(p.locator('.panel')).to_contain_text('范围待核')
+    assert len(messages)==4
+    print('PASS CAT opt-in only, legacy draft, collaboration, receipt and historical publication')
     # The author's two results used to share the center of the teammate link.
     p.get_by_text('关闭',exact=True).click()
     person.locator('button[aria-expanded=true]').click()

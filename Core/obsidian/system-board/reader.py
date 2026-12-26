@@ -394,7 +394,8 @@ class Reader:
         if post:
             if not post['body'].strip() or not room:
                 raise ValueError('请填写消息并指定原房间')
-            args=['send',room,'--from','human','--body','-','--message-id',post['id'],'--no-notify']
+            reminder='--notify' if post.get('notify') is True else '--no-notify'
+            args=['send',room,'--from','human','--body','-','--message-id',post['id'],reminder]
             if post.get('reply'):
                 args+=['--reply-to',post['reply']]
         p=subprocess.run([sys.executable,'-B','-X','utf8',str(SCRIPTS/'paos.py'),

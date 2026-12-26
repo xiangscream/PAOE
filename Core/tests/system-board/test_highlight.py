@@ -333,7 +333,7 @@ class HighlightTests(unittest.TestCase):
                     if(base==='cat.js')return ()=>''
                     if(base==='opinion.js')return ()=>{}
                     if(base==='open.js')return ()=>({})
-                    if(base==='methods.mjs')return {}
+                    if(name===highlightDir()+'/methods.mjs')return {local:true}
                     throw Error('unexpected require '+name)
                   }
                   window.process={pid:4242}
@@ -368,6 +368,7 @@ class HighlightTests(unittest.TestCase):
                   window.resizeBoard()
                   await sleep(100)
                   const report={}
+                  report.localMethods=apiRef.methods().local
                   report.focus=[beforeReveal,state.target,active[0]===boardLeaf]
                   app.vault.getAbstractFileByPath=name=>null
                   try{await apiRef.memory()}catch(e){report.missing=e.message}
@@ -405,6 +406,7 @@ class HighlightTests(unittest.TestCase):
                   return report
                 }""", main_script)
                 self.assertEqual(result['initialUpdates'], 1, result)
+                self.assertTrue(result['localMethods'])
                 self.assertEqual(result['focus'], [0,'S901/copy',True])
                 self.assertEqual(result['memory'], [1,'记忆.md',True])
                 self.assertIn('未找到',result['missing'])

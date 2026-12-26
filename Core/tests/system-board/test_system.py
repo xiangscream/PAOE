@@ -7,8 +7,7 @@ import unittest
 from pathlib import Path
 
 CORE=Path(__file__).resolve().parents[2]
-sys.path.insert(0,str(CORE/'tests/board'))
-from verify import fixture
+from vault_fixture import fixture
 sys.path.insert(0,str(CORE/'obsidian/system-board'))
 
 
@@ -476,6 +475,9 @@ class SystemBoard(unittest.TestCase):
             args=call.call_args.args[0]
             self.assertEqual(args[-10:],['room-test','--from','human','--body','-','--message-id','board-test','--no-notify','--reply-to','msg'][-10:])
             self.assertEqual(call.call_args.kwargs['input'],'@local\n中文')
+            self.reader.request('cat_post',dict(room='room-test',body='请接续',id='board-opt-in',notify=True))
+            self.assertEqual(call.call_args.args[0][-1],'--notify')
+            self.assertEqual(call.call_args.kwargs['input'],'请接续')
 
 if __name__=='__main__':
     unittest.main()
