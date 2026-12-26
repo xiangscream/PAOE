@@ -15,6 +15,9 @@ import release
 # Pin required behaviours by name. Discovery alone can silently lose a test
 # when a file disappears. A skip cannot satisfy a release promise.
 REQUIRED = (
+    "test_dsh_wake_receiver.DshWakeReceiverTests.test_chinese_space_path_auth_stop_and_duplicate_request_id",
+    "test_dsh_wake_receiver.DshWakeReceiverTests.test_unbound_session_and_port_reclamation_on_unload",
+    "test_dsh_wake_receiver.DshWakeReceiverTests.test_non_loopback_host_rejected",
     "test_default_completion_cleanup.DefaultCompletionTests.test_five_claimed_letters_only_finish_the_named_source",
     "test_phase_stage.StageCliTests.test_stage_keeps_main_plan_artifact_and_parallel_export",
     "test_phase_stage.StageCliTests.test_interruption_before_todo_keeps_reservation_for_identical_retry",
@@ -117,6 +120,12 @@ def check_plugins(path: Path, version: str):
         if (core / 'VERSION').read_text().strip() != version:
             raise ValueError('Wrong bundled version')
         source = core / 'Core/code/paoe'
+        # The host loads the exported adapter files, not the source test tree.
+        adapter = source / 'adapters/dsh-wake'
+        package = json.loads((adapter / 'package.json').read_bytes())
+        for pattern in package['files']:
+            if not any(p.is_file() for p in adapter.glob(pattern)):
+                raise ValueError('Missing DSH receiver file: ' + pattern)
         descriptor = root / 'installation.json'
         workspace = root / '工作区'
         env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
