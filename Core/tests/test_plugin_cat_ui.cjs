@@ -275,13 +275,13 @@ function loadPluginModule() {
 
 function makeApi(workspace, options = {}) {
   const api = {
-    vault: 'C:/fake/vault',
-    plugins: 'C:/fake/vault/.obsidian/plugins',
-    dir: 'C:/fake/vault/.obsidian/plugins/paoe-core',
-    python: 'C:/fake/python.exe',
-    installation: 'C:/fake/.paos/installation.json',
-    source: 'C:/fake/.paos',
-    data: 'C:/fake/.paos/data',
+    vault: '/fixture/vault',
+    plugins: '/fixture/vault/.obsidian/plugins',
+    dir: '/fixture/vault/.obsidian/plugins/paoe-core',
+    python: '/fixture/python.exe',
+    installation: '/fixture/.paos/installation.json',
+    source: '/fixture/.paos',
+    data: '/fixture/.paos/data',
     catUrl: options.catUrl === undefined ? 'http://127.0.0.1:19999' : options.catUrl,
     calls: [],
     manageCalls: [],
