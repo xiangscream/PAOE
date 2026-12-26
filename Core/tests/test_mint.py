@@ -374,7 +374,8 @@ class MintTests(unittest.TestCase):
 
     def test_unbound_reminders_exclude_closed_tasks_and_body(self):
         from paos_content import db_path
-        self.put([dict(id='RUN', title='Review', state='waiting', waiting='Reply', body='private draft'),
+        self.put([dict(id='RUN', title='Review', state='waiting', waiting='Reply', body='private draft',
+                       source_refs=['mail:private-id','assign:other/T2']),
                   dict(id='OLD', title='Done', state='done', result='finished')])
         self.point()
         path = self.path / 'TODO.md'
@@ -392,6 +393,7 @@ class MintTests(unittest.TestCase):
         self.assertEqual(set(task), {'id','title','state','waiting','source_refs','checkpoints','notify_after'})
         self.assertEqual(task['checkpoints'][0]['id'], 'P1')
         self.assertNotIn('private draft', str(result))
+        self.assertEqual(task['source_refs'], ['assign:other/T2'])
         self.assertEqual(result['deferred'], [])
         self.assertEqual(result['sleep_mail_pending'], [])
         self.assertEqual(database.exists(), existed)

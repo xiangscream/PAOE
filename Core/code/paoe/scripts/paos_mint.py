@@ -138,9 +138,16 @@ def reminder_status(installation, data, home):
 
     who = home['home_id']
     doc = home_todo(home)
-    fields = ('id', 'title', 'state', 'waiting', 'source_refs', 'checkpoints', 'notify_after')
-    tasks = [{field: task[field] for field in fields} for task in doc['tasks']
-             if task['state'] not in {'done', 'cancelled'}]
+    fields = ('id', 'title', 'state', 'waiting', 'checkpoints', 'notify_after')
+    tasks = []
+    for task in doc['tasks']:
+        if task['state'] in {'done', 'cancelled'}:
+            continue
+        # Send only explicit dependencies. Years of mail references are not
+        # needed to choose a task or decide whether a reminder is still due.
+        item = {field: task[field] for field in fields}
+        item['source_refs'] = [ref for ref in task['source_refs'] if ref.startswith(('wait-for:', 'assign:'))]
+        tasks.append(item)
     ids = [ref[5:] for ref in doc['current']['context_refs'] if ref.startswith('task:')]
     focus = next((task['id'] for task in tasks if ids == [task['id']]), '')
     target = registered_target(installation, home) or {}
