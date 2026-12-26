@@ -46,16 +46,8 @@ function projectHomes(detected) {
       if (value && !homes[value]) homes[value] = String(project);
     }
   }
+  if (detected?.rooter) homes[detected.rooter] = 'rooter';
   return homes;
-}
-
-function projectForHome(detected, home) {
-  const projects = detected && detected.projects && typeof detected.projects === 'object'
-    ? detected.projects : {};
-  for (const [project, item] of Object.entries(projects)) {
-    if (Array.isArray(item && item.homes) && item.homes.includes(home)) return String(project);
-  }
-  return '';
 }
 
 function reminderReport(result, project, home) {
@@ -238,10 +230,12 @@ class MintPlugin extends Plugin {
     if (!project) {
       const detected = inventory && typeof inventory === 'object'
         ? inventory : await api.cli(['install', 'detect']);
-      project = projectForHome(detected, h);
+      project = projectHomes(detected)[h];
       if (!project) throw new Error(`已登记工位中没有 ${h}`);
     }
-    const result = await api.cli(['attention', 'show', project, h]);
+    const result = await api.cli(project === 'rooter'
+      ? ['attention', 'rooter-show']
+      : ['attention', 'show', project, h]);
     if (result && result.ok === false) throw new Error(result.error || '查询失败');
     return reminderReport(result, project, h);
   }

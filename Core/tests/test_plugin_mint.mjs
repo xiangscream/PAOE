@@ -165,6 +165,12 @@ await plugin.queryReminders('3002', 'S032');
 cliImpl = queryImpl;
 await assert.rejects(() => plugin.queryReminders('S999'), /已登记工位中没有 S999/);
 
+cliImpl = async args => {
+  assert.deepEqual(args, ['attention', 'rooter-show']);
+  return { ok:true, todo:{tasks:[]} };
+};
+await plugin.queryReminders('rooter-001', {projects:{}, rooter:'rooter-001'});
+
 let scheduleCall = null;
 cliImpl = async args => {
   scheduleCall = [...args];

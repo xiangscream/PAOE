@@ -41,13 +41,16 @@ module.exports = function settings(
     )
     return () => value.trim()
   }
-  function choice(el, label, items) {
+  function choice(el, label, items, changed) {
     let value = Object.keys(items)[0] || ''
     new Setting(el).setName(label).addDropdown((d) =>
       d
         .addOptions(items)
         .setValue(value)
-        .onChange((k) => (value = k)),
+        .onChange((k) => {
+          value = k
+          changed?.(value)
+        }),
     )
     return () => value
   }
@@ -260,15 +263,14 @@ module.exports = function settings(
     const options = {}
     for (const [id, p] of Object.entries(data.projects))
       for (const home of p.homes) options[home] = home + ' · ' + id
-    const all = [...Object.values(data.hosts).flatMap((x) => x.contacts), ...data.other]
-    for (const c of all) if (!options[c.home]) options[c.home] = c.home
+    if (data.rooter) options[data.rooter] = data.rooter + ' · 安装维护'
     return options
   }
   function projectOf(data, who) {
+    if (who === data.rooter) return 'rooter'
     for (const [id, project] of Object.entries(data.projects))
       if (project.homes.includes(who)) return id
-    // Rooter uses its registered installation address.
-    return 'rooter'
+    throw Error('这个工位没有对应的项目。')
   }
 
   function bind(owner, runtime) {
@@ -281,7 +283,7 @@ module.exports = function settings(
         })
       const known = data.hosts[runtime]?.contacts.map((c) => c.home) || []
       const choices = Object.fromEntries(
-        [...known, ...Object.keys(options)].map((k) => [k, options[k]]),
+        [...known, ...Object.keys(options)].filter((k) => options[k]).map((k) => [k, options[k]]),
       )
       const who = choice(el, '工位', choices)
       const status = new Setting(el).setName('原会话')
@@ -404,16 +406,15 @@ module.exports = function settings(
           view.close()
           return newHome(owner)
         })
-      const who = choice(el, '收件人', options)
+      const who = choice(el, '收件人', options, (id) => {
+        originBox.hidden = id !== data.rooter
+      })
+      const originBox = el.createDiv()
+      originBox.hidden = who() !== data.rooter
       const origins = Object.keys(data.projects)
-      const forRoot = Object.keys(options).some((id) => projectOf(data, id) === 'rooter')
       const origin =
-        forRoot && origins.length > 1
-          ? choice(
-              el,
-              '发给安装级工位时使用的项目',
-              Object.fromEntries(origins.map((id) => [id, id])),
-            )
+        data.rooter && origins.length > 1
+          ? choice(originBox, '关联项目', Object.fromEntries(origins.map((id) => [id, id])))
           : () => origins[0]
       const body = el.createEl('textarea', { placeholder: '直接写下想说的话。' })
       body.rows = 6

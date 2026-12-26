@@ -140,6 +140,7 @@ def detect_hosts(installation: Path, selected: list[str] | None = None) -> dict:
         ok=True,
         configured=descriptor["configured"],
         projects=projects,
+        rooter="rooter-001" if descriptor.get("rooter_home") else None,
         opencode_server=server_hint,
         dsh_receiver=str(
             Path(os.environ.get("DSH_HOME", Path.home() / ".dsh")) / "wake-receiver/receiver.json"
