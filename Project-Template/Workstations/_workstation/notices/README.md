@@ -7,23 +7,31 @@
 1. **了解体系**：读 [AGENTS](../../../AGENTS.md) 和 [ENTRY](../ENTRY.md)。System 管运行，Libraries 管方法，项目库管业务。
 2. **继承业务**：沿 [INDEX](../../../INDEX.md) 读原件与交接，确认目标、现状、未完事项；下一步写本人 TODO。
 3. **更新成员信息**：补 [TEAM](../../../TEAM.md) 本人职责、专长和工位入口；职责变化与 Coordinator 对齐。
-4. **按需接通宿主提醒**：空库启用 PAOE 主体（含唤醒）后，按本人实际使用的 Harness 接入；Mint、CAT、System 画板、Dot 桥按需启用，不要求预设账号、全部启用或私有服务。下方各 Harness 节保留为接入手册；未接入不影响 `task new/log/resume` 与普通消息直发。真实入职与验收仍按[使用与验收](#使用与验收)完成，但不要求强制认领。
+4. **按需接通宿主提醒**：空库启用 PAOE 主体（含唤醒）后，按本人实际使用的 Harness 接入；Mint、CAT、System 画板、Dot 桥按需启用，不要求预设账号、全部启用或私有服务。下方各 Harness 节保留为接入与旧工位兼容手册；未接入不影响 `task new/log/resume` 与普通消息直发。真实入职与验收仍按[使用与验收](#使用与验收)完成，但不要求强制认领。
+
+本页现在是 System/Project-Template 的共享入职与宿主接入手册；新工位只生成 ENTRY、TODO、mailbox 与共享收件选择，不复制本页到工位，也不逐席生成 `contact.py`、`CONTACT.md`、`STATUS.md`、`notices/README.md` 或四端脚本。旧工位已有这些文件暂时沿用。
 
 ## 代码
 
 | 文件 | 用途 |
 | --- | --- |
-| [antigravity.py](antigravity.py) | Windows App 注册、启用、核对本机接收器并绑定 |
-| [codex.py](codex.py) | Codex：绑定、准备接收器、查状态、单次提醒 |
-| [opencode.py](opencode.py) | OpenCode / OpenCode2：绑定原生服务、查状态、单次提醒 |
-| [dsh.py](dsh.py) | DSH：绑定固定 Session、查状态、单次提醒 |
-| [wake_entry.py](wake_entry.py) | 共用安装定位与本人工位校验，调用 Core |
+| [antigravity.py](antigravity.py) | 共享 Antigravity 接入脚本：支持 `--installation-file`、`--home`、`--session-id` |
+| [wake_entry.py](wake_entry.py) | 共享入口定位与身份校验；仅安装内共享路径可用 `--home` 指定已登记工位 |
+| [codex.py](codex.py) | 旧工位本地入口沿用；新工位用 PAOE 主体或 `paos wake` 系列 |
+| [opencode.py](opencode.py) | 旧工位本地入口沿用；新工位用 PAOE 主体或 `paos wake` 系列 |
+| [dsh.py](dsh.py) | 旧工位本地入口沿用；新工位用 PAOE 主体或 `paos wake` 系列 |
 
-新工位由 workstation init 配齐联系文件。本人在原会话核对身份后运行对应脚本。已有工位缺件时由维护人补齐缺失文件，保留本人记录。
+新工位由 PAOE 主体 GUI 登记工位、配置各端接入，并通过 `wake status`、`wake trigger` 或发消息直接处理，无需用户手写 JSON。需要外部授权收发时，从已安装主体运行共享 Contact 入口：
+
+```powershell
+python Core/code/paoe/scripts/paos_contact_entry.py --installation-file '<安装描述绝对路径>' --home '<本人S号>' status|prepare|send|notify ...
+```
 
 ## 配置与启动
 
-从本人工位目录执行。`PAOS_INSTALLATION_FILE` 指向 ENTRY 中的安装描述；也可在 `bind` / `status` 等子命令前加 `--installation-file "绝对路径"`。脚本从 Registry 确认本人身份，母版目录不可直接绑定。
+新工位不在本人工位生成 `notices/` 目录或私有脚本，不需要逐席配置私有 JSON。先按本页第 1 节使用 PAOE 主体接入实际宿主；旧工位已有的本地 `notices/*.py` 保留，继续按本节旧命令使用。共享 Antigravity 入口从安装 System/主体根执行；`--installation-file` 取 ENTRY 的安装描述，`--home` 填已登记的本人 S 号。
+
+以下 Codex / OpenCode / DSH 的本地 `notices/*.py` 与私有 JSON 步骤仅适用于旧工位已有本地脚本；新工位不要照抄，直接使用 PAOE 主体 GUI / `paos wake` 系列（`wake bind`、`wake status`、`wake trigger`）或共享 Antigravity 入口。
 
 ### Codex
 
@@ -82,10 +90,10 @@ python notices/dsh.py status
 
 #### 启用本人的 Sidecar 并绑定工位
 
-由有权配置本机的本人在 Windows App 原会话确认会话 ID。先核对当前工位、STOP 和历史绑定。保持 App 开启，从工位目录执行以下命令。安装描述取自 ENTRY。
+由有权配置本机的本人在 Windows App 原会话确认会话 ID。先核对当前工位、STOP 和历史绑定。保持 App 开启，从安装 System/主体根执行共享入口；旧工位已有本地 `notices/antigravity.py` 时也可沿原路径执行。安装描述取自 ENTRY。
 
 ```powershell
-python notices/antigravity.py --installation-file '<安装描述绝对路径>' --session-id '<本人 App 会话 UUID>'
+python Project-Template/Workstations/_workstation/notices/antigravity.py --installation-file '<安装描述绝对路径>' --home '<本人S号>' --session-id '<本人 App 会话 UUID>'
 ```
 
 脚本创建本人独立项目、空权限表和 Sidecar 配置，启用后等待宿主登记，核对唯一目标和回环监听，再通过正式绑定入口登记并回读当前绑定。若 15 秒内没有登记，先核宿主日志和配置。遇到旧会话、已停用、STOP 或登记冲突，交维护人确认。验收时只发一封新信。
@@ -142,7 +150,7 @@ print(matches[0][0])
 
 ## 使用与验收
 
-单次原生提醒：`python notices/codex.py wake --prompt "读取本人TODO并继续"`；OpenCode 换成 `opencode.py`，DSH 换成 `dsh.py`。这条命令只提醒，不保存 Mail；正式交接仍用 ENTRY 中的 `paos agent send`，已接入提醒时再按需加 `--remind`。普通消息无需任务号或先认领。
+单次原生提醒：新工位由 PAOE 主体或 `paos wake trigger <project> <agent> --prompt "读取本人TODO并继续"` 触发；旧工位沿用本地 `python notices/codex.py wake --prompt "读取本人TODO并继续"`（OpenCode 换成 `opencode.py`，DSH 换成 `dsh.py`）。这条命令只提醒，不保存 Mail；正式交接仍用 ENTRY 中的 `paos agent send`，已接入提醒时再按需加 `--remind`。普通消息无需任务号或先认领。
 
 各 Harness 均先核对原会话、STOP 与接收状态。Codex 核进程和应用连接，OpenCode 核服务及目标目录，DSH 核心跳，Antigravity 核独占目标及回环监听。未接入宿主提醒不影响 `task new/log/resume` 和普通消息直发。
 

@@ -19,9 +19,9 @@ project_id: "<project-id>"
 
 # Tasks
 
-- [ ] **ONBOARD** · 入职：按 notices/README.md 完成真实入职与验收，了解 PAOE、继承业务；宿主提醒按需接入
+- [ ] **ONBOARD** · 入职：按共享入职说明完成真实入职与验收，了解 PAOE、继承业务；宿主提醒按需接入
   - **Source refs:**
-    - notices/README.md#入职
+    - Project-Template/Workstations/_workstation/notices/README.md#入职
 
 ## T1
 - [ ] <本次要交付什么>

@@ -124,7 +124,7 @@ S号寻址和跨Project参数查安装 `agent send --help`。普通消息使用�
 
 正式入职或换Runtime时，通过正常 `wake bind` 一次补完整Contact。恢复沿原Home、Thread、模型和STOP，不重复绑定或复制同事凭据；配置缺项按同版帮助修准确登记。
 
-已配置 Codex 接收器的本人从原 Desktop 复工时，使用安装 CLI 的 `paos orient <project> <本人Sxxx> --resume`。安装级 Rooter 使用 `paos attention rooter-show --resume`。复工同时读取本人原件并准备接收器。只单独准备时，仍用 `paos wake prepare-current`。`receiver_preparation` 回告准备是否启动、复用或受阻。`paos wake status` 可核实际就绪，实际接续看本人读信。`orient --read` 和 `contact.py prepare` 供只读查询。
+已配置 Codex 接收器的本人从原 Desktop 复工时，使用安装 CLI 的 `paos orient <project> <本人Sxxx> --resume`。安装级 Rooter 使用 `paos attention rooter-show --resume`。复工同时读取本人原件并准备接收器。只单独准备时，仍用 `paos wake prepare-current`。`receiver_preparation` 回告准备是否启动、复用或受阻。`paos wake status` 可核实际就绪，实际接续看本人读信。`orient --read` 和共享 Contact 入口 `--home <本人Sxxx> prepare`（旧工位本地 `contact.py prepare`）供只读查询。
 
 正常准备会核本人进程实例、已鉴权接收器和其实际捕获的Desktop连接。同一有效连接复用；宿主连接已更换时，沿已确认本人的恢复路径处理。缺原环境、连接证明未知、外Thread或STOP按准确错误保留。失败只报告具体断点，不换身份或自动重试。
 
@@ -290,30 +290,31 @@ paos attention rooter-takeover <notice_id> \
 
 ### 工位 Contact 薄入口
 
-已登记并初始化的Home使用现有公开包装生成联系包。将下面两处占位值换成本人ENTRY中的安装描述和员工号 Sxxx；从Home、Project或System目录均可执行，不依赖源码工作目录。
+新工位不再逐席生成 `contact.py`、`CONTACT.md`、`STATUS.md` 或本地 notices 脚本。联系状态与外部授权收发统一走已安装主体的共享 Contact 入口；将下面占位值换成本人 ENTRY 的安装描述和员工号 `Sxxx`：
 
 ```powershell
 $contactInstallationFile = '<本人ENTRY中的安装描述绝对路径>'
 $contactInstallation = Get-Content -LiteralPath $contactInstallationFile -Raw -Encoding utf8 | ConvertFrom-Json
-$contactPackageScript = Join-Path $contactInstallation.source_root 'scripts/paos_contact_package.py'
-python -X utf8 -B $contactPackageScript '<本人Sxxx>' --installation-file $contactInstallationFile
+$contactEntryScript = Join-Path $contactInstallation.source_root 'scripts/paos_contact_entry.py'
+python -X utf8 -B $contactEntryScript --installation-file $contactInstallationFile --home '<本人Sxxx>' status
 ```
 
-此命令只创建缺失的公开文件，已有原生绑定和接收器状态保持。
+`--home` 必填，后接原 `status` / `prepare` / `send` / `notify` 参数与授权语义；读取 State 不创建绑定或改动 STOP。PAOE 主体 GUI 也可登记工位、配置各端并用 `wake status`、`wake trigger` 或发消息直接处理，无需用户手写 JSON。
 
-安装函数按“存在则保留、缺失才创建”处理，生成三份薄文件：
+旧工位已生成的 `contact.py`、`CONTACT.md`、`STATUS.md` 保留原样并继续按原入口使用。需要刷新旧生成联系包时才用现有包装入口：
 
-- `contact.py`：实际调用入口；
-- `CONTACT.md`：联系与恢复说明；
-- `STATUS.md`：最小工位导航/状态页。
+```powershell
+$contactPackageScript = Join-Path $contactInstallation.source_root 'scripts/paos_contact_package.py'
+python -X utf8 -B $contactPackageScript '<本人Sxxx>' --installation-file $contactInstallationFile --refresh-generated
+```
 
-已有同名文件不覆盖，已有人工内容不因安装而重写。三份文件都只落在准确 Home；Rooter 包不绑定 Project。它们调用安装 Source 中已有共享实现，不复制 driver、token、PID、native credential 或第二套规则。代码候选存在不等于真实 Home 已安装；实际安装、读回和采用仍以安装记录及真实结果为准。
+旧工位联系文件按“存在则保留、缺失才创建”维护，已有同名文件或人工内容不覆盖、不重写；Rooter 包不绑定 Project。它们调用安装 Source 中已有共享实现，不复制 driver、token、PID、native credential 或第二套规则。代码候选存在不等于真实 Home 已安装；实际安装、读回和采用仍以安装记录及真实结果为准。
 
-运行 `python <Home>/contact.py status` 读取准确 Home 的共享读面、联系状态与 `capabilities`。正常成员交接用 `paos agent send --remind`，单次手工提醒用 `paos wake trigger <project> <agent> --prompt <正文>`，回执带请求号。外部调用方继续用本工位 `contact.py send/notify` 和原授权，声明 `--remind` 时复用同一 Mail 来源的投递回执。普通外部 `send` 只持久投递。
+跨 Home 查询使用共享入口的 `--home <本人Sxxx> status` 读取共享读面、联系状态与 `capabilities`；旧工位仍可用本地 `python <Home>/contact.py status`。正常成员交接用 `paos agent send --remind`，单次手工提醒用 `paos wake trigger <project> <agent> --prompt <正文>`，回执带请求号。外部调用方用共享入口 `--home <本人Sxxx> send/notify` 或旧工位本地 `contact.py send/notify` 和原授权，声明 `--remind` 时复用同一 Mail 来源的投递回执；普通外部 `send` 只持久投递。
 
-安装采用时对旧生成联系包运行同一命令并加 `--refresh-generated`。匹配旧模版的脚本与说明更新，人工修改的文件留给工位所有者比对。逐项回读 `package.files`、`contact.py status` 和 `paos wake trigger --help`。读取与刷新阶段均无需发送提醒。
+旧工位刷新时逐项回读 `package.files`、本地 `contact.py status` 和 `paos wake trigger --help`；读取与刷新阶段均无需发送提醒。
 
-`STATUS.md` 只是稳定导航和读面入口，不是第二个 Current/TODO 或验收权威。需要真实事实时回到准确 Home 的 TODO、Notice、原输入、成果及共享 read service；页面显示来源、指纹、观察时点、恢复集合和过滤/缺失范围时，以这些原件为准。
+旧工位的 `STATUS.md` 只是稳定导航和读面入口，不是第二个 Current/TODO 或验收权威；新工位以共享 Contact 读面和准确 Home 原件为准。需要真实事实时回到准确 Home 的 TODO、Notice、原输入、成果及共享 read service；页面显示来源、指纹、观察时点、恢复集合和过滤/缺失范围时，以这些原件为准。
 
 ### 显式标读（Notice read）
 

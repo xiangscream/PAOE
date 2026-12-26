@@ -36,7 +36,7 @@ System 公共版本通过 GitHub 主仓库与固定 tag 同步；Libraries 使�
 
 ## 启用总画板
 
-新版本的发行是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用 PAOE 主体后，按主人实际使用的宿主接入；其他组件按需启用，CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务。
+新版本的发行是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用 PAOE 主体后，按主人实际使用的宿主接入；其他组件按需启用，CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务。新工位初始化只生成 `ENTRY.md`、`TODO.md`、`mailbox/` 与共享收件选择，不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有这些文件暂时沿用。
 
 工位保留自己的 TODO，项目保留 INDEX、TEAM 和作品。在 System 库启用[PAOE 主体与画板插件](../Core/obsidian/system-board/README.md)。不用画板也可以在原会话办信、交稿和继续工作；日常用 `task new/log/resume`，普通消息可直接发。
 

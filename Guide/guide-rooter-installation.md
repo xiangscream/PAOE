@@ -23,13 +23,13 @@ version: 19
 
 Rooter沿 Human 运行维护授权处理安装和跨项目机械问题。项目目标归 Coordinator，产品代码归原专业作者，成员维护自己的 Current。
 
-新版本的发行形态是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用主体后，按主人实际使用的宿主接入；CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务；维护时只处理实际启用项与已有原件。
+新版本的发行形态是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用主体后，按主人实际使用的宿主接入；CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务；维护时只处理实际启用项与已有原件。新工位不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有文件暂时沿用，联系查询与外部授权收发走主体共享 Contact 入口。
 
 ## 原入口恢复
 
 核固定Home、目标Project、安装入口、Contact与原会话。修准确的定位和可用条件，保留模型、STOP及既有结果。新的原生会话由Human按需建立，不为排障重造员工。
 
-Project员工用 `paos --json wake status <project> <agent>`，Rooter用本工位 `python contact.py status` 读取简洁的联系/配置/STOP/接收器状态；默认不读 TODO/Notice 历史，坏 TODO 不阻塞查询。需要完整 Current/Tasks/Notice 与恢复计数时用 `python contact.py status --full`。Source位置从 `paos install show` 读取。将这些正式读回值用于下方恢复步骤。
+Project员工用 `paos --json wake status <project> <agent>`，Rooter 用共享 Contact 入口读取简洁的联系/配置/STOP/接收器状态，默认不读 TODO/Notice 历史，坏 TODO 不阻塞查询：`python Core/code/paoe/scripts/paos_contact_entry.py --installation-file <安装描述> --home rooter-001 status`；需要完整 Current/Tasks/Notice 与恢复计数时加 `status --full`。旧 Rooter 工位已有本地 `contact.py` 时仍可沿用 `python contact.py status`。Source位置从 `paos install show` 读取。将这些正式读回值用于下方恢复步骤。
 
 新Codex工位或换Runtime时，Rooter组织正式配置登记；目标本人按登记准备自己的接收入口。登记与只读 prepare 的步骤只读[操作指南·Codex目标上线准备](guide-paos-cat-operations.md#codex-目标上线准备)。运行细节读当前安装的 `source_root/docs/CODEX-SELF-REMINDER.md`；先用 `paos install show` 核对 `source_root`，不沿旧电脑绝对路径打开。
 

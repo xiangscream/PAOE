@@ -23,12 +23,12 @@ version: 28
 | --- | --- |
 | 当前目标、下一步与成果记录 | [本人 TODO](TODO.md) |
 | 项目当前业务口径与同事分工 | [INDEX](../../INDEX.md) · [TEAM 本人条目](../../TEAM.md#{{staff_anchor}}) · {{project_history_link}} |
-| 来信原文与通知处理状态 | [Mailbox](mailbox/) · [Notice](notices/) |
+| 来信原文与通知处理状态 | [Mailbox](mailbox/) · `paos inbox` / `mail read` |
 | 唤醒、CAT 开房、Libraries 与 EXM 命令速查 | {{guide_index_link}} · {{ops_link}} |
 | 查相似经历与旧决定 | [共同背景与 EXM 检索入口](../../AGENTS.md#共同经历) |
 | 查找方法与工具能力 | 从[项目 AGENTS 的 Libraries 入口](../../AGENTS.md#libraries-与工具)找方法和本机工具 |
 
-首次入职按 `notices/README.md` 完成真实入职与验收；日常任务与普通消息可直接使用，不等待唤醒绑定或 Rooter 代办。
+首次入职按 {{onboarding_link}} 完成真实入职与验收；日常任务与普通消息可直接使用，不等待私有联系文件或 Rooter 代办。
 
 ---
 
@@ -37,7 +37,7 @@ version: 28
 - **Harness**：待本人填写实际运行宿主（如 Antigravity App / Codex Desktop / OpenCode / DSH）。
 - **命令环境**：待本人填写实际 Shell 环境（PowerShell / WSL）；PowerShell 请保持 UTF-8 编码。
 - **PAOE 桌面插件**：空库启用 PAOE 主体（含唤醒）后按本人实际宿主接入；Mint、CAT、System 画板、Dot 桥按需启用，CLI 与原画板共用，不要求预设账号、全部启用或私有服务。
-- **提醒接入（按需）**：沿 `notices/README.md` 启用实际宿主时再维护 `CONTACT.md` / `contact.py`、模型与 STOP；未接入不影响 CLI 任务和普通消息。
+- **提醒接入（按需）**：按本人实际宿主沿 {{onboarding_link}} 接入；新工位不生成逐席私有脚本或联系副本，未接入不影响 CLI 任务和普通消息。模型与 STOP 沿已有配置。
 - **安装描述**：{{installation_file}}
 - **方法库配置**：{{library_roots_config}}
 - **CLI 完整调用前缀**：
