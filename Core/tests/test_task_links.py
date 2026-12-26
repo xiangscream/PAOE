@@ -329,6 +329,87 @@ class LinkTests(unittest.TestCase):
         return self.call("input-cleanup", who, "--message-id", mid, "--preserved-ref", "task:"+key,
                          "--disposition", "transferred", "--takeaway", text, ok=ok)
 
+    def test_unclaimed_note_transfer_needs_read_and_unique_saved_block(self):
+        note = self.f.vault / "shared.md"
+        self.f.send("letter")
+        args = ("input-cleanup", B, "--message-id", "letter", "--disposition", "transferred",
+                "--preserved-ref", str(note) + "#^part")
+        before = self.paths[B].read_bytes()
+        note.write_text("Saved\n^part\n", encoding="utf8")
+        self.call(*args, ok=False)
+        notice = self.call("mail", "read", "3002", B, "letter")["notice"]
+        self.call("attention", "read", "3002", B, notice["notice_id"])
+        for count in (0, 2):
+            note.write_text("Saved\n" + "^part\n" * count, encoding="utf8")
+            self.call(*args, ok=False)
+        note.write_text("Saved\n^part\n", encoding="utf8")
+        with patch("paos_inbox.remove", side_effect=OSError("busy")):
+            self.call(*args, ok=False)
+        self.assertTrue(self.call(*args)["replayed"])
+        self.assertEqual(self.call(*args)["state"], "deleted")
+        from paos_input_cleanup import read_deleted
+        marker = read_deleted(self.paths[B].parent, "mail", "letter")
+        self.assertEqual(marker["claim_task_ref"], "")
+        self.assertNotIn("claimed_by_home_id", marker)
+        self.assertEqual(before, self.paths[B].read_bytes())
+        self.assertEqual(note.read_bytes().splitlines(), [b"Saved", b"^part"])
+        receipt = self.call("mail", "status", "3002", "letter")["deliveries"][0]["handoff"]
+        self.assertEqual(receipt["state"], "transferred")
+        self.assertFalse(receipt["task_id"])
+
+    def test_unclaimed_note_cannot_retire_pending_assignment(self):
+        self.f.send("assigned", "--task", "X")
+        notice = self.call("mail", "read", "3002", B, "assigned")["notice"]
+        self.call("attention", "read", "3002", B, notice["notice_id"])
+        note = self.f.vault / "shared.md"
+        note.write_text("Saved\n^part", encoding="utf8")
+        self.call("input-cleanup", B, "--message-id", "assigned", "--disposition", "transferred",
+                  "--preserved-ref", str(note) + "#^part", ok=False)
+        self.assertEqual(self.call("mail", "status", "3002", "assigned")["deliveries"][0]["state"], "delivered")
+
+    def test_completed_letter_releases_only_its_locator_on_linked_task(self):
+        self.change("--assign", B+"/Y")
+        self.change("--assign", ROOT+"/X", home=B, task="Y")
+        for mid in ("one", "two"):
+            self.f.send(mid)
+            self.write(B, lambda rows: rows[1]["source_refs"].append("mail:" + mid))
+        notice = self.call("mail", "read", "3002", B, "one")["notice"]
+        self.call("attention", "read", "3002", B, notice["notice_id"])
+        args = ("input-cleanup", B, "--message-id", "one", "--disposition", "consumed_deleted",
+                "--preserved-ref", "task:Y")
+        self.call(*args, ok=False)
+        self.call("attention", "handle", "3002", B, notice["notice_id"],
+                  "--resolution", "done", "--action-ref", "Y")
+        lead = self.paths[A].read_bytes()
+        with patch("paos_task_links.registered_docs", side_effect=AssertionError("full scan")), \
+             patch("paos_todo.write_todo", side_effect=ValueError("interrupted")):
+            self.call(*args, ok=False)
+        self.assertTrue(self.call(*args)["replayed"])
+        self.assertEqual(lead, self.paths[A].read_bytes())
+        self.assertEqual(read_todo(self.paths[B])["tasks"][1]["source_refs"],
+                         ["assign:" + ROOT + "/X", "mail:two"])
+
+    def test_completed_letter_still_held_by_sender_assignment(self):
+        self.f.send("assigned", "--task", "X")
+        self.call("mail", "claim", "3002", B, "assigned", "--task", "Y")
+        notice = self.call("mail", "read", "3002", B, "assigned")["notice"]
+        self.call("attention", "handle", "3002", B, notice["notice_id"],
+                  "--resolution", "done", "--action-ref", "Y")
+        with patch("paos_task_links.registered_docs", side_effect=AssertionError("full scan")):
+            self.call("input-cleanup", B, "--message-id", "assigned", "--disposition",
+                      "consumed_deleted", "--preserved-ref", "task:Y", ok=False)
+        self.assertIn("mail:assigned", read_todo(self.paths[B])["tasks"][1]["source_refs"])
+        self.assertEqual(self.call("mail", "status", "3002", "assigned")["deliveries"][0]["state"], "delivered")
+
+    def test_handwritten_tail_survives_same_task_update(self):
+        self.write(B, lambda rows: rows[1].update(plan="prior"))
+        path = self.paths[B]
+        prose = "  - **Completion:** 文字  \n    继续\n  - **手写想法:** 下一页"
+        path.write_bytes(path.read_bytes().rstrip() + b"\n" + prose.encode() + b"\n")
+        self.call("task", "update", B, "Y", "--plan", "next")
+        self.assertEqual(read_todo(path)["tasks"][1]["body"], prose)
+        self.assertEqual(path.read_text("utf8").count(prose), 1)
+
     def test_compact_scoped_to_one_mid(self):
         from paos_task_links import mail_record
         for mid in ("current", "separate"):
