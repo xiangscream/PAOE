@@ -1,6 +1,11 @@
 """Run one registered PAOE reminder endpoint inside an Antigravity App Sidecar."""
 from __future__ import annotations
 
+import sys
+# Existing registrations launch this entry without -B; keep imports out of the
+# installed program package before importing any local module.
+sys.dont_write_bytecode = True
+
 import argparse
 import hmac
 from http.server import BaseHTTPRequestHandler
@@ -11,7 +16,6 @@ import re
 import secrets
 import shutil
 import subprocess
-import sys
 from tempfile import NamedTemporaryFile
 
 if __name__ == "__main__":
