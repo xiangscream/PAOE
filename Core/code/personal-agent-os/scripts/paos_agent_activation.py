@@ -89,7 +89,7 @@ def send_pointer(installation: Path, recipient: str, source: str, seq: int) -> d
                    cat_prompt(key, seq), cat_seq=seq)
 
 
-def dismiss_cat_pointers(installation: Path, recipient: str, room: str, ids: list[str]) -> int:
+def dismiss_cat_pointers(installation: Path, recipient: str, room: str, ids: list[str], spans: list[tuple[int, int]]) -> int:
     """A CAT pointer only asks the reader to visit one message, never to accept work.
 
     The address and room/message key match send_pointer. Staff mail with a
@@ -104,7 +104,7 @@ def dismiss_cat_pointers(installation: Path, recipient: str, room: str, ids: lis
     home = resolve_home_by_registry(recipient, installation_file=str(installation))
     from paos_wake_delivery import dismiss_cat_reminders
     data = delivery_data(Path(home["home_path"]), installation)
-    count = dismiss_cat_reminders(data, home["home_id"], room, ids)
+    count = dismiss_cat_reminders(data, home["home_id"], room, ids, spans)
     # Older installations also left locator-only letters. Never create one.
     for ident in ids:
         source = f"{room}:{ident}"

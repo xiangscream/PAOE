@@ -119,29 +119,49 @@ def cat_prompt(key: str, seq: int) -> str:
     return f"CAT {room} 第 {seq} 条，请从上次读到的位置接续。"
 
 
-def dismiss_cat_reminders(data, home, room, ids):
-    """Serialize a named read with queue reservation, including read-before-enqueue.
+def _read_ranges(previous, spans):
+    """Merge consecutive positions, never an unread gap."""
+    ranges = []
+    for start, end in sorted([*map(tuple, previous), *spans]):
+        if ranges and start <= ranges[-1][1] + 1:
+            ranges[-1][1] = max(end, ranges[-1][1])
+        else:
+            ranges.append([start, end])
+    return ranges
 
-    A late worker must find the same terminal receipt. Never recast an in-flight
-    or accepted native submission as cancelled.
+
+def dismiss_cat_reminders(data, home, room, ids, spans):
+    """Keep one read cursor per seat and room in the queue transaction.
+
+    This cursor prevents enqueue after a read. A real pending delivery keeps
+    its original receipt. Never overwrite accepted or uncertain submissions.
     """
     cancelled = 0
     with changes_db(data) as db:
         _begin_delivery(db)
-        for ident in ids:
-            key = f"cat:{room}:{ident}"
-            row = prior_delivery(db, home, key)
-            if row is None:
-                request = uuid4().hex
-                receipt = dict(agent_id=home, reminder_key=key, request_id=request,
-                               state="not_submitted", reason="source_read", accepted=False,
-                               source_refs=[], source_keys=[], retry=False)
-                db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, key, request, pack(receipt)))
-            elif row["state"] == "deferred" and "cat_seq" in row:
-                row.update(state="not_submitted", reason="source_read")
-                db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
-                           (pack(row), row["request_id"]))
-                cancelled += 1
+        cursor = "cat-read:" + room
+        old = prior_delivery(db, home, cursor) or {}
+        ranges = _read_ranges(old.get("ranges", []), spans)
+        if ranges and ranges != old.get("ranges"):
+            db.execute("""INSERT INTO delivery_ledger VALUES(?,?,?,?)
+                          ON CONFLICT(home,reminder_key) DO UPDATE SET receipt=excluded.receipt""",
+                       (home, cursor, uuid4().hex, pack({"ranges": ranges})))
+        # A repeated progress response has no old mention IDs. Its confirmed
+        # cursor still repairs pending items after a lost first response.
+        keys = {f"cat:{room}:{ident}" for ident in ids}
+        pending = db.execute("""SELECT receipt FROM delivery_ledger WHERE home=?
+                                AND json_extract(receipt,'$.state')='deferred'""", (home,)).fetchall()
+        for (saved,) in pending:
+            row = json.loads(saved)
+            key = row["reminder_key"]
+            if "cat_seq" not in row or not key.startswith(f"cat:{room}:"):
+                continue
+            if key not in keys and not any(start <= row["cat_seq"] <= end for start, end in ranges):
+                continue
+            row.update(state="not_submitted", reason="source_read")
+            db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
+                       (pack(row), row["request_id"]))
+            cancelled += 1
     return cancelled
 
 
@@ -178,6 +198,12 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                 return {**previous, "reason": "source_claimed_by_mint", "replayed": True}
             if not first_binding and previous.get("binding") != _binding(target):
                 return {**previous, "state": "binding_lost", "reason": "binding_changed", "replayed": True}
+        if cat_seq is not None:
+            room = reminder_key.split(":", 2)[1]
+            cursor = prior_delivery(db, home, "cat-read:" + room)
+            if cursor and any(start <= cat_seq <= end for start, end in cursor["ranges"]):
+                return {**context, "state": "not_submitted", "reason": "source_read",
+                        "accepted": False, "replayed": True}
         if reminder_key.startswith(("mail:", "cat:")) and _has_table(db, "mint_runs"):
             old = db.execute("SELECT status FROM mint_runs WHERE target_home=? AND checkpoint_id=?",
                              (home, "source:" + reminder_key)).fetchone()
@@ -224,10 +250,10 @@ def read_deliveries(data, home, *, request_id="", limit=20):
         if db is None or not _has_table(db, "delivery_ledger"):
             return []
         if request_id:
-            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? AND request_id=?",
+            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? AND reminder_key NOT GLOB 'cat-read:*' AND request_id=?",
                               (home, request_id))
         else:
-            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? ORDER BY rowid DESC LIMIT ?",
+            rows = db.execute("SELECT receipt FROM delivery_ledger WHERE home=? AND reminder_key NOT GLOB 'cat-read:*' ORDER BY rowid DESC LIMIT ?",
                               (home, limit))
         return [json.loads(row[0]) for row in rows]
 

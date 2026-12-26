@@ -196,6 +196,33 @@ class WakeDeliveryTests(TestCase):
             self.assertIn("CAT room 第 3 条", wake.call_args.kwargs["message"])
         self.assertEqual(snapshot(), before)
 
+    def test_cat_read_cursor_compacts_without_marking_a_skipped_gap(self):
+        self.bind()
+        report(self.f.data, self.home, self.session, self.session, "active")
+        def read(start, end):
+            messages = [{"id": f"m{i}", "seq": i, "recipients": [self.home]}
+                        for i in range(start, end + 1)]
+            with patch.object(paos.RestClient, "request", return_value={"ok": True, "messages": messages}):
+                self.f.call("cat", "read", "room", "--home", self.home, "--after", str(start - 1))
+        def point(n):
+            return self.f.call("agent", "pointer", "--to", self.home, "--source-id", f"room:m{n}",
+                               "--seq", str(n))[1]
+        read(1, 4)
+        read(7, 30)
+        self.assertEqual(read_deliveries(self.f.data, self.home), [])
+        self.assertEqual(point(9)["reason"], "source_read")
+        self.assertEqual(point(6)["state"], "deferred")
+        read(5, 6)
+        self.assertEqual(point(6)["reason"], "source_read")
+        with changes_db(self.f.data) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM delivery_ledger").fetchone()[0], 2)
+        self.assertEqual(point(31)["state"], "deferred")
+        with patch.object(paos.RestClient, "request", return_value={
+                "ok": True, "member": {"last_read_seq": 31}}):
+            result = self.f.call("cat", "progress", "room", "--home", self.home, "--read-to", "31")[1]
+            self.assertEqual(result["dismissed_pointers"], 1)
+        self.assertEqual(point(31)["reason"], "source_read")
+
     def test_explicit_direct_and_rooter_pointer(self):
         self.bind()
         args = ("attention", "source-register", "3002", self.home, "--summary", "Doc",
