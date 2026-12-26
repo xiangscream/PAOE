@@ -170,7 +170,7 @@ class CodexContextHookTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 reads.append(self.path)
-                data=json.dumps({'team':team}).encode()
+                data=json.dumps({'ok':True,'team':team}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type','application/json')
                 self.send_header('Content-Length',str(len(data)))

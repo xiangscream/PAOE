@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import sqlite3
+import socket
 import subprocess
 import sys
 import tempfile
@@ -137,6 +138,41 @@ class StageCliTests(unittest.TestCase):
             ),
             encoding="utf8",
         )
+
+    def test_offline_cat_keeps_current_and_task_on_stdout(self):
+        self._check_partial_read(listening=False)
+
+    def test_silent_cat_returns_partial_context_before_hook_timeout(self):
+        self._check_partial_read(listening=True)
+
+    def _check_partial_read(self, *, listening):
+        self._add_cat_role()
+        before = self.todo.read_bytes()
+        # A reserved port refuses connections. A listening socket without
+        # a responder accepts the connection but never sends a response.
+        with socket.socket() as offline:
+            offline.bind(("127.0.0.1", 0))
+            if listening:
+                offline.listen()
+            url = f"http://127.0.0.1:{offline.getsockname()[1]}"
+            result = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "paos.py"),
+                 "--installation-file", str(self.install), "--json", "context", "read",
+                 "S010", "--reason", "request", "--cat-url", url],
+                capture_output=True, text=True, encoding="utf8", timeout=8,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stdout, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["missing"], [
+            {"kind": "active_role", "path": "cat-role:room-one", "reason": "cat_unreachable"}
+        ])
+        docs = {item["kind"]: item["body"] for item in data["documents"]}
+        self.assertIn("Deliver result", docs["current"])
+        self.assertIn("One work item", docs["task"])
+        self.assertNotIn("active_role", docs)
+        self.assertEqual(before, self.todo.read_bytes())
 
     def test_stage_and_context_read_default_existing_cat_endpoint(self):
         parser = argparse.ArgumentParser()
