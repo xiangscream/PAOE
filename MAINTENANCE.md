@@ -12,7 +12,7 @@
 | 内容 | 准确入口 |
 | --- | --- |
 | PAOE 主体与可选组件 | Obsidian 设置 → 第三方插件。命令入口可在 PAOE 主体设置复制。 |
-| 程序源码 | [同版公开仓库](https://github.com/xiangscream/PAOE/tree/system-v0.4.0/Core) |
+| 程序源码 | [同版公开仓库](https://github.com/xiangscream/PAOE/tree/system-v0.4.1/Core) |
 | 安装登记 | 用户目录下的 `.paos/installation.json`。自定位置读 `PAOS_INSTALLATION_FILE`。 |
 | 方法库登记 | 安装描述中的 `library_roots_config` |
 | 安装数据与 Registry | 安装描述中的 `data_root` |
