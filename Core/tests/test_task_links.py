@@ -347,6 +347,10 @@ class LinkTests(unittest.TestCase):
             self.call(*args, ok=False)
         self.assertTrue(self.call(*args)["replayed"])
         self.assertEqual(self.call(*args)["state"], "deleted")
+        from paos_input_cleanup import read_deleted
+        marker = read_deleted(self.paths[B].parent, "mail", "letter")
+        self.assertEqual(marker["claim_task_ref"], "")
+        self.assertNotIn("claimed_by_home_id", marker)
         self.assertEqual(before, self.paths[B].read_bytes())
         self.assertEqual(note.read_bytes().splitlines(), [b"Saved", b"^part"])
         receipt = self.call("mail", "status", "3002", "letter")["deliveries"][0]["handoff"]

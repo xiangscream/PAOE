@@ -402,6 +402,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
         if notice and notice["claimed"]:
             record["claimed_by_home_id"] = notice["claimed_by_home_id"]
             record["claim_task_ref"] = notice["claim_task_ref"]
+        elif disposition == "transferred":
+            # 0.3.49 reads this key on replay. Empty means no task to detach.
+            record["claim_task_ref"] = ""
         if kind == 'notice' and paired_mid:
             _reject_existing_mail(base / 'mailbox', paired_mid)
             record['paired_message_id'] = paired_mid
