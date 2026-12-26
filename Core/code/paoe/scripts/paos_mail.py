@@ -11,6 +11,7 @@ import paos_inbox as inbox
 import hashlib
 import json
 import re
+from collections import Counter
 from contextlib import closing
 import sqlite3
 import uuid
@@ -121,28 +122,14 @@ def _atomic_replace(path: Path, text: str) -> None:
             ) from exc
 
 
-def _project_agent_ids(project: dict[str, Any]) -> list[str]:
-    result: list[str] = []
-    for session in project.get("sessions", []) or []:
-        if not isinstance(session, dict):
-            continue
-        agent_id = str(session.get("id") or "").strip()
-        if agent_id and agent_id not in result:
-            result.append(agent_id)
-    return result
-
-
-def _broadcast_agent_ids(project: dict[str, Any]) -> list[str]:
-    result: list[str] = []
-    for session in project.get("sessions", []) or []:
-        if not isinstance(session, dict):
-            continue
-        if session.get("status") == "historical":
-            continue
-        agent_id = str(session.get("id") or "").strip()
-        if agent_id and agent_id not in result:
-            result.append(agent_id)
-    return result
+def _project_agent_ids(project: dict[str, Any], *, active_only: bool = False) -> list[str]:
+    """Preserve roster order. A broadcast excludes historical seats."""
+    keys = (
+        str(member.get("id") or "").strip()
+        for member in project.get("sessions") or []
+        if isinstance(member, dict) and (not active_only or member.get("status") != "historical")
+    )
+    return list(dict.fromkeys(key for key in keys if key))
 
 
 def resolve_recipients(
@@ -158,10 +145,10 @@ def resolve_recipients(
             "mail_recipient_mode_conflict",
             "broadcast 与显式 --to 不能同时使用。",
         )
-    known = _project_agent_ids(project)
     if broadcast:
-        resolved = _broadcast_agent_ids(project)
+        resolved = _project_agent_ids(project, active_only=True)
     else:
+        known = set(_project_agent_ids(project))
         resolved = []
         for value in requested:
             agent_id = str(value or "").strip()
@@ -169,22 +156,19 @@ def resolve_recipients(
                 resolved.append(agent_id)
         unknown = [agent_id for agent_id in resolved if agent_id not in known]
         if unknown and registry_lookup is not None:
-            # 统一 S 号/跨 Project 合同：不在被调 Project 名册的 recipient，
-            # 若能经安装 registry 解析出真实 Home 就放行（路由由 Home 轴分支
-            # 负责投递到对方工位）。真实解析错误（损坏/权限/代码缺陷）按
-            # resolve_home_by_registry 原合同直接传播，不静默吞；仅“未登记
-            # 该 Home”（attention_recipient_home_not_registered）维持拒绝为
-            # unknown 的既有语义。
-            registry_lookup_resolved: list[str] = []
+            from paos_attention_home import AttentionServiceProblem
+
+            # Only a missing address means "unknown". A broken registry must
+            # surface here, not turn into a message saying the user mistyped.
+            missing = []
             for agent_id in unknown:
                 try:
                     registry_lookup(agent_id)
-                except Exception as problem:
-                    if getattr(problem, "code", None) == "attention_recipient_home_not_registered":
-                        continue
-                    raise
-                registry_lookup_resolved.append(agent_id)
-            unknown = [agent_id for agent_id in unknown if agent_id not in set(registry_lookup_resolved)]
+                except AttentionServiceProblem as problem:
+                    if problem.code != "attention_recipient_home_not_registered":
+                        raise
+                    missing.append(agent_id)
+            unknown = missing
         if unknown:
             raise MailProblem(
                 "mail_recipient_unknown",
@@ -461,6 +445,112 @@ def _assert_dispatch_matches(
         )
 
 
+def _dispatch_for_send(
+    path: Path,
+    project: dict[str, Any],
+    fields: dict[str, str],
+    body: str,
+    recipients: list[str],
+    lookup: Callable[[str], Any] | None,
+    sleep_turn: str,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """给第一次投递定下收件人和时间。复投用原记录，广播不会发给后来入职的同事。
+
+    第二项只在首次写入时带回已排好的信，投递时直接用，不重新排版。
+    库内仍只保存原有的发件凭据，未给每封信增加一份正文。
+    """
+    mid = fields["message_id"]
+    previous = _dispatch(path, mid)
+    broadcast = fields["audience"] == "broadcast"
+    # A retry of an old broadcast need not even read today's roster.
+    if previous and broadcast:
+        addresses = previous["recipients"]
+    else:
+        addresses = resolve_recipients(
+            project, recipients=recipients, broadcast=broadcast, registry_lookup=lookup,
+        )
+    if previous is None:
+        if not path.exists() and any((path.parent / "dispatch").glob("*.json")):
+            raise MailProblem("mail_dispatch_import_required", "请先离线导入该项目的旧发件记录")
+        created_at = utc_now_iso()
+        rendered = {
+            who: _render_mail(**fields, recipient_id=who, body=body, created_at=created_at)
+            for who in addresses
+        }
+        expected = {
+            who: {
+                "relative_path": str(Path("Workstations") / who / "mailbox" / f"{mid}.md"),
+                "sha256": _sha256_text(text),
+            }
+            for who, text in rendered.items()
+        }
+        candidate = dict(schema=DISPATCH_SCHEMA, **fields, created_at=created_at,
+                         body_sha256=_sha256_text(body), recipients=addresses, expected_files=expected)
+        if sleep_turn:
+            candidate["sleep_turn"] = sleep_turn
+        # INSERT ... ON CONFLICT returns the winner's original record. The
+        # other sender must use that exact timestamp on every missing copy.
+        previous = _dispatch(path, mid, create=candidate)
+        if previous is candidate:
+            return candidate, rendered
+    _assert_dispatch_matches(
+        previous, project_id=fields["project_id"], sender_kind=fields["sender_kind"],
+        sender_id=fields["sender_id"], subject=fields["subject"], body=body,
+    )
+    if previous["audience"] != fields["audience"]:
+        raise MailProblem(
+            "mail_message_id_conflict", "原消息号的投递方式不同。",
+            dict(message_id=mid, existing_audience=previous["audience"], requested_audience=fields["audience"]),
+        )
+    if not broadcast and addresses != previous["recipients"]:
+        raise MailProblem(
+            "mail_message_id_conflict", "原消息号的收件人不同。",
+            dict(message_id=mid, existing_recipients=previous["recipients"], requested_recipients=addresses),
+        )
+    return previous, {}
+
+
+def _deliver_copy(
+    root: Path, who: str, record: dict[str, Any], body: str, rendered: str | None,
+) -> dict[str, Any]:
+    """只补尚未送到的原件。收件人已收起或明确归档的信不会重新出现。"""
+    mid = record["message_id"]
+    path = _mail_path(root, who, mid)
+    receipt = {"recipient_agent_id": who, "path": str(path)}
+    if read_deleted(path.parent.parent, "mail", mid):
+        return dict(receipt, state="deleted")
+    if not path.parent.is_dir():
+        # Cross-project delivery is handled at the recipient's registered Home.
+        return dict(receipt, state="workstation_missing")
+
+    if rendered is None and not inbox.exists(path):
+        archived = read_mail_archive(root, who, mid)
+        if archived is not None:
+            return dict(receipt, state="archived", history_root=archived.get("history_root") or "",
+                        detail="已归档。沿历史批次用 attention history-read 读原信。")
+        rendered = _render_mail(
+            message_id=mid, project_id=record["project_id"], recipient_id=who,
+            created_at=record["created_at"], sender_kind=record["sender_kind"],
+            sender_id=record["sender_id"], subject=record["subject"], body=body,
+            audience=record["audience"],
+        )
+
+    # A first send needs one insert, with no preliminary existence query.
+    if rendered is not None and _atomic_create(path, rendered):
+        return dict(receipt, state="delivered")
+
+    # A concurrent insert or an explicit replay found this ID in the inbox.
+    # Reuse that copy only when the content belongs to the original dispatch.
+    try:
+        actual = inbox.text(path)
+    except (OSError, UnicodeError) as exc:
+        raise MailProblem("mail_delivery_conflict", f"已存在的 Mail 无法读取：{path}",
+                          dict(receipt, cause=str(exc))) from exc
+    if _sha256_text(actual) != record["expected_files"][who]["sha256"]:
+        raise MailProblem("mail_delivery_conflict", "收件箱中原消息号的内容不同。", receipt)
+    return dict(receipt, state="already_delivered")
+
+
 def send_mail(
     *,
     root: Path,
@@ -477,255 +567,49 @@ def send_mail(
     sleep_turn: str = "",
     reserve_only: bool = False,
 ) -> dict[str, Any]:
-    """Persist a stable dispatch envelope, then deliver immutable MD copies.
+    """发一条普通消息，或为稍后投递保留同一份信。
 
-    The dispatch envelope freezes the recipient set on first send. Retrying the
-    same message_id reuses that snapshot and never silently adds later Agents.
-    This is application-level idempotency: an ID is not a request to replace.
+    这里只处理信件。是否关联某项任务、是否提醒原会话，由调用方决定。
     """
     root = Path(root)
     if not root.is_dir():
-        raise MailProblem(
-            "mail_project_root_missing",
-            f"Project root 不存在：{root}",
-            {"root_path": str(root)},
-        )
+        raise MailProblem("mail_project_root_missing", f"Project root 不存在：{root}",
+                          {"root_path": str(root)})
     project_id = str(project.get("id") or "").strip()
     if not project_id:
         raise MailProblem("mail_project_id_missing", "Project 缺少 id。")
-
     subject = _clean_single_line(subject, label="subject", max_chars=MAX_SUBJECT_CHARS)
     if not subject:
         raise MailProblem("mail_subject_empty", "Mail subject 不能为空。")
     body = str(body or "")
     if len(body) > MAX_BODY_CHARS:
-        raise MailProblem(
-            "mail_body_too_long",
-            f"Mail body 超过 {MAX_BODY_CHARS} 字符限制。",
-            {"max_chars": MAX_BODY_CHARS},
-        )
-    sender_kind = _clean_single_line(
-        sender_kind or "human", label="sender_kind", max_chars=40
+        raise MailProblem("mail_body_too_long", f"Mail body 超过 {MAX_BODY_CHARS} 字符限制。",
+                          {"max_chars": MAX_BODY_CHARS})
+    fields = dict(
+        project_id=project_id, message_id=_validate_message_id(message_id or new_message_id()),
+        subject=subject, audience="broadcast" if broadcast else "targeted",
+        sender_kind=_clean_single_line(sender_kind or "human", label="sender_kind", max_chars=40),
+        sender_id=_clean_single_line(sender_id, label="sender_id", max_chars=120),
     )
-    sender_id = _clean_single_line(sender_id, label="sender_id", max_chars=120)
-    message_id = _validate_message_id(message_id or new_message_id())
-    dispatch_path = _dispatch_db_path(root, installation_path=installation_path, project_id=project_id)
-    dispatch = _dispatch(dispatch_path, message_id)
-    replayed_dispatch = dispatch is not None
-    if dispatch is None:
-        if not dispatch_path.exists() and any((dispatch_path.parent / "dispatch").glob("*.json")):
-            raise MailProblem("mail_dispatch_import_required", "请先离线导入该项目的旧发件记录")
-        frozen_recipients = resolve_recipients(
-            project, recipients=recipients, broadcast=broadcast,
-            registry_lookup=registry_lookup,
-        )
-        audience = "broadcast" if broadcast else "targeted"
-        created_at = utc_now_iso()
-        expected_files: dict[str, dict[str, str]] = {}
-        for recipient_id in frozen_recipients:
-            rendered = _render_mail(
-                message_id=message_id,
-                project_id=project_id,
-                recipient_id=recipient_id,
-                created_at=created_at,
-                sender_kind=sender_kind,
-                sender_id=sender_id,
-                subject=subject,
-                body=body,
-                audience=audience,
-            )
-            expected_files[recipient_id] = {
-                "relative_path": str(
-                    Path("Workstations")
-                    / recipient_id
-                    / "mailbox"
-                    / f"{message_id}.md"
-                ),
-                "sha256": _sha256_text(rendered),
-            }
-        dispatch = {
-            "schema": DISPATCH_SCHEMA,
-            "message_id": message_id,
-            "project_id": project_id,
-            "created_at": created_at,
-            "sender_kind": sender_kind,
-            "sender_id": sender_id,
-            "audience": audience,
-            "subject": subject,
-            "body_sha256": _sha256_text(body),
-            "recipients": frozen_recipients,
-            "expected_files": expected_files,
-        }
-        if sleep_turn:
-            dispatch["sleep_turn"] = sleep_turn
-        candidate = dispatch
-        dispatch = _dispatch(dispatch_path, message_id, create=candidate)
-        replayed_dispatch = dispatch is not candidate
-    if replayed_dispatch:
-        _assert_dispatch_matches(
-            dispatch,
-            project_id=project_id,
-            sender_kind=sender_kind,
-            sender_id=sender_id,
-            subject=subject,
-            body=body,
-        )
-        requested_audience = "broadcast" if broadcast else "targeted"
-        if dispatch.get("audience") != requested_audience:
-            raise MailProblem(
-                "mail_message_id_conflict",
-                "相同 message_id 的 audience 与本次发送模式不一致。",
-                {
-                    "message_id": message_id,
-                    "existing_audience": dispatch.get("audience"),
-                    "requested_audience": requested_audience,
-                },
-            )
-        if not broadcast:
-            requested_recipients = resolve_recipients(
-                project, recipients=recipients, broadcast=False,
-                registry_lookup=registry_lookup,
-            )
-            if requested_recipients != list(dispatch.get("recipients") or []):
-                raise MailProblem(
-                    "mail_message_id_conflict",
-                    "相同 message_id 的 targeted recipient set 不一致。",
-                    {
-                        "message_id": message_id,
-                        "existing_recipients": list(dispatch.get("recipients") or []),
-                        "requested_recipients": requested_recipients,
-                    },
-                )
-    frozen_recipients = [
-        str(value)
-        for value in (dispatch.get("recipients") or [])
-        if isinstance(value, str) and value
-    ]
-    audience = str(dispatch.get("audience") or "targeted")
-    # 幂等重发：envelope 事实以不可变 dispatch 快照为准（created_at/sender 不漂移）；
-    # body 已由 _assert_dispatch_matches 以 body_sha256 核对为同一原文。
-    sender_kind = str(dispatch.get("sender_kind") or "")
-    sender_id = str(dispatch.get("sender_id") or "")
-    envelope_created_at = str(dispatch.get("created_at") or "")
-
-    # The same create-once envelope arbitrates immediate and deferred sends,
-    # including concurrent creators. A reservation never touches the inbox.
-    if (dispatch.get("sleep_turn", "") != sleep_turn or
-            (sleep_turn and dispatch["recipients"] != list(recipients))):
+    path = _dispatch_db_path(root, installation_path=installation_path, project_id=project_id)
+    requested = list(recipients or ())
+    record, copies = _dispatch_for_send(
+        path, project, fields, body, requested, registry_lookup, sleep_turn,
+    )
+    if (record.get("sleep_turn", "") != sleep_turn or
+            (sleep_turn and record["recipients"] != requested)):
         raise MailProblem("mail_message_id_conflict", "原消息号已用于另一投递或回合")
     if reserve_only:
-        return dispatch
-    deliveries: list[dict[str, Any]] = []
-    created_at = str(dispatch.get("created_at") or "")
-    expected_files = dispatch.get("expected_files") or {}
-    for recipient_id in frozen_recipients:
-        mailbox = root / "Workstations" / recipient_id / "mailbox"
-        destination = _mail_path(root, recipient_id, message_id)
-        if read_deleted(destination.parent.parent, "mail", message_id):
-            deliveries.append({"recipient_agent_id": recipient_id, "state": "deleted", "path": str(destination)})
-            continue
-        if not mailbox.is_dir():
-            deliveries.append(
-                {
-                    "recipient_agent_id": recipient_id,
-                    "state": "workstation_missing",
-                    "path": str(destination),
-                }
-            )
-            continue
+        return record
 
-        rendered = _render_mail(
-            message_id=message_id,
-            project_id=project_id,
-            recipient_id=recipient_id,
-            created_at=created_at,
-            sender_kind=sender_kind,
-            sender_id=sender_id,
-            subject=subject,
-            body=body,
-            audience=audience,
-        )
-        expected_sha = str(
-            (expected_files.get(recipient_id) or {}).get("sha256")
-            or _sha256_text(rendered)
-        )
-        if inbox.exists(destination):
-            try:
-                existing = inbox.text(destination)
-            except (OSError, UnicodeError) as exc:
-                raise MailProblem(
-                    "mail_delivery_conflict",
-                    f"已存在的 Mail 无法读取：{destination}",
-                    {"path": str(destination), "cause": str(exc)},
-                ) from exc
-            if _sha256_text(existing) != expected_sha:
-                raise MailProblem(
-                    "mail_delivery_conflict",
-                    "目标 mailbox 中同 message_id 的文件内容不匹配，拒绝覆盖。",
-                    {
-                        "recipient_agent_id": recipient_id,
-                        "path": str(destination),
-                    },
-                )
-            deliveries.append(
-                {
-                    "recipient_agent_id": recipient_id,
-                    "state": "already_delivered",
-                    "path": str(destination),
-                }
-            )
-            continue
-
-        if replayed_dispatch:
-            archived = read_mail_archive(root, recipient_id, message_id)
-            if archived is not None:
-                # Only an explicit archive marker suppresses re-delivery.  A
-                # missing file without that marker is still a recoverable
-                # partial delivery and keeps the original retry behavior.
-                deliveries.append(
-                    {
-                        "recipient_agent_id": recipient_id,
-                        "state": "archived",
-                        "path": str(destination),
-                        "history_root": str(archived.get("history_root") or ""),
-                        "detail": (
-                            "该收件副本已显式归档；请用 attention history-read "
-                            "和记录中的历史批次读回，不按原 ID 自动重建或全局读取。"
-                        ),
-                    }
-                )
-                continue
-
-        created = _atomic_create(destination, rendered)
-        deliveries.append(
-            {
-                "recipient_agent_id": recipient_id,
-                "state": "delivered" if created else "already_delivered",
-                "path": str(destination),
-            }
-        )
-
-    counts: dict[str, int] = {}
-    for item in deliveries:
-        state = str(item["state"])
-        counts[state] = counts.get(state, 0) + 1
-    # 正式原 envelope：投递链（含跨 Project 外投）必须携带完整原文字段，
-    # 不再以 dispatch 收据裁剪件冒充原信（S010 c783 实测正文丢失根因）。
-    return {
-        "schema": DISPATCH_SCHEMA,
-        "message_id": message_id,
-        "project_id": project_id,
-        "created_at": str(envelope_created_at),
-        "sender_kind": str(sender_kind),
-        "sender_id": str(sender_id),
-        "audience": audience,
-        "subject": subject,
-        "body": body,
-        "recipients": list(frozen_recipients),
-        "dispatch_path": str(dispatch_path),
-        "deliveries": deliveries,
-        "counts": counts,
-    }
+    deliveries = [_deliver_copy(root, who, record, body, copies.get(who))
+                  for who in record["recipients"]]
+    # Other projects need the actual words, not just the local receipt.
+    return dict(
+        schema=DISPATCH_SCHEMA, **fields, created_at=record["created_at"], body=body,
+        recipients=record["recipients"], dispatch_path=str(path), deliveries=deliveries,
+        counts=dict(Counter(item["state"] for item in deliveries)),
+    )
 
 
 def dispatch_status(

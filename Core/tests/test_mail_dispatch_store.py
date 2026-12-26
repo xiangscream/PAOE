@@ -68,6 +68,15 @@ class DispatchStoreTests(unittest.TestCase):
         self.assertEqual(replay["counts"], {"already_delivered": 1})
         self.assertEqual(dispatch_status(self.root, "first-01")["deliveries"][0]["state"], "delivered")
 
+    def test_first_delivery_renders_once_and_a_retry_reuses_the_same_text(self):
+        from unittest.mock import patch
+
+        with patch("paos_mail._render_mail", wraps=_render_mail) as render:
+            self.send("one-letter", recipients=iter(["a001", "b002"]))
+            self.assertEqual(render.call_count, 2)
+            self.send("one-letter", recipients=["a001", "b002"])
+            self.assertEqual(render.call_count, 2)
+
     def test_first_sender_can_finish_a_concurrent_empty_database(self):
         import sqlite3
         from contextlib import closing
