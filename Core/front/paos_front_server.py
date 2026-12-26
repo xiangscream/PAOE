@@ -24,7 +24,7 @@ from urllib.error import HTTPError, URLError
 PACKAGE = Path(__file__).resolve().parents[1]
 STATIC = Path(__file__).resolve().parent
 DIST = STATIC / "dist"
-sys.path.insert(0, str(PACKAGE / "code" / "personal-agent-os" / "scripts"))
+sys.path.insert(0, str(PACKAGE / "code" / "paoe" / "scripts"))
 
 import paos_inbox as inbox
 from paos_attention_service import AttentionServiceProblem, read_home_state, resolve_home_by_registry

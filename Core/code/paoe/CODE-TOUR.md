@@ -232,7 +232,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_history_archive.py 
 python -B -X utf8 -m unittest discover -s Core/tests -p test_wake_delivery.py -v
 
 # 一次运行核心、安装和宿主适配测试，并显示各环境跳过项
-python -B -X utf8 Core/code/personal-agent-os/scripts/verify.py
+python -B -X utf8 Core/code/paoe/scripts/verify.py
 ```
 
 - 想拆解 Markdown 的解析过程，在临时路径用 `render_todo` 生成一份任务，比较勾选前后 `parse_todo` 读出的字段。用修改前的指纹再次调用 `update_todo_current`，观察它怎样保护两次调用之间的手写修改。

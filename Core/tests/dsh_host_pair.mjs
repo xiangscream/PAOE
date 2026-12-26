@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { apply } from '../code/personal-agent-os/adapters/dsh/index.mjs'
+import { apply } from '../code/paoe/adapters/dsh/index.mjs'
 
 const [installation, python, todoPath] = process.argv.slice(2)
 const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
@@ -12,7 +12,7 @@ const loop = createRequire(host.resolve('@deepseek-ai/dsh-agent-loop'))
 const sdk = await import(pathToFileURL(loop.resolve('@deepseek-ai/dsh-llm')).href)
 const { compactCheckpointSource } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-compaction/checkpoint')).href)
 const hooks = new Map(), surface = []
-const { PaosCore } = await import('../code/personal-agent-os/adapters/dsh/paos-core.mjs')
+const { PaosCore } = await import('../code/paoe/adapters/dsh/paos-core.mjs')
 const core = new PaosCore({ installation, python })
 const presence = async () => (await core.cli(['mint', 'presence-status', 'S841'])).presence
 const ctx = {

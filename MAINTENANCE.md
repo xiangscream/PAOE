@@ -12,7 +12,7 @@
 | 内容 | 准确入口 |
 | --- | --- |
 | 硬基座代码 | [Core](Core/) |
-| 程序源码 | [Source](Core/code/personal-agent-os/) |
+| 程序源码 | [Source](Core/code/paoe/) |
 | 安装描述 | 本机 `PAOS_INSTALLATION_FILE`；新安装默认为 `Core/config/local/installation.json` |
 | 方法库登记 | 安装描述中的 `library_roots_config` |
 | 安装数据与 Registry | 安装描述中的 `data_root` |
@@ -22,8 +22,8 @@
 准确版本以 `health` 与 Core 实际 checkout 为准；接受与采用证据保存在对应维护记录，不能默认本机与 GitHub main 相同。
 
 ```powershell
-python -X utf8 -B Core/code/personal-agent-os/scripts/paos.py --installation-file Core/config/local/installation.json health
-python -X utf8 -B Core/code/personal-agent-os/scripts/paos.py --installation-file Core/config/local/installation.json install show
+python -X utf8 -B Core/code/paoe/scripts/paos.py --installation-file Core/config/local/installation.json health
+python -X utf8 -B Core/code/paoe/scripts/paos.py --installation-file Core/config/local/installation.json install show
 ```
 
 installation.json 的 source_root、data_root、library_roots_config、rooter_home 分别定位程序、安装数据、方法登记和 Rooter 工位。配置修改沿现有 CLI、schema 与当前授权执行。
@@ -41,7 +41,7 @@ installation.json 的 source_root、data_root、library_roots_config、rooter_ho
 
 Home 保存工作，Harness 执行模型，Contact 连接已绑定会话。配置存在、提醒受理、本人实读和任务完成分别核实；自动恢复须由本机实际验收。
 
-成员职责或TEAM变更后，用现有汇总器更新本机PROJECTS，不手工另维护一份名册。在System根运行：`python Core/code/personal-agent-os/scripts/paos_team_overview.py --installation-file <本机安装描述> --output PROJECTS.md --write`。改为`--check`只核是否过期；生成的机器路径不纳入公共发布。
+成员职责或TEAM变更后，用现有汇总器更新本机PROJECTS，不手工另维护一份名册。在System根运行：`python Core/code/paoe/scripts/paos_team_overview.py --installation-file <本机安装描述> --output PROJECTS.md --write`。改为`--check`只核是否过期；生成的机器路径不纳入公共发布。
 
 文件不可用时核准确原件，不从空结果推断项目不存在；保留原登记、处理缺盘或读取错误。普通文件操作不依赖旧 Core/Bridge 或 Dashboard。
 

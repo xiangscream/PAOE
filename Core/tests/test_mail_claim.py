@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 PACKAGE = Path(__file__).resolve().parents[1]
-SCRIPTS = PACKAGE / "code/personal-agent-os/scripts"
+SCRIPTS = PACKAGE / "code/paoe/scripts"
 sys.path.insert(0, str(PACKAGE))
 sys.path.insert(0, str(SCRIPTS))
 from paos_attention_service import send_mail_source

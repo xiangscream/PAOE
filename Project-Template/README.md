@@ -75,7 +75,7 @@
 修改公共母版或关联规则后，交付前执行一致性检查：
 
 ```powershell
-python -X utf8 -B .\Core\code\personal-agent-os\scripts\paos_template_check.py --system-root . --installation-file .\Core\config\local\installation.json
+python -X utf8 -B .\Core\code\paoe\scripts\paos_template_check.py --system-root . --installation-file .\Core\config\local\installation.json
 ```
 
 - 检查范围包括：母版实际展开有效性、TODO v4 结构、本地 Markdown 链接有效性、项目公共区是否过期。

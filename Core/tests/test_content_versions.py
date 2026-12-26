@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_content import changes_db, db_path, list_changes, record_version
 

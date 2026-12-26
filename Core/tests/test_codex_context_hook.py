@@ -12,7 +12,7 @@ import threading
 import io
 from types import SimpleNamespace
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import paos_codex_hook as hook
 from paos_data_paths import contact_store_path

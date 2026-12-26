@@ -46,7 +46,7 @@ python portable.py doctor
 ```sh
 export PAOS_INSTALLATION_FILE="$PWD/config/local/installation.json"
 export PAOS_LIBRARY_ROOTS_CONFIG="$PWD/config/local/library-roots.json"
-python code/personal-agent-os/scripts/paos.py --json health
+python code/paoe/scripts/paos.py --json health
 ```
 
 Windows PowerShell 使用 `$env:PAOS_INSTALLATION_FILE` 和
@@ -56,13 +56,13 @@ Windows PowerShell 使用 `$env:PAOS_INSTALLATION_FILE` 和
 
 ## 开发与学习
 
-- [源码说明](code/personal-agent-os/README.md)：运行核心 CLI。
-- [源码导读](code/personal-agent-os/CODE-TOUR.md)：模块调用链与学习练习。
-- [开发准则](code/personal-agent-os/docs/DEVELOPMENT-PRINCIPLES.md)：
+- [源码说明](code/paoe/README.md)：运行核心 CLI。
+- [源码导读](code/paoe/CODE-TOUR.md)：模块调用链与学习练习。
+- [开发准则](code/paoe/docs/DEVELOPMENT-PRINCIPLES.md)：
   状态归属、冲突保护与测试要求。
 
 ```sh
-python code/personal-agent-os/scripts/verify.py
+python code/paoe/scripts/verify.py
 node --test tests/cat-ui.test.mjs tests/cat-content.test.mjs tests/cat-drafts.test.mjs
 ```
 

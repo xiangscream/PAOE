@@ -26,4 +26,4 @@ paos cat read <房间ID> --after <已读序号>  # 只读后续发言
 
 从[项目页](../Core/obsidian/board/Pages.vue)的 `go` 进入[房间面板](../Core/obsidian/board/CatPanel.vue)，再看它复用的[聊天组件](../Core/front/ui/src/components/ChatView.vue)。[项目画板构建与验证](../Core/obsidian/board/README.md)和[依赖来源与许可](../Core/front/THIRD-PARTY-NOTICES.md)随源码提供。
 
-[CLI客户端](../Core/code/personal-agent-os/scripts/paos_cat_cli.py)连接既有[roundtable后端](https://github.com/xiangscream/co-agent-2/tree/master/roundtable)。System版本与后端版本按配对发布记录采用，发布包不携带本机房间、账号或会话配置。
+[CLI客户端](../Core/code/paoe/scripts/paos_cat_cli.py)连接既有[roundtable后端](https://github.com/xiangscream/co-agent-2/tree/master/roundtable)。System版本与后端版本按配对发布记录采用，发布包不携带本机房间、账号或会话配置。

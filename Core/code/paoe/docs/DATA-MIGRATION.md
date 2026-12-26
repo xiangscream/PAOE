@@ -7,8 +7,8 @@
 停写后再切换。先备份旧目录，按项目逐个导入。下面以一个项目为例，安装级工位用 `rooter` 替换 `project-ID`。从 System 根目录运行。
 
 ```text
-python Core/code/personal-agent-os/scripts/paos_dispatch_migrate.py import Data/mail/project-ID/dispatch Data/mail/project-ID/dispatch.sqlite3
-python Core/code/personal-agent-os/scripts/paos_dispatch_migrate.py export Data/mail/project-ID/dispatch.sqlite3 BACKUP/project-ID/dispatch
+python Core/code/paoe/scripts/paos_dispatch_migrate.py import Data/mail/project-ID/dispatch Data/mail/project-ID/dispatch.sqlite3
+python Core/code/paoe/scripts/paos_dispatch_migrate.py export Data/mail/project-ID/dispatch.sqlite3 BACKUP/project-ID/dispatch
 ```
 
 用实际 Data 根路径。导入不移动原件。核对记录数和导出内容，确认同号可查后再启用新版并归档旧目录。已有同号不同内容时停下核对。新版只读数据库。

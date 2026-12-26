@@ -39,7 +39,7 @@ class BoardTests(unittest.TestCase):
             encoding="utf-8")
         register_library_roots(self.libs, workflow_root=workflow, skill_root=skill)
         write_installation_descriptor(self.install,
-                                      source_root=str(PACKAGE / "code/personal-agent-os"),
+                                      source_root=str(PACKAGE / "code/paoe"),
                                       data_root=str(self.base / "data"), library_roots_config=str(self.libs))
         self.registry = ProjectRegistry(self.install)
         self.roots = {}

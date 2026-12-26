@@ -359,7 +359,7 @@ def render_fixed_entry(
         template = Path(posix_windows_drive_locator(entry_template)).expanduser().resolve()
     elif source_root:
         source = Path(posix_windows_drive_locator(source_root)).expanduser().resolve()
-        if (source.name.casefold(), source.parent.name.casefold(), source.parent.parent.name.casefold()) != ("personal-agent-os", "code", "core"):
+        if (source.name.casefold(), source.parent.name.casefold(), source.parent.parent.name.casefold()) != ("paoe", "code", "core"):
             raise WorkstationProblem("workstation_entry_template_missing", "非标准 System 源码布局；请显式提供 --entry-template。")
         template = source.parent.parent.parent / "Project-Template/Workstations/_workstation/ENTRY.md"
     else:

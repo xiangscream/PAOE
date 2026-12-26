@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(CORE / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(CORE / 'code/paoe/scripts'))
 from paos_guide import GuideProblem, build_guide_diff
 
 

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
-SCRIPTS = PACKAGE / "code/personal-agent-os/scripts"
+SCRIPTS = PACKAGE / "code/paoe/scripts"
 sys.path.insert(0, str(PACKAGE))
 sys.path.insert(0, str(SCRIPTS))
 from front.paos_front_server import Board

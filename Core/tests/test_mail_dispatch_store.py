@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/paoe/scripts"))
 from paos_mail import (
     DISPATCH_SCHEMA, _dispatch_db_path, read_dispatch, _render_mail, _sha256_text,
     dispatch_status, send_mail,

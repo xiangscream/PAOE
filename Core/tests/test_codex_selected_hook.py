@@ -15,7 +15,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import test_codex_context_hook as fixture_module
 import paos_codex_hook_install as install
 
-SCRIPTS = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+SCRIPTS = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
 
 
 def breakaway_restriction():

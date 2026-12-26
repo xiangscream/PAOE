@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/paoe/scripts'))
 
 import paos_mint
 import test_mint as fixtures

@@ -18,7 +18,7 @@ import unittest
 import test_headless
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "code" / "personal-agent-os" / "scripts" / "paos.py"
+CLI = ROOT / "code" / "paoe" / "scripts" / "paos.py"
 
 
 class StageTwoDiscoveryTests(unittest.TestCase):
@@ -73,7 +73,7 @@ class StageTwoDiscoveryTests(unittest.TestCase):
         # The exact same code path renders human-readable routes without writing.
         import io
         import contextlib
-        scripts = ROOT / "code" / "personal-agent-os" / "scripts"
+        scripts = ROOT / "code" / "paoe" / "scripts"
         sys.path.insert(0, str(scripts))
         import paos
         out = io.StringIO()
@@ -131,7 +131,7 @@ class StageTwoDiscoveryTests(unittest.TestCase):
         support = self.f.call('peers', '3002', 'S001')[1]['installation_support'][0]
         self.assertIn('--to S099', support['send_hint'])
         self.assertIn('wake status rooter S099', support['contact_hint'])
-        sys.path.insert(0, str(ROOT / "code" / "personal-agent-os" / "scripts"))
+        sys.path.insert(0, str(ROOT / "code" / "paoe" / "scripts"))
         import paos
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

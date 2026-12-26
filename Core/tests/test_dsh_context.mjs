@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate as nextTick } from 'node:timers/promises'
-import { registerContextHooks } from '../code/personal-agent-os/adapters/dsh/session.mjs'
+import { registerContextHooks } from '../code/paoe/adapters/dsh/session.mjs'
 
 function harness() {
   const hooks = new Map(), observed = [], stops = [], followups = [], steering = [], warnings = []

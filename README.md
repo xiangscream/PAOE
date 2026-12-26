@@ -4,7 +4,7 @@
 
 在 PAOE 里，项目首页写当前结论，负责人的待办保留你的原话、打算和下一步。校对的人接下意见、改完交回，你在画板上点开同一份稿件就能继续讨论。换到另一家客户端时，接手者还可以从这些文件恢复工作。
 
-[快速开始](#quick-start) · [术语表](Learning/GLOSSARY.md) · [安装与升级](UPGRADE.md) · [从一封校对意见读源码](Core/code/personal-agent-os/CODE-TOUR.md)
+[快速开始](#quick-start) · [术语表](Learning/GLOSSARY.md) · [安装与升级](UPGRADE.md) · [从一封校对意见读源码](Core/code/paoe/CODE-TOUR.md)
 
 ## Quick Start
 
@@ -50,7 +50,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_mail_claim.py -v
 | EXM | 有价值的原话、经历和判断依据 | 保留原始出处及引用关系 |
 | Data 与库外历史 | 登记、收件库、提醒记录与旧稿 | 仅复制 Markdown 会漏掉运行记录。先读[收件记录迁移](UPGRADE.md#0337-收件记录迁移) |
 
-完整的个人环境需要自己的项目、方法库和会话绑定。这里公开的是协作程序、模板与示例。想了解工作约定可读[公共指南](Guide/AGENTS.md)，想接着开发可读[工程原则](Core/code/personal-agent-os/docs/DEVELOPMENT-PRINCIPLES.md)。
+完整的个人环境需要自己的项目、方法库和会话绑定。这里公开的是协作程序、模板与示例。想了解工作约定可读[公共指南](Guide/AGENTS.md)，想接着开发可读[工程原则](Core/code/paoe/docs/DEVELOPMENT-PRINCIPLES.md)。
 
 ## 许可
 

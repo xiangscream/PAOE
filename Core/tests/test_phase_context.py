@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "paoe" / "scripts"))
 from paos_context import _linked_task_texts, guidance_text, read_context, read_current_task
 from paos_guidance import DELIVERY_GUIDE, RESUME_GUIDE, guide_excerpt, resolve_guide_ref, with_guidance_hint
 from paos_todo import render_todo

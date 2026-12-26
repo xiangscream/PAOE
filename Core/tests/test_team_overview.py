@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'
+SCRIPTS = Path(__file__).resolve().parents[1] / 'code/paoe/scripts'
 sys.path.insert(0, str(SCRIPTS))
 from paos_agent_numbers import NumbersProblem
 from paos_contact import _team_heading_home

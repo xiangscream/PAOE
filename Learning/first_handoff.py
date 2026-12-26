@@ -12,7 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import Any
 
-SOURCE = Path(__file__).resolve().parents[1] / "Core/code/personal-agent-os"
+SOURCE = Path(__file__).resolve().parents[1] / "Core/code/paoe"
 sys.path.insert(0, str(SOURCE / "scripts"))
 
 from paos_installation import write_installation_descriptor

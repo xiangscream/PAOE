@@ -21,7 +21,7 @@ class RulesSync:
         source = Path(posix_windows_drive_locator(self.descriptor["source_root"])).expanduser()
         self.source = source
         self.templates = None
-        if tuple(part.casefold() for part in source.parts[-3:]) == ("core", "code", "personal-agent-os"):
+        if tuple(part.casefold() for part in source.parts[-3:]) == ("core", "code", "paoe"):
             self.templates = source.parents[2].resolve() / "Project-Template"
         rooter = self.descriptor.get("rooter_home")
         self.rooter = Path(posix_windows_drive_locator(rooter)).expanduser().resolve() if rooter else None
@@ -66,7 +66,7 @@ class RulesSync:
         retry = any(item.retry for item in self.errors)
         if self.templates is None:
             results.append(_result(TargetStatus("system", self.source, "source_error",
-                                                "安装的 source_root 未指向 System/Core/code/personal-agent-os")))
+                                                "安装的 source_root 未指向 System/Core/code/paoe")))
         else:
             for document in DOCUMENTS:
                 template = self.templates / document

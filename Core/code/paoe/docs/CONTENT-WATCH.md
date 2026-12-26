@@ -27,7 +27,7 @@ process releases the lock automatically. The leftover file is not a stale lock.
 
 The default `content watch` command also applies the managed blocks of
 `Project-Template/AGENTS.md` and `Project-Template/WORK-LEAD.md`. The canonical template
-directory is under the System root of the registered `Core/code/personal-agent-os`
+directory is under the System root of the registered `Core/code/paoe`
 installation. The observer subscribes to that directory, the registry directory,
 and the exact downstream rule directories before reconciling them. A new
 registration enters the rule pass while the observer is running.
@@ -101,7 +101,7 @@ consumer contract. No production watcher or task scheduler is enabled by tests.
 ```powershell
 python -m unittest discover -s Core/tests -p test_content_watch.py -v
 python -m unittest discover -s Core/tests -p test_rules_sync.py -v
-python Core/code/personal-agent-os/scripts/verify.py
+python Core/code/paoe/scripts/verify.py
 ```
 
 The dedicated tests use actual temporary directories, native Windows notifications,

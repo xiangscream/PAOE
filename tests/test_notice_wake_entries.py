@@ -13,8 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SYSTEM = next(p for p in Path(__file__).resolve().parents if (p / 'Core/code/personal-agent-os/scripts/paos.py').is_file())
-SCRIPTS = SYSTEM / 'Core/code/personal-agent-os/scripts'
+SYSTEM = next(p for p in Path(__file__).resolve().parents if (p / 'Core/code/paoe/scripts/paos.py').is_file())
+SCRIPTS = SYSTEM / 'Core/code/paoe/scripts'
 MOTHER = SYSTEM / 'Project-Template/Workstations/_workstation/notices'
 sys.path.insert(0, str(SCRIPTS))
 import codex_receiver_session_start

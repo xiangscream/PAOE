@@ -9,7 +9,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1]
 PLUGIN = CORE/'obsidian/paoe-board-readonly'
-SOURCE = CORE/'code/personal-agent-os'
+SOURCE = CORE/'code/paoe'
 sys.path.insert(0,str(SOURCE/'scripts'))
 from paos_installation import write_installation_descriptor
 from paos_todo import render_todo, TASK_FIELDS

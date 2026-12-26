@@ -10,7 +10,7 @@ Use the OpenCode server configuration for the selected Windows process. Add an e
 {
   "plugins": [
     {
-      "package": "D:/path/to/paired/Core/code/personal-agent-os/adapters/opencode",
+      "package": "D:/path/to/paired/Core/code/paoe/adapters/opencode",
       "options": {
         "installation": "D:/path/to/installation.selected.json",
         "catUrl": "http://127.0.0.1:18871",

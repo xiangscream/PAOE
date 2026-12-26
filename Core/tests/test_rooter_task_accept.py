@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/personal-agent-os/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'code/paoe/scripts'))
 import test_history_archive as fixtures
 from paos_team import acceptance_versions
 from paos_todo import read_todo, render_todo

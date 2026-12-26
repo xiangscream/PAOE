@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "personal-agent-os" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code" / "paoe" / "scripts"))
 from wakeup_native.process_identity import process_snapshot
 
 

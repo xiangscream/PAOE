@@ -28,7 +28,7 @@
 在包根或任意工作目录执行：
 
 ```text
-python code/personal-agent-os/scripts/verify.py
+python code/paoe/scripts/verify.py
 ```
 
 Core verification covers portable setup, file-backed state, native adapter contracts and Python syntax.

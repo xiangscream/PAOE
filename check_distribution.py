@@ -113,7 +113,7 @@ def check(path, commit):
             subprocess.run([*python, "Core/tests/system-board/" + suite, "-v"], cwd=root, check=True)
         subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
         subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, check=True)
-        subprocess.run([*python, "Core/code/personal-agent-os/scripts/verify.py"],
+        subprocess.run([*python, "Core/code/paoe/scripts/verify.py"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)
 

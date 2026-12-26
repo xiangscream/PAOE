@@ -12,7 +12,7 @@
 
 ## 0.3.46 交接与代码导读
 
-从[一封校对意见](Core/code/personal-agent-os/CODE-TOUR.md)读懂认领、进度、提醒和交付。本版拆开命令声明、工位定位、查信和归档，统一办信与宿主回执的解释。CLI 用法与数据格式沿用上一版。
+从[一封校对意见](Core/code/paoe/CODE-TOUR.md)读懂认领、进度、提醒和交付。本版拆开命令声明、工位定位、查信和归档，统一办信与宿主回执的解释。CLI 用法与数据格式沿用上一版。
 
 按整包更新共用程序，保留原安装描述、收件存储和工位原件。更新前让内容观察器正常排空，更新后沿原入口启动。逐项目运行 `paos --json task lines <项目号>`，再沿一封已有交接核对发件人看到的任务号。项目画板仍为 0.5.0，无需重新分发同版插件。
 
@@ -32,7 +32,7 @@
 
 云桥先把 S033 的定向回件存到原工位。对同一封回件，只有原绑定明确返回忙或离线、确认未提交时，云桥才能再次提醒。已受理、结果不明、换绑、STOP、已认领或已处理时均不再提交。旧铸币记录占用同一来源时保留原请求号和回执。普通邮件和 CAT 仍按原规则去重。
 
-先升级 System，再由云桥维护人接入 `wake trigger` 的 `--retry-unsubmitted`。本版只认 `--source-kind system` 和 `mail:dot-re-…` 来源，原信必须是项目 `3002` 的 `S033` 发给该工位的定向回件。这两个值是[当前实现](Core/code/personal-agent-os/scripts/paos.py)中 `_verify_wake_source` 的固定限制。命令里的项目号则取收件人的登记项目，唤醒 Rooter 用 `rooter rooter-001`。不得另传 `--root` 或 `--model`。
+先升级 System，再由云桥维护人接入 `wake trigger` 的 `--retry-unsubmitted`。本版只认 `--source-kind system` 和 `mail:dot-re-…` 来源，原信必须是项目 `3002` 的 `S033` 发给该工位的定向回件。这两个值是[当前实现](Core/code/paoe/scripts/paos.py)中 `_verify_wake_source` 的固定限制。命令里的项目号则取收件人的登记项目，唤醒 Rooter 用 `rooter rooter-001`。不得另传 `--root` 或 `--model`。
 
 回退前停用云桥的新调用，保留收件库、绑定和提醒记录，避免重投。
 
@@ -62,7 +62,7 @@
 在解包后的 System 根目录运行。下例中的工位号和安装文件换成本机已登记的值。
 
 ```powershell
-$tool = 'Core/code/personal-agent-os/scripts/paos_inbox_migrate.py'
+$tool = 'Core/code/paoe/scripts/paos_inbox_migrate.py'
 $install = "$HOME/.paos/installation.json"
 python $tool --installation-file $install --home S001 check
 python $tool --installation-file $install --home S001 apply
@@ -93,7 +93,7 @@ python $tool --installation-file $install --home S001 apply
 python Core/portable.py plan
 python Core/portable.py init --workflow-root <Workflow库绝对路径> --skill-root <Skill库绝对路径>
 python Core/portable.py doctor
-python -X utf8 -B Core/code/personal-agent-os/scripts/paos.py --installation-file Core/config/local/installation.json health
+python -X utf8 -B Core/code/paoe/scripts/paos.py --installation-file Core/config/local/installation.json health
 ```
 
 这一步建立本机配置和空安装数据。已有 Rooter 工位可通过 `--rooter-home` 指定实际绝对路径。新项目、员工及其原生会话按入职流程分别登记。外置数据根由维护者事先定位，`doctor` 检查当前 checkout 的配置。已有安装用它自己的安装描述核对。

@@ -121,7 +121,7 @@ def check_templates(system: Path, installation_file: Path, retired=()):
         (home / 'TODO.md').write_text(todo, 'utf-8')
         entry = render_fixed_entry(project={'id':project_id}, session={'id':home_id},
             workstation_path=home, entry_template=str(mother / 'Workstations/_workstation/ENTRY.md'),
-            guide_root=str(system / 'Guide'), source_root=str(system / 'Core/code/personal-agent-os'),
+            guide_root=str(system / 'Guide'), source_root=str(system / 'Core/code/paoe'),
             installation_file=str(installation_file), staff_number=staff_number)
         target = home / 'ENTRY.md'; target.write_text(entry, 'utf-8')
         errors, _ = inspect_markdown(target, retired)

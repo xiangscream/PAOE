@@ -23,7 +23,7 @@ from urllib.parse import unquote
 import test_headless
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "code" / "personal-agent-os" / "scripts"
+SCRIPTS = ROOT / "code" / "paoe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import paos
 from paos_todo import parse_todo, render_todo
@@ -380,8 +380,8 @@ class StageOneEntryTests(unittest.TestCase):
     def test_changed_navigation_links_and_anchors_resolve(self):
         # Only live Source documentation belongs to this test.  System/Guide
         # has its own link check in the System release workflow.
-        paths = [ROOT / 'code/personal-agent-os/AGENTS.md',
-                 ROOT / 'code/personal-agent-os/README.md']
+        paths = [ROOT / 'code/paoe/AGENTS.md',
+                 ROOT / 'code/paoe/README.md']
         for path in paths:
             text = path.read_text(encoding="utf-8")
             # Code examples describe generated documents, not links in this file.

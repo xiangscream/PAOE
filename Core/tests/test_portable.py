@@ -26,7 +26,7 @@ class PortableTests(unittest.TestCase):
         for name in portable.SCHEMAS:
             shutil.copyfile(portable.ROOT / "config" / f"{name}.example.json",
                             self.root / "config" / f"{name}.example.json")
-        cli = self.root / "code/personal-agent-os/scripts/paos.py"
+        cli = self.root / "code/paoe/scripts/paos.py"
         cli.parent.mkdir(parents=True)
         cli.write_text("# synthetic CLI\n", encoding="utf-8")
         self.external = (Path(self.temp.name) / "independent libraries").resolve()
@@ -120,7 +120,7 @@ class PortableTests(unittest.TestCase):
         self.assertFalse(portable.local_dir(self.root).exists())
 
     def test_missing_source_cli_rejects_install(self):
-        (self.root / "code/personal-agent-os/scripts/paos.py").unlink()
+        (self.root / "code/paoe/scripts/paos.py").unlink()
         with self.assertRaises(portable.PortableError):
             self.init()
 

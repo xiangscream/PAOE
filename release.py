@@ -46,37 +46,37 @@ def validate_path(name: str) -> None:
 EXAMPLE_PATHS = {
     # Minified conditional before the file extension regexp in the board reader.
     'Core/obsidian/paoe-board-readonly/main.js': {'P:' + r'/\.'},
-    'Core/code/personal-agent-os/adapters/opencode/README.md': {
-        'D:' + '/path/to/paired/Core/code/personal-agent-os/adapters/opencode',
+    'Core/code/paoe/adapters/opencode/README.md': {
+        'D:' + '/path/to/paired/Core/code/paoe/adapters/opencode',
         'D:' + '/path/to/installation.selected.json'},
-    'Core/code/personal-agent-os/docs/CODEX-SELECTED-HOOK.md': {
+    'Core/code/paoe/docs/CODEX-SELECTED-HOOK.md': {
         'C:' + '/Users/' + 'USER/.codex/hooks.json',
         'D:' + '/review/codex-selected', 'D:' + '/review/installation.selected.json',
         'D:' + '/review/codex-global', 'D:' + '/review/installation.global.json',
         'D:' + '/review/codex-selected/configuration'},
-    'Core/code/personal-agent-os/docs/CONTENT-WATCH.md': {'C:' + '/path/installation.json'},
+    'Core/code/paoe/docs/CONTENT-WATCH.md': {'C:' + '/path/installation.json'},
     'Core/obsidian/types/obsidian.d.ts': {
         'C:' + '/Users/' + 'John/Documents/ObsidianVault/foo/bar.md',
         'C:' + r'\Users\John\Documents\ObsidianVault\foo\bar.md'},
     'Core/front/ui/tests/markdown.test.ts': {'C:' + '/example/Doc.md'},
-    'Core/code/personal-agent-os/docs/RUNTIME-INJECTION.md': {
+    'Core/code/paoe/docs/RUNTIME-INJECTION.md': {
         'C:' + '/path/to/product-authorized-extension/.runtime.json',
         'C:' + '/原目标的STOP路径', 'C:' + '/实际Python/python.exe',
         'C:' + '/本机私有目录/opencode-server-auth.json'},
-    'Core/code/personal-agent-os/scripts/paos_cat_relay_windows.py': {
+    'Core/code/paoe/scripts/paos_cat_relay_windows.py': {
         'C:' + '/path', 'C:' + r'\Windows\System32\wsl.exe', 'C:' + r'\\path'},
-    'Core/code/personal-agent-os/scripts/paos_library.py': {'C:' + '/...'},
-    'Core/code/personal-agent-os/scripts/paos_workstation.py': {
+    'Core/code/paoe/scripts/paos_library.py': {'C:' + '/...'},
+    'Core/code/paoe/scripts/paos_workstation.py': {
         'C:' + '//...', 'C:' + '/…', 'C:' + r'\...'},
-    'Core/code/personal-agent-os/scripts/tests/test_codex_session_start_guard.py': {
+    'Core/code/paoe/scripts/tests/test_codex_session_start_guard.py': {
         'C:' + '/PAOS/receiver/runtime.json', 'C:' + '/Python/python.exe', 'C:' + r'\\PAOS\\receiver\\STOP'},
-    'Core/code/personal-agent-os/scripts/tests/test_codex_windows_execution.py': {
+    'Core/code/paoe/scripts/tests/test_codex_windows_execution.py': {
         'C:' + '/Python/python.exe', 'C:' + '/private/runtime.json',
         'C:' + '/安装目录/paos', 'C:' + r'\\安装目录\\paos\\scripts\\runtime_injection.py'},
-    'Core/code/personal-agent-os/scripts/tests/test_opencode_v2_injection.py': {
+    'Core/code/paoe/scripts/tests/test_opencode_v2_injection.py': {
         'C:' + '/PAOS', 'C:' + '/Python/python.exe', 'C:' + '/private/opencode-auth.json',
         'C:' + '/work', 'C:' + '/工作区'},
-    'Core/code/personal-agent-os/scripts/wakeup_native/workbuddy_extension/test.cjs': {
+    'Core/code/paoe/scripts/wakeup_native/workbuddy_extension/test.cjs': {
         'D:' + '/work/WorkBuddy/resources/app.asar.unpacked/main/preload/fork-preload.cjs'},
     'Core/tests/test_stage1_entry.py': {'C:' + '/Users/' + 'remo', '/home/' + 'remo'},
 }

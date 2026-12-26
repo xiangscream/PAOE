@@ -6,7 +6,7 @@ description: 按需读取：发布范围、实际运行采用、成员例外及�
 tags: upgrade, adoption, recovery
 status: active
 version: 22
-absorbed_tips: [{"tip_id":"tip-s010-d217-scoped-validation-adoption-20261020","source_sha256":"74681c883f88d96b2668f3fdac3a7dfc51b5276c6e936e2080c5fdc35db3fad9","evidence_ref":"https://github.com/xiangscream/personal-agent-os/blob/0bd6f915a25723bc5123ed7d0518f9074b1118b6/docs/handoff/v15-d1-20261016/D217-FINAL-RETURN-S010-20261020.md"}]
+absorbed_tips: [{"tip_id":"tip-s010-d217-scoped-validation-adoption-20261020","source_sha256":"74681c883f88d96b2668f3fdac3a7dfc51b5276c6e936e2080c5fdc35db3fad9","evidence_ref":"https://github.com/xiangscream/paoe/blob/0bd6f915a25723bc5123ed7d0518f9074b1118b6/docs/handoff/v15-d1-20261016/D217-FINAL-RETURN-S010-20261020.md"}]
 ---
 
 # 发布采用与回退
@@ -92,7 +92,7 @@ paos --json content watch --rules-status
 
 ### 手动诊断
 
-`Core/code/personal-agent-os/scripts/paos_agents_common.py` 使用同版安装描述和明确的母本路径：
+`Core/code/paoe/scripts/paos_agents_common.py` 使用同版安装描述和明确的母本路径：
 
 ```sh
 python paos_agents_common.py --installation-file /path/to/installation.json --template /path/to/Project-Template/AGENTS.md --check
