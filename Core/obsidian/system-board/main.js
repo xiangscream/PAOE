@@ -85,10 +85,13 @@ class SystemView extends ItemView{
     const doc=host.ownerDocument,win=doc.defaultView
     const stateDir=path.join(core.data,'runtime','system-board')
     const highlightFile=path.join(stateDir,'highlight.json')
-    const owner=this
-    const markdownHost=new Component()
-    owner.addChild(markdownHost)
-    const renderMarkdown=(markdown,target)=>MarkdownRenderer.render(owner.app,markdown,target,'',markdownHost)
+    // The board keeps static text and its own link handlers. Do not keep
+    // the renderer or its event subscriptions alive when the user moves on.
+    const renderMarkdown=async(markdown,target)=>{
+      const part=this.addChild(new Component())
+      try{await MarkdownRenderer.render(this.app,markdown,target,'',part)}
+      finally{this.removeChild(part)}
+    }
     const styles=doc.createElement('style')
     styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
     root.append(styles)
@@ -109,7 +112,7 @@ class SystemView extends ItemView{
       if(op==='cat_post')value={...value,url:requireCat()}
       return current.ask(op,value)
     }
-    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,renderMarkdown,
+    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,renderMarkdown,read:load('reading.js'),
       // Only the reader returns a checked local file, never take a path from an HTML frame.
       mediaBytes:file=>fs.promises.readFile(file),
       methods:()=>{
@@ -193,7 +196,6 @@ class SystemView extends ItemView{
       resize.disconnect()
       doc.removeEventListener('visibilitychange',visible)
       stop();board.dispose();host.remove()
-      try{owner.removeChild(markdownHost)}catch(_){}
     }}
   }
   async onClose(){this.disposeBoard?.()}

@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - name: Install the offline System board test browser
         run: |
-          python -m pip install playwright==1.65.3
+          python -m pip install playwright==1.65.3 markdown-it-py==4.0.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m playwright install --only-shell chromium
       - name: Build once from the checked-out commit

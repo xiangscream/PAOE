@@ -157,6 +157,8 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
   font-weight:700;line-height:1.35;margin:18px 0 10px;letter-spacing:0;
 }
 .md-preview>:first-child{margin-top:0}
+.md-preview strong,.md-story strong{font-weight:700;flex:none}
+.md-preview pre,.md-story pre{user-select:text;white-space:pre-wrap}
 .md-preview .line{margin:0 0 12px;white-space:normal}
 .md-preview p.line{margin:0 0 12px}
 .md-preview blockquote.line{margin:10px 0 14px;padding:2px 0 2px 14px;border-left:2px solid #444;color:#454545}
@@ -183,7 +185,6 @@ pre{font:14px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
   display:inline;min-height:0;padding:0 2px;text-decoration:underline;text-underline-offset:3px;
   font-weight:600;text-align:left;vertical-align:baseline;white-space:normal;
 }
-.md-preview .md-task,.md-story .md-task{font-family:var(--mono);margin-right:2px}
 .md-story{font-size:15px;line-height:1.75}
 .md-story .line{white-space:normal}
 .md-story>.line{margin:0 0 22px}

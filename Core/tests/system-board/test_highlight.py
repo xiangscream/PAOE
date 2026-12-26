@@ -367,6 +367,7 @@ class HighlightTests(unittest.TestCase):
                       start.watch=module.exports.watch
                       return start
                     }
+                    if(base==='reading.js')return ()=>{}
                     if(base==='canvas.js')return makeBoard
                     if(base==='cat.js')return ()=>''
                     if(base==='opinion.js')return ()=>{}

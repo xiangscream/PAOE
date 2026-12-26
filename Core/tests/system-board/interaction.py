@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import os
 import sys
 from playwright.sync_api import sync_playwright,expect
+from markdown_it import MarkdownIt
 
 core=Path(__file__).resolve().parents[2]
 board=Path(os.environ.get('BOARD_PLUGIN',core/'obsidian/system-board')).resolve()
@@ -80,6 +81,10 @@ def run(root,browser):
             raise OSError('响应中断')
         return reader.request(op,value)
     p.expose_function('ask',ask)
+    # Outside Obsidian only: supply the same Markdown-to-DOM boundary with
+    # plain CommonMark. The shipped plugin uses the desktop renderer.
+    parser = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable('table')
+    p.expose_function('markup', parser.render)
     files={f.name:f.read_text(encoding='utf8') for f in board.iterdir() if f.suffix in ('.js','.css')}
     snap=reader.snapshot()
     p.evaluate("""({files,snap})=>{
@@ -88,7 +93,9 @@ def run(root,browser):
        const style=document.createElement('style');style.textContent=files['style.css']+files['card.css'];shadow.append(style)
        window.opened=[]
        const open=load('open.js')({openExternal:async url=>opened.push(url)})
-       window.board=load('canvas.js')(shadow,{open,cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,
+       window.board=load('canvas.js')(shadow,{open,read:load('reading.js'),
+         renderMarkdown:async(text,el)=>{el.innerHTML=await window.markup(text)},
+         cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,
          requireCat:()=>{if(window.offline)throw Error('CAT 未启用')},
          legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
        board.update(snap)
@@ -261,7 +268,7 @@ def run(root,browser):
     expect(p.locator('.panel')).to_contain_text('再核镜头')
     expect(p.locator('.intent .story .turn')).to_have_count(2)
     expect(p.locator('.intent blockquote').first).to_have_text('留下背影')
-    expect(p.locator('.intent .story b')).to_have_text('当前共识')
+    expect(p.locator('.intent .story strong')).to_have_text('当前共识')
     expect(p.locator('.intent details[open]')).to_have_count(0)
     p.get_by_text('交付时的原文',exact=True).click()
     p.locator('.panel summary').filter(has_text='确认分镜').click()
