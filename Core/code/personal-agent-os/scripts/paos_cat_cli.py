@@ -195,7 +195,11 @@ def execute_cat(args, client, text_arg, *, checkpoint=None, installation=None):
         reader = getattr(args, "home", None)
         if not reader:
             return result
-        ids = [m["id"] for m in result.get("messages", []) if reader in m.get("recipients", [])]
+        # CAT stores a seat number. The CLI already resolved that explicit
+        # number to its mailbox Home; older room messages may use either ID.
+        aliases = getattr(args, "_staff_number_resolved", {}).get("home", (reader,))
+        ids = [m["id"] for m in result.get("messages", [])
+               if any(alias in m.get("recipients", []) for alias in aliases)]
         return _receipt(result, installation, args.room_id, reader, ids)
     if command == "close":
         payload = {"actor_id": args.actor_id, "action": args.action} if args.actor_id or args.action != "request" else {}

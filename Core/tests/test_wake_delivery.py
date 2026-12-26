@@ -136,6 +136,24 @@ class WakeDeliveryTests(TestCase):
         self.assertTrue(any(other in text for text in sent))
         self.assertTrue(any("ordinary" in text for text in sent))
 
+    def test_read_after_lost_progress_matches_staff_number_and_registered_home(self):
+        self.bind()
+        report(self.f.data, self.home, self.session, self.session, "active")
+        (self.f.root / "numbers.json").write_text(json.dumps({self.home: "S902"}), encoding="utf8")
+        for mid in ("first", "second", "other"):
+            self.f.call("agent", "pointer", "--to", self.home, "--source-id", "room:" + mid,
+                        "--created-at", "2026-12-22T03:00:00Z", "--body", "http://localhost/" + mid)
+        response = {"ok": True, "messages": [
+            {"id": "first", "recipients": ["S902"]},
+            {"id": "second", "recipients": [self.home]},
+            {"id": "other", "recipients": ["S002"]},
+        ]}
+        with patch.object(paos.RestClient, "request", return_value=response):
+            def read():
+                return self.f.call("cat", "read", "room", "--home", "S902")[1]["dismissed_pointers"]
+            self.assertEqual(read(), 2)
+            self.assertEqual(read(), 0)
+
     def test_explicit_direct_and_rooter_pointer(self):
         self.bind()
         args = ("attention", "source-register", "3002", self.home, "--summary", "Doc",
