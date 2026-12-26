@@ -1,8 +1,25 @@
-"""Plugin selection contracts. Fixtures exist only in memory."""
+"""Plugin selection contracts and the installed Windows entry point."""
 import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 import obsidian_release as bundle
+from check_distribution import check_home_entry
+
+
+@unittest.skipUnless(os.name == 'nt', 'Windows launcher')
+class EntryTests(unittest.TestCase):
+    def test_project_output_cannot_mask_a_failed_launcher(self):
+        with tempfile.TemporaryDirectory(prefix="PAOE 入口 ") as tmp:
+            entry = Path(tmp) / "test.cmd"
+            entry.write_text('@echo {"ok":true,"project":{"id":"3003"}}\n@exit /b 7\n', encoding='ascii')
+            env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR')}
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                check_home_entry(Path(tmp), "& '.\\test.cmd'", env)
+            self.assertEqual(failure.exception.returncode, 7)
 
 
 class PluginPackageTests(unittest.TestCase):

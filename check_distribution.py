@@ -97,6 +97,23 @@ def required_checks(root):
         raise SystemExit("Required distribution checks missing, skipped or failed")
 
 
+def check_home_entry(home: Path, command: str, env: dict[str, str]) -> None:
+    """Follow the generated ENTRY from its Home and verify its actual answer."""
+    system = Path(env['SystemRoot']) / 'System32'
+    ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
+    # Without PATHEXT, PowerShell can dispatch .cmd asynchronously and return
+    # before the child answers. Preserve only standard executable extensions.
+    env = dict(env, PATH=str(system), PATHEXT='.COM;.EXE;.BAT;.CMD', SystemDrive=ps.drive)
+    script = (
+        "$ErrorActionPreference='Stop'; "
+        f"$reply = {command} --json project show 3003 | ConvertFrom-Json; "
+        "if (-not $reply.ok -or $reply.project.id -ne '3003') { throw 'ENTRY did not return the project' }; "
+        "exit $LASTEXITCODE"
+    )
+    subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command', script],
+                   env=env, cwd=home, check=True, capture_output=True, timeout=30)
+
+
 def check_reconnect(plugins, env):
     """Move only the disposable plugin tree. Execute the original Home command unchanged."""
     import json
@@ -113,7 +130,7 @@ def check_reconnect(plugins, env):
         raise RuntimeError('Node required on the build host for the two host adapters')
     system = Path(env['SystemRoot']) / 'System32'
     # The Windows launcher uses chcp. Keep OS utilities, not the build host's Python.
-    env = dict(env, PATH=str(system))
+    env = dict(env, PATH=str(system), SystemDrive=system.drive)
 
     def cli(*args):
         result = subprocess.run(
@@ -151,11 +168,7 @@ def check_reconnect(plugins, env):
     plugins.rename(moved)
     core = moved / 'paoe-core'
     cli('install', 'connect', vault)
-    # The step runs in a read-only CI job against a newly generated fixture.
-    ps = system / 'WindowsPowerShell/v1.0/powershell.exe'
-    subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command',
-                    "$ErrorActionPreference='Stop'; " + command[1] + " --json project show 3003; exit $LASTEXITCODE"],
-                   env=env, cwd=home, check=True, stdout=subprocess.DEVNULL, timeout=30)
+    check_home_entry(home, command[1], env)
     adapter = core / 'Core/code/paoe/adapters/dsh/paos-core.mjs'
     subprocess.run([node, '--input-type=module', '-e', """
         import {pathToFileURL} from 'node:url'
