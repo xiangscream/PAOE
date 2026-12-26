@@ -62,7 +62,16 @@ def latest(text: str, *, at: str = "", count: int = 2) -> str:
         raise ValueError("原稿里没有这个块号")
     if len(starts) <= count:
         return text
-    return text[:starts[0]].rstrip() + "\n\n[中间经过见原稿]\n\n" + text[starts[-count]:]
+    # A personal task can start with a direct quotation. A shared draft may
+    # instead put the original request in the paragraph under the first date.
+    lead = text[:starts[0]].rstrip()
+    if not re.search(r"^> ", lead, re.M):
+        first=text[starts[0]:starts[1]]
+        if re.search(r"^> ",first,re.M):
+            lead=text[:starts[1]].rstrip()
+            if starts[1]==starts[-count]:
+                return text
+    return lead + "\n\n[中间经过见原稿]\n\n" + text[starts[-count]:]
 
 
 def intent_link(head: str) -> re.Match | None:

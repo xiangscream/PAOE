@@ -45,6 +45,7 @@ def add_phase_parsers(sub):
     read = ctx.add_parser("read", help="Read original phase inputs from the registered Home")
     read.add_argument("home")
     read.add_argument("--task", default="")
+    read.add_argument("--full-journal", action="store_true", help="展开本次任务和关联稿的全部历史")
     read.add_argument("--stable", action="store_true",
                       help="Keep recovery originals and pinned rules separate from live Current and Task")
     read.add_argument(
@@ -218,7 +219,7 @@ def execute_phase(args: Namespace, installation: Path, identity: Callable[..., d
             sources=getattr(args, "source", ()),
             guide_root=guide_root,
             workflow_root=workflow_root,
-            stable=stable,
+            stable=stable, full_journal=getattr(args,"full_journal",False),
         )
         if not result["task_id"] or not any(d["kind"] == "task" for d in result["documents"]):
             return result

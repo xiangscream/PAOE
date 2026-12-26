@@ -88,6 +88,28 @@ class Journal(unittest.TestCase):
         self.assertIn("第0次",self.call("resume",B,"--at","#^turn-0")["text"])
         self.assertEqual(read_todo(self.path)["counts"]["total"],1)
 
+    def test_automatic_resume_returns_original_request_and_latest_turns_only(self):
+        note=self.f.vault/"Works/共同稿.md"
+        note.parent.mkdir(exist_ok=True)
+        note.write_text("# 本次交接\n", encoding="utf-8")
+        self.start("--note",str(note))
+        for i in range(5):
+            self.call("log",B,"--quote",f"反馈第{i}次","--body",f"原处理{i}")
+        from paos_context import read_context
+        home=dict(home_id=B,home_kind="project_agent",home_path=str(self.path.parent),
+                  project_id="3002",project_root=str(self.f.vault))
+        def body(**kwargs):
+            result=read_context(home,staff_number="S002",reason="resume",**kwargs)
+            pieces=[d["body"] for d in result["documents"] if Path(d["path"])==note]
+            self.assertEqual(len(pieces),1)
+            return pieces[0]
+        brief=body()
+        self.assertIn("反馈第0次",brief)
+        self.assertNotIn("反馈第2次",brief)
+        self.assertIn("原处理4",brief)
+        self.assertIn("原处理2",body(full_journal=True))
+        self.assertIn("原处理2",body(sources=[note.as_posix()]))
+
     def test_only_authored_links_are_working_targets(self):
         sample="[意图稿](<one.md>)"
         self.assertTrue(intent_link("详见"+sample))

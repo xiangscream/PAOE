@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from paos_guide_paths import guide_path
+from paos_note import latest, note_of
 from paos_todo import TodoProblem, parse_todo, task_beginnings
 from paos_workstation import posix_windows_drive_locator
 
@@ -193,7 +194,7 @@ def _roster_path(project, guide_root):
     return next((path for path in candidates if path.is_file()), candidates[0])
 
 
-def _linked_task_texts(text, home_path, project=None):
+def _linked_task_texts(text, home_path, project=None, *, already_read=None):
     """Read explicit project-local links from the focused Task, keeping their sections.
 
     Ordinary prose links are relative to the Home TODO first and may also use
@@ -220,6 +221,8 @@ def _linked_task_texts(text, home_path, project=None):
             ),
             None,
         )
+        if path is not None and path == already_read:
+            continue
         if path is None:
             if filename.lower().endswith((".md", ".txt")):
                 missing.append(raw)
@@ -379,7 +382,7 @@ def read_current_task(home):
 
 
 def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
-                 guide_root=None, workflow_root=None, stable=False):
+                 guide_root=None, workflow_root=None, stable=False, full_journal=False):
     home_path = Path(home["home_path"])
     project = Path(home["project_root"]) if home["project_root"] else home_path
     guide_roots = []
@@ -408,6 +411,8 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
     task_body = ""
     task_source_refs = []
     task_input_texts = []
+    shared = None
+    brief = not full_journal and reason != "stage" and not stable
     todo_project_id = ""
 
     def read(kind, path, *, transform=None, optional=False, section=""):
@@ -527,6 +532,11 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                         start = starts[task_id]
                         end = next((i for i in starts.values() if i > start), len(rows))
                         task_body = "".join(rows[start:end]).strip()
+                        if brief and task.get("body"):
+                            # Only shorten our dated journal. Preserve the exact task header,
+                            # human prose, plan, links and all structured fields after the body.
+                            journal = task["body"]
+                            task_body = task_body.replace(journal, latest(journal), 1)
                         documents.append(
                             {
                                 "kind": "task",
@@ -535,6 +545,11 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
                                 "body": task_body,
                             }
                         )
+                    if not stable and not turn:
+                        note = note_of(home,task)
+                        if note != todo_path and note.suffix.lower()==".md":
+                            shared=note
+                            related.append(note.as_posix())
                     related += task["source_refs"]
                     if any(ref.startswith("team-plan:") for ref in task["source_refs"]):
                         read("work_lead", project / "WORK-LEAD.md")
@@ -620,15 +635,18 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             )
             continue
         before = len(documents)
-        read("input", path, optional=locator not in sources, section=unquote(anchor))
-        if locator in task_source_refs and len(documents) > before:
+        # An explicitly requested original or named section is always complete.
+        excerpt = brief and path==shared and not anchor and locator not in sources
+        read("input", path, optional=locator not in sources, section=unquote(anchor),
+             transform=latest if excerpt else None)
+        if (locator in task_source_refs or path==shared) and len(documents) > before:
             document = documents[-1]
             if document["kind"] == "input":
                 task_input_texts.append(guidance_text(document["body"], original=True, journal=not anchor))
 
     if not turn and not rooter:
         linked_texts, linked_missing = (
-            _linked_task_texts(task_body, home_path, project) if task_body else ([], [])
+            _linked_task_texts(task_body, home_path, project, already_read=shared) if task_body else ([], [])
         )
         task_texts = ([task_body] if task_body else []) + task_input_texts + linked_texts
         invalid_literals = [
