@@ -138,20 +138,9 @@ def read_deleted(home, kind, ref, home_id=None):
     return record
 
 
-def _transfer(home, mid, notice, meta, installation, disposition, preserved, takeaway):
-    """Verify one sender and one delivery, without enumerating unrelated mail.
-
-    Only an explicit reader decision can retire an unclaimed FYI. For a job the
-    owner saves the useful instruction before deleting the envelope. The MID
-    stays attached until the deletion receipt has committed.
-    """
-    from paos_stage import task_snapshot
+def _check_assignment(home, mid, notice, meta, installation):
     from paos_task_links import lookup
     from paos_mint import home_todo
-    from paos_todo import write_todo
-
-    if not notice["read"] or notice["read_by_home_id"] != home["home_id"]:
-        raise ValueError("本人尚未实读，保留原信")
     if meta.get("sender_kind") == "agent":
         sender = lookup(installation, meta["sender_id"])
         ref = f'assign-mail:{meta["project_id"]}:{mid}'
@@ -160,8 +149,38 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
         direct = f'assign:{home["home_id"]}/{notice.get("claim_task_ref", "")}'
         for task in home_todo(sender)["tasks"]:
             refs = task["source_refs"]
-            if ref in refs and (disposition != "transferred" or direct not in refs):
+            if ref in refs and (not notice["claimed"] or direct not in refs):
                 raise ValueError("主线仍以原信分工，请负责人先直接关联本人接手任务")
+
+
+def _transfer(home, mid, notice, meta, installation, disposition, preserved, takeaway):
+    """Verify one sender and one delivery, without enumerating unrelated mail.
+
+    Only an explicit reader decision can retire an unclaimed FYI. For a job the
+    owner saves the useful instruction before deleting the envelope. The MID
+    stays attached until the deletion receipt has committed.
+    """
+    from paos_stage import task_snapshot
+    from paos_todo import write_todo
+
+    if not notice["read"] or notice["read_by_home_id"] != home["home_id"]:
+        raise ValueError("本人尚未实读，保留原信")
+    _check_assignment(home, mid, notice, meta, installation)
+    if disposition == "transferred" and not preserved.startswith("task:"):
+        # The author owns the note. We only verify its saved block, never
+        # append prose, infer a task or manufacture a claim.
+        if notice["claimed"] or takeaway:
+            raise ValueError("原稿归位限未认领信，不写入任务要点")
+        name, _, block = preserved.rpartition("#^")
+        path = Path(name)
+        if not block or not path.is_absolute() or path.suffix.lower() != ".md" or not path.is_file():
+            raise ValueError("请提供已有 Markdown 原件的绝对路径和 #^块号")
+        if path.resolve().parent in {(Path(home["home_path"]) / folder).resolve()
+                                     for folder in ("mailbox", "notices")}:
+            raise ValueError("请将内容归入原稿，不能用临时输入本身保全")
+        if sum(line.strip() == "^" + block for line in path.read_text("utf-8-sig").splitlines()) != 1:
+            raise ValueError("原稿块号不存在或重复，保留原信")
+        return
     if disposition == "read_only":
         if notice["claimed"] or notice["state"] == "handled":
             raise ValueError("已认领或已办的信不能作为普通提醒退出")
@@ -180,13 +199,13 @@ def _transfer(home, mid, notice, meta, installation, disposition, preserved, tak
     return note
 
 
-def _release_locator(home, mid, receipt):
+def _release_locator(home, mid, task_id):
     """Resume safely after a committed transfer. Do not rewrite other sources."""
     from paos_stage import task_snapshot
     from paos_todo import write_todo, read_todo
-    if not any(t["id"] == receipt["claim_task_ref"] for t in read_todo(Path(home["home_path"]) / "TODO.md")["tasks"]):
+    if not any(t["id"] == task_id for t in read_todo(Path(home["home_path"]) / "TODO.md")["tasks"]):
         return  # The entire task has since left the active sheet.
-    path, before, doc, task = task_snapshot(home, receipt["claim_task_ref"])
+    path, before, doc, task = task_snapshot(home, task_id)
     ref = "mail:" + mid
     if ref in task["source_refs"]:
         task["source_refs"].remove(ref)
@@ -221,6 +240,9 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
     if kind == "mail" and _mail_archive(home, ref, installation_file):
         return {"source_ref": ref, "state": "archived_retained"}
     if existing:
+        if (disposition == "transferred" and
+                (existing["disposition"] != disposition or existing["preserved_ref"] != preserved_ref)):
+            raise ValueError("此原号已有不同的收尾记录，请先核对原去向")
         notice_id = existing["notice_id"]
     elif kind == "mail":
         from paos_attention_service import AttentionServiceProblem
@@ -261,11 +283,22 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
         return source in anchors or local_source(source_root, source) in input_paths
 
     todo = read_todo(base / "TODO.md")
+    # A completed letter can leave an ongoing task. The task itself and
+    # all other links remain. Resume only the original committed removal.
     transfer_id = ""
-    if existing and existing["disposition"] == "transferred":
-        transfer_id = existing["claim_task_ref"]
-    elif not existing and disposition == "transferred":
-        transfer_id = preserved_ref.removeprefix("task:")
+    if existing:
+        if existing["disposition"] == "transferred":
+            transfer_id = existing.get("claim_task_ref", "")
+        else:
+            transfer_id = existing.get("release_task", "")
+    elif kind == "mail" and preserved_ref.startswith("task:"):
+        target = preserved_ref[5:]
+        if disposition == "transferred":
+            transfer_id = target
+        elif (disposition == "consumed_deleted" and installation_file and not executed_by
+              and any(t["id"] == target and "mail:" + ref in t["source_refs"] for t in todo["tasks"])):
+            transfer_id = target
+
     def required_by(document):
         required = []
         for task in document["tasks"]:
@@ -273,12 +306,12 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                 continue
             sources = [s for s in task["source_refs"] if not (
                 transfer_id == task["id"] and s == "mail:" + ref)]
-            if early:
+            if early or transfer_id:
                 sources.extend(task["acceptance_refs"])
                 sources.extend(row["source_ref"] for row in task["checkpoints"] + task["notify_after"])
             if any(references_input(s) for s in sources if s):
                 required.append(task["id"])
-        if early and any(references_input(s) for s in document["current"]["context_refs"]):
+        if (early or transfer_id) and any(references_input(s) for s in document["current"]["context_refs"]):
             required.append("Current")
         return required
 
@@ -316,6 +349,11 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                 _check_notice_home(home, notice, installation_file)
         if disposition == "consumed_deleted" and (not notice["read"] or notice["state"] != "handled"):
             raise ValueError("普通输入须先实际消费并办结；撤回/替代不能冒充消费")
+        if transfer_id and disposition == "consumed_deleted":
+            meta, notice = _mail_source(home, ref, installation_file)
+            _check_assignment(home, ref, notice, meta, installation_file)
+            if required_by(read_todo(base / "TODO.md")):
+                raise ValueError("新增任务依赖，保留原信")
         if early:
             meta, notice = _mail_source(home, ref, installation_file)
             note = _transfer(home, ref, notice, meta, installation_file, disposition, preserved_ref, takeaway)
@@ -357,6 +395,8 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
                   "files": [p.relative_to(base).as_posix() for p in files]}
         # A handling decision or custodian action is not proof of a claim.
         # Preserve only the original claimant and task, in this same marker.
+        if transfer_id and disposition == "consumed_deleted":
+            record["release_task"] = transfer_id
         if notice and notice["claimed"]:
             record["claimed_by_home_id"] = notice["claimed_by_home_id"]
             record["claim_task_ref"] = notice["claim_task_ref"]
@@ -383,8 +423,10 @@ def delete_input(home, *, message_id="", notice_id="", disposition="consumed_del
             return {"source_ref": ref, "state": "cleanup_pending", "removed": removed,
                     "failed": name, "error": str(error), "retry": "使用相同输入再次执行 input-cleanup"}
         removed.append(name)
-    if existing["disposition"] == "transferred" and transfer_id:
-        _release_locator(home, ref, existing)
+    release = (existing.get("claim_task_ref") if existing["disposition"] == "transferred"
+               else existing.get("release_task"))
+    if release:
+        _release_locator(home, ref, release)
     return {"source_ref": ref, "notice_id": notice_id, "state": "deleted", "disposition": existing["disposition"],
             "replayed": replayed, "removed": removed}
 
@@ -538,7 +580,7 @@ def add_cleanup_parser(sub):
     target.add_argument("--task")
     target.add_argument("--message-id")
     target.add_argument("--notice-id")
-    cmd.add_argument("--preserved-ref", default="", help="保全原件；transferred 使用 task:任务号；纯提醒 read_only 可不填")
+    cmd.add_argument("--preserved-ref", default="", help="保全原件；transferred 使用 task:任务号 或绝对路径.md#^块号，已办信指定 task:任务号 可解除该信引用；纯提醒 read_only 可不填")
     cmd.add_argument("--disposition", choices=["consumed_deleted", "withdrawn", "superseded", "transferred", "read_only"], default="consumed_deleted")
     cmd.add_argument("--takeaway", default="", help="transferred 专用。将要点写入 --preserved-ref task:任务号，保持任务未完。read_only 限本人判明无行动的提醒")
     cmd.add_argument("--decision-ref", default="")

@@ -115,6 +115,12 @@ def split_present(locator: str) -> tuple[str, SplitResult]:
     return project, address._replace(path=local)
 
 
+def _control(row):
+    """Only the task fields owned by the CLI are structural."""
+    match = _TASK_LINE.fullmatch(row)
+    return match if match and match[1] in TASK_FIELDS.values() else None
+
+
 def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(task, dict):
         _bad("任务必须是对象。")
@@ -129,7 +135,7 @@ def normalize_task(task: dict[str, Any]) -> dict[str, Any]:
     if state not in TASK_STATES:
         _bad(f"任务状态必须是 {sorted(TASK_STATES)} 之一。")
     body = task.get("body", "")
-    if not isinstance(body, str) or any(_TASK_HEADER.fullmatch(row) or _TASK_LINE.fullmatch(row)
+    if not isinstance(body, str) or any(_TASK_HEADER.fullmatch(row) or _control(row)
                                         or row.startswith("# ") for row in body.splitlines()):
         _bad("任务正文不能嵌入任务头、顶级标题或工具字段。")
     present = _scalar(task.get("present", ""), "task.present")
@@ -364,7 +370,15 @@ def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
             continue
         if task is None:
             _bad("Tasks 仅支持 Markdown checkbox 任务；格式为 - [ ] **T-001** · 标题。", line=first_line+offset)
-        if prose and not _TASK_LINE.fullmatch(line):
+        field = _TASK_LINE.fullmatch(line)
+        if field and field[1] not in inverse:
+            # Handwritten Markdown can follow machine fields. Keep it with
+            # the task body, including any following continuation lines.
+            prose = True
+            current_list = current_notice = None
+            task["body"] += line + "\n"
+            continue
+        if prose and not field:
             # A Markdown link, wikilink or bold phrase is ordinary prose.
             # Reserve checkbox rows and the colon-bearing field syntax.
             if (re.match(r"^- \[[^\[\]]?\](?:\s|$)", line)
@@ -373,10 +387,8 @@ def _parse_tasks(rows: list[str], first_line: int) -> list[dict[str, Any]]:
             task["body"] += line + "\n"
             continue
         prose = False
-        if match := _TASK_LINE.fullmatch(line):
+        if match := field:
             label, val = match.group(1), match.group(2) or ""
-            if label not in inverse:
-                _bad(f"未知任务字段：{label}", line=first_line+offset)
             key = inverse[label]
             if key in task:
                 _bad(f"重复任务字段：{label}", line=first_line+offset)
@@ -615,7 +627,7 @@ def _patch_tasks(raw: bytes, previous: dict, doc: dict) -> str:
 
     人可以在任务标题下补充原话、判断和试过的办法。行号会随手写内容
     改变，所以只在本次读取的文本里用行号切片。未改的任务整段沿用，
-    改动项保留第一个工具字段之前的正文。删除责任另走退表入口。
+    改动项把手写说明与原有正文一起放在工具字段之前。删除责任另走退表入口。
     """
     lines = raw.decode("utf-8-sig").splitlines(keepends=True)
     eol = "\r\n" if b"\r\n" in raw else "\n"
@@ -640,18 +652,23 @@ def _patch_tasks(raw: bytes, previous: dict, doc: dict) -> str:
         item = normalize_task(item)
         if item["body"] != old["body"]:
             _bad("工具只更新任务字段，请直接编辑任务正文。")
-        # Only the task marker/title and structured tail are machine-owned.
-        tail = next((i for i in range(start+1, end) if _TASK_LINE.fullmatch(lines[i].rstrip("\r\n"))), end)
+        # Preserve the original prose bytes on ordinary edits. Only a
+        # handwritten section inside the field list needs regrouping.
+        tail = next((i for i in range(start+1, end) if _control(lines[i].rstrip("\r\n"))), end)
         header, *fields = _task_lines({**item, "body": ""})
         if item["title"] == old["title"]:
             # Keep the author's header spacing even on a checkbox transition.
             header = lines[start].rstrip("\r\n")
             header = header[:3] + TASK_MARKERS[item["state"]] + header[4:]
         output.append(header + eol)
-        body_end = tail
-        while body_end > start + 1 and not lines[body_end-1].strip():
-            body_end -= 1
-        output.extend(lines[start+1:body_end])
+        if any(_TASK_LINE.fullmatch(row.rstrip("\r\n")) and not _control(row.rstrip("\r\n"))
+               for row in lines[tail:end]):
+            # The parser has joined all handwritten sections in source order.
+            output.append(old["body"].replace("\n", eol) + eol)
+        else:
+            while tail > start + 1 and not lines[tail-1].strip():
+                tail -= 1
+            output.extend(lines[start+1:tail])
         if fields:
             if not output[-1].endswith("\n"):
                 output.append(eol)
