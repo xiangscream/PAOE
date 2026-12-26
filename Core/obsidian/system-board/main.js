@@ -82,8 +82,39 @@ class SystemView extends ItemView{
   getDisplayText(){return 'System 画板'}
   async onOpen(){
     const vault=this.app.vault.adapter.getBasePath()
-    if(!fs.existsSync(path.join(vault,'.paoe-system-vault')))throw Error('请从 System 打开')
-    const dir=path.join(vault,this.app.vault.configDir,'plugins',id)
+    const ws=this.app.workspace
+    const message=this.contentEl.createDiv()
+    message.textContent='请启用 PAOE 主体并接入当前库。'
+    let session,closed=false
+    this.focusTarget=target=>{
+      if(session)session.focus(target)
+      else this.pendingTarget=target
+    }
+    // Subscribe first. A previously loaded core answers the request synchronously.
+    // A CAT change only replaces the endpoint, not an open draft or a reader.
+    const connect=api=>{
+      if(closed)return
+      if(api&&path.resolve(api.vault)!==path.resolve(vault))return
+      if(api&&session&&['installation','python','source','data','plugins'].every(k=>session.core[k]===api[k])){
+        session.core.catUrl=api.catUrl
+        return
+      }
+      session?.dispose()
+      session=null
+      message.hidden=!!api
+      if(!api)return
+      session=this.mountBoard({...api})
+      if(this.pendingTarget){
+        session.focus(this.pendingTarget)
+        this.pendingTarget=null
+      }
+    }
+    this.registerEvent(ws.on('paoe:core',connect))
+    this.disposeBoard=()=>{closed=true;session?.dispose();message.remove()}
+    ws.trigger('paoe:request',connect)
+  }
+  mountBoard(core){
+    const dir=path.join(core.plugins,id)
     const load=name=>require(path.join(dir,name))
     const start=load('worker.js'),mount=load('canvas.js')
     const container=this.contentEl
@@ -92,7 +123,8 @@ class SystemView extends ItemView{
     host.style.height='100%'
     const root=host.attachShadow({mode:'open'})
     const doc=host.ownerDocument,win=doc.defaultView
-    const highlightFile=path.join(dir,'highlight.json')
+    const stateDir=path.join(core.data,'runtime','system-board')
+    const highlightFile=path.join(stateDir,'highlight.json')
     const styles=doc.createElement('style')
     styles.textContent=['style.css','card.css'].map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n')
     root.append(styles)
@@ -103,17 +135,31 @@ class SystemView extends ItemView{
       unwatch?.();unwatch=null
       current?.close();current=null
     }
-    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask:(...a)=>current.ask(...a),
+    function requireCat(){
+      if(!core.catUrl)throw Error('当前库的 CAT 未启用，请启用后再试。')
+      return core.catUrl
+    }
+    function ask(op,value){
+      if(!current)throw Error('画板已暂停，请返回画板再试。')
+      if(op==='cat')value={room:value,url:requireCat()}
+      if(op==='cat_post')value={...value,url:requireCat()}
+      return current.ask(op,value)
+    }
+    const board=mount(root,{cat:load('cat.js'),annotate:load('opinion.js'),ask,requireCat,
       // Only the reader returns a checked local file, never take a path from an HTML frame.
       mediaBytes:file=>fs.promises.readFile(file),
-      methods:()=>load('methods.mjs'),
+      methods:()=>{
+        const lib=load('methods.mjs')
+        return {methods:kind=>lib.methods(kind,core.installation),
+          registeredTools:()=>lib.registeredTools(core.installation)}
+      },
       open:load('open.js')(shell),legacy:win.localStorage,memory:()=>openMemory(this.app),
       highlightClear:()=>writeHighlight(highlightFile,{nodes:[],note:''}),
       refresh:()=>refresh(null)})
     function report(e){board.error(e.message||String(e))}
     // A link may reveal a hidden tab before its first snapshot or resize.
     // Consume the latest request once, so future file events never move the user.
-    this.focusTarget=target=>{pendingFocus=target;flushFocus()}
+    const focus=target=>{pendingFocus=target;flushFocus()}
     function flushFocus(){
       if(!pendingFocus||!ready||doc.hidden||!host.clientWidth||!host.clientHeight)return
       const target=pendingFocus
@@ -143,7 +189,7 @@ class SystemView extends ItemView{
         flushFocus()
         if(changed===null){
           unwatch?.()
-          unwatch=watch(snap,dir,refresh,report)
+          unwatch=watch(snap,stateDir,refresh,report)
           // Reconcile files touched while attaching the initial watchers.
           board.highlight(readHighlight(highlightFile))
           const recent=Object.entries(snap.watch).filter(([,file])=>{
@@ -160,15 +206,19 @@ class SystemView extends ItemView{
         return
       }
       if(!show){stop();return}
-      current=start(path.join(dir,'reader.py'))
+      current=start(path.join(dir,'reader.py'),core)
       query=Date.now()
       refresh(null)
     }
     const resize=new win.ResizeObserver(visible)
     resize.observe(host)
     doc.addEventListener('visibilitychange',visible)
-    this.disposeBoard=()=>{resize.disconnect();doc.removeEventListener('visibilitychange',visible);stop();board.dispose();host.remove()}
     visible()
+    return {core,focus,dispose(){
+      resize.disconnect()
+      doc.removeEventListener('visibilitychange',visible)
+      stop();board.dispose();host.remove()
+    }}
   }
   async onClose(){this.disposeBoard?.()}
 }

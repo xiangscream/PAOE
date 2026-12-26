@@ -13,7 +13,11 @@ async function exercise(){
   assert.equal(os.homedir(),process.cwd())
   const plugin=process.env.BOARD_PLUGIN||path.join(__dirname,'../../obsidian/system-board')
   const {methods,registeredTools}=require(path.resolve(plugin,'methods.mjs'))
-  write('.paos/installation.json',JSON.stringify({library_roots_config:path.resolve('roots.json')}))
+  const installation=path.resolve('乙 库/installation.json')
+  write('.paos/installation.json',JSON.stringify({library_roots_config:path.resolve('other.json')}))
+  write('other.json',JSON.stringify({tool_catalog:path.resolve('other.md')}))
+  write('other.md','甲库登记')
+  write(installation,JSON.stringify({library_roots_config:path.resolve('roots.json')}))
   write('roots.json',JSON.stringify({
     skill_root:path.resolve('skill'),workflow_root:path.resolve('workflow'),tool_catalog:path.resolve('local.md')
   }))
@@ -26,13 +30,14 @@ async function exercise(){
   write('tool/view.md','工具用法')
   write('local.md','本机登记')
   for(const [kind,expected] of [['workflow','走查步骤'],['skill','校对步骤'],['tool','工具用法']]){
-    const rows=await methods(kind)
+    const rows=await methods(kind,installation)
     assert.equal(rows.length,1)
     assert.equal(await rows[0].original(),expected)
   }
-  assert.equal((await registeredTools()).body,'本机登记')
+  assert.equal((await registeredTools(installation)).body,'本机登记')
+  assert.equal((await registeredTools(path.resolve('.paos/installation.json'))).body,'甲库登记')
   write('skill/proof/SKILL.md','---\nid: proof\nstatus: retired\n---\n旧稿')
-  await assert.rejects((await methods('skill'))[0].original(),/已归档/)
+  await assert.rejects((await methods('skill',installation))[0].original(),/已归档/)
   console.log('PASS plugin-local workflow, skill, tool, local catalog and retirement')
 }
 

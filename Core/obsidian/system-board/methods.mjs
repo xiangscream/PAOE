@@ -1,6 +1,5 @@
 // Read only the selected catalog under the registered library roots.
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
 
 const menus={workflow:'Workflow流程库.md',skill:'Skill技能库.md',tool:'Tool工具库.md'}
@@ -11,14 +10,14 @@ async function text(file){
  return (await fs.promises.readFile(real,'utf8')).replace(/^\uFEFF/,'')
 }
 
-async function roots(){
- const install=JSON.parse(await text(path.join(os.homedir(),'.paos','installation.json')))
+async function roots(installation){
+ const install=JSON.parse(await text(installation))
  if(!install.library_roots_config)throw Error('未登记方法库')
  return JSON.parse(await text(path.resolve(install.library_roots_config)))
 }
 
-export async function registeredTools(){
- const {tool_catalog}=await roots()
+export async function registeredTools(installation){
+ const {tool_catalog}=await roots(installation)
  if(!tool_catalog)throw Error('本机工具目录未登记')
  return {path:tool_catalog,body:await text(tool_catalog)}
 }
@@ -68,9 +67,9 @@ function rows(kind,source,base){
  return result
 }
 
-export async function methods(kind){
+export async function methods(kind,installation){
  if(!Object.hasOwn(menus,kind))throw Error('未知分类')
- const config=await roots()
+ const config=await roots(installation)
  const {skill_root,workflow_root}=config
  if(!skill_root||!workflow_root)throw Error('方法库未登记')
  const library=path.dirname(path.resolve(skill_root))

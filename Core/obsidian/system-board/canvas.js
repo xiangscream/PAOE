@@ -309,6 +309,8 @@ module.exports=function mount(root,api){
      }
      const send=button('',async()=>{
        if(pending||!body.value.trim())return
+       // An offline draft has never been submitted. Do not freeze it as pending.
+       api.requireCat()
        // Reminder consent applies to one send only, never to a restored draft.
        const remind=notify.checked
        notify.checked=false

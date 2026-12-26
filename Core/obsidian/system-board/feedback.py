@@ -246,7 +246,7 @@ class Feedback:
                 raise ValueError('所见内容有变，未通过')
             if not set(row['to'])<={task.split('/')[0] for task in allowed} or not any(task.split('/')[0] in row['to'] for task in row['tasks']):
                 raise ValueError('请勾选本次通过的任务发起人')
-        with layout.editing(layout.FILE):
+        with layout.editing(self.reader.layout_file):
             existing=self.records(pid)
             if row['previous']:
                 prev=next((r for r in existing if r['id']==row['previous'] and self.identity(r)==row['work']),None)

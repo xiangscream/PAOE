@@ -29,12 +29,11 @@ def add_project(root):
     write_member(vault,'2107','S962',False,'S961','校对台词')
 
 def run(root,browser):
-    from reader import Reader,layout
+    from reader import Reader
     from feedback import entries
     from paos_todo import update_task
     add_project(root)
     reader=Reader(root/'.paos/installation.json')
-    layout.FILE=root/'layout.json'
     for i,who in enumerate(['S901','S902','S911']):
         pid='2101' if i<2 else '2102'
         home=dict(home_id=who,home_kind='project_agent',project_id=pid,
@@ -79,21 +78,19 @@ def run(root,browser):
             reader.request(op,value)
             lost.append(value['id'])
             raise OSError('响应中断')
-        if op=='measure':return layout.patch(measured=value,path=layout.FILE)
-        if op=='place':return layout.patch(move=[value[k] for k in ('id','x','y')],path=layout.FILE)
         return reader.request(op,value)
     p.expose_function('ask',ask)
     files={f.name:f.read_text(encoding='utf8') for f in board.iterdir() if f.suffix in ('.js','.css')}
     snap=reader.snapshot()
-    # Send measurement updates to a disposable copy, including any saved positions.
-    save(layout.FILE,snap['layout'])
     p.evaluate("""({files,snap})=>{
        const load=name=>{const mod={};Function('module',files[name])(mod);return mod.exports}
        const shadow=document.querySelector('#root').attachShadow({mode:'open'})
        const style=document.createElement('style');style.textContent=files['style.css']+files['card.css'];shadow.append(style)
        window.opened=[]
        const open=load('open.js')({openExternal:async url=>opened.push(url)})
-       window.board=load('canvas.js')(shadow,{open,cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
+       window.board=load('canvas.js')(shadow,{open,cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,
+         requireCat:()=>{if(window.offline)throw Error('CAT 未启用')},
+         legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
        board.update(snap)
     }""",dict(files=files,snap=snap))
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
@@ -419,6 +416,12 @@ def run(root,browser):
     p.locator('.panel article button').first.click()
     p.get_by_text('回复',exact=True).click()
     p.locator('.panel textarea').fill('回复原消息')
+    p.evaluate('window.offline=true')
+    p.get_by_text('发送到原房间 · 不提醒',exact=True).click()
+    expect(p.locator('.alert')).to_contain_text('未启用')
+    expect(p.locator('.panel textarea')).to_be_editable()
+    assert not reminders
+    p.evaluate('window.offline=false')
     p.get_by_text('发送到原房间 · 不提醒',exact=True).click()
     expect(p.locator('.panel')).to_contain_text('已在原房间读到第 2 条')
     assert reminders==[False]
@@ -465,7 +468,7 @@ def run(root,browser):
         ('S901',0,250),('S902',480,250),('work:A',500,0),('work:B',1040,540)]}
     # Seed the same positions on disk so a measurement reply retains the test coordinates.
     import json
-    layout.FILE.write_text(json.dumps(snap['layout']),encoding='utf8')
+    reader.layout_file.write_text(json.dumps(snap['layout']),encoding='utf8')
     p.evaluate('data=>board.update(data)',snap)
     def wires():
         return p.locator('.wires path').evaluate_all('''paths=>paths.map(p=>{

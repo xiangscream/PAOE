@@ -10,7 +10,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 CORE = Path(__file__).resolve().parents[2]
-BOARD = CORE / 'obsidian/system-board'
+BOARD = Path(os.environ.get('BOARD_PLUGIN',CORE / 'obsidian/system-board'))
 sys.path.insert(0, str(BOARD))
 import layout
 
@@ -43,7 +43,10 @@ class HighlightTests(unittest.TestCase):
             folder = Path(tmp)
             script = folder / 'layout.py'
             shutil.copy2(BOARD / 'layout.py', script)
-            env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
+            install = folder/'installation.json'
+            install.write_text(json.dumps({'data_root':str(folder/'data')}),encoding='utf8')
+            state = folder/'data/runtime/system-board'
+            env = {**os.environ, 'PYTHONIOENCODING': 'utf-8','PAOS_INSTALLATION_FILE':str(install)}
             run = lambda *args: subprocess.run(
                 [sys.executable, '-B', str(script), *args],
                 capture_output=True, text=True, encoding='utf8', env=env)
@@ -51,13 +54,23 @@ class HighlightTests(unittest.TestCase):
             result = run('highlight', 'S901', 'work:2101/Works/topic.md', 'S901', '--note', '先看这页\n再核对')
             self.assertEqual(result.returncode, 0, result.stderr)
             expected = {'nodes': ['S901', 'work:2101/Works/topic.md'], 'note': '先看这页\n再核对'}
-            self.assertEqual(json.loads((folder / 'highlight.json').read_text('utf8')), expected)
+            self.assertEqual(json.loads((state / 'highlight.json').read_text('utf8')), expected)
             self.assertEqual(json.loads(result.stdout), expected)
-            self.assertFalse((folder / 'layout.json').exists())
+            self.assertFalse((state / 'layout.json').exists())
+            self.assertFalse((folder / 'highlight.json').exists())
 
             result = run('highlight', '--clear')
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads((folder / 'highlight.json').read_text('utf8')), {'nodes': [], 'note': ''})
+            self.assertEqual(json.loads((state / 'highlight.json').read_text('utf8')), {'nodes': [], 'note': ''})
+            old='{"S901":{"x":17,"y":42}}'
+            (folder/'layout.json').write_text(old,encoding='utf8')
+            (folder/'highlight.json').write_text('{"nodes":["S901"]}',encoding='utf8')
+            self.assertEqual(json.loads(run('layout').stdout)['S901']['x'],17)
+            self.assertEqual(run('place','S901','--x','81','--y','91').returncode,0)
+            self.assertEqual(json.loads(run('layout').stdout)['S901']['x'],81)
+            self.assertEqual((folder/'layout.json').read_text('utf8'),old)
+            self.assertEqual(json.loads((state/'highlight.json').read_text('utf8'))['nodes'],[])
+            self.assertFalse((folder/'layout.lock').exists())
 
             for args in [['highlight'], ['highlight', '--clear', 'S901'], ['highlight', '--clear', '--note', 'x']]:
                 bad = run(*args)
@@ -256,14 +269,14 @@ class HighlightTests(unittest.TestCase):
                 page.goto(host.as_uri())
                 result = page.evaluate("""async mainScript=>{
                   const files={},pending={}
-                  const highlightFile='/vault/.obsidian/plugins/system-board/highlight.json'
+                  const highlightFile='/B/data/runtime/system-board/highlight.json'
                   let highlight=JSON.stringify({nodes:['S901'],note:'初次打开'})
                   const watchers=[]
                   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
                   function emit(name){
                     for(const w of watchers)if(w.folder===highlightDir()&&!w.closed)w.cb('rename',name)
                   }
-                  function highlightDir(){return '/vault/.obsidian/plugins/system-board'}
+                  function highlightDir(){return '/B/data/runtime/system-board'}
                   const fs={
                     watch(folder,opts,cb){
                       const w={folder,cb,closed:false}
@@ -288,19 +301,22 @@ class HighlightTests(unittest.TestCase):
                     promises:{readFile:async()=>Buffer.from('')}
                   }
                   const path={
+                    resolve:value=>value,
                     join:(...parts)=>parts.join('/').replace(/\\/+/g,'/'),
                     dirname:file=>file.slice(0,file.lastIndexOf('/'))||'.'
                   }
                   const state={updates:[],highlights:[],positions:[],errors:[],asks:[]}
-                  let apiRef
+                  let apiRef,connect,starts=0,stops=0
+                  const core={vault:'/vault',plugins:'/vault/.obsidian/plugins',installation:'/B/install.json',python:'/B/python',data:'/B/data',catUrl:null}
                   const worker={
                     async ask(op,who){
                       state.asks.push(op)
+                      if(op==='cat'||op==='cat_post')return who.url
                       if(op==='snapshot')return {people:[],errors:{},roots:{},registration:'/registry',watch:{},layout:{}}
                       if(op==='layout')return {S901:{x:1,y:2}}
                       return {}
                     },
-                    close(){}
+                    close(){stops++}
                   }
                   function makeBoard(root,api){
                     apiRef=api
@@ -321,6 +337,7 @@ class HighlightTests(unittest.TestCase):
                   }
                   class ItemView{
                     constructor(leaf){this.app=leaf.app;this.contentEl=leaf.contentEl}
+                    registerEvent(){}
                   }
                   function fakeRequire(name){
                     if(name==='obsidian')return {Plugin,ItemView}
@@ -328,12 +345,14 @@ class HighlightTests(unittest.TestCase):
                     if(name==='fs')return fs
                     if(name==='path')return path
                     const base=name.split('/').pop()
-                    if(base==='worker.js')return function(){return worker}
+                    if(base==='worker.js')return function(script,api){
+                      starts++;state.install=api.installation;return worker
+                    }
                     if(base==='canvas.js')return makeBoard
                     if(base==='cat.js')return ()=>''
                     if(base==='opinion.js')return ()=>{}
                     if(base==='open.js')return ()=>({})
-                    if(name===highlightDir()+'/methods.mjs')return {local:true}
+                    if(name==='/vault/.obsidian/plugins/system-board/methods.mjs')return {registeredTools:install=>install}
                     throw Error('unexpected require '+name)
                   }
                   window.process={pid:4242}
@@ -356,6 +375,8 @@ class HighlightTests(unittest.TestCase):
                   const boardLeaf={view},notes=[],active=[]
                   plugin.app=app
                   app.workspace={
+                    on(name,fn){if(name==='paoe:core')connect=fn},
+                    trigger(name,fn){if(name==='paoe:request'&&connect)fn({...core,vault:'/other'})},
                     getLeavesOfType:t=>t==='system-board'?[boardLeaf]:notes,
                     getLeaf:()=>({async openFile(file){this.file=file;notes.push(this)},getViewState(){return {state:{file:this.file.path}}}}),
                     async revealLeaf(){},setActiveLeaf:leaf=>active.push(leaf)
@@ -364,11 +385,14 @@ class HighlightTests(unittest.TestCase):
                   await view.onOpen()
                   await plugin.protocol({focus:'S901/copy'})
                   const beforeReveal=state.asks.length
+                  if(starts!==0)throw Error('wrong vault connected')
+                  connect(core)
+                  if(starts!==0)throw Error('hidden board started a process')
                   contentEl.hidden=false
                   window.resizeBoard()
                   await sleep(100)
                   const report={}
-                  report.localMethods=apiRef.methods().local
+                  report.localMethods=[apiRef.methods().registeredTools(),state.install]
                   report.focus=[beforeReveal,state.target,active[0]===boardLeaf]
                   app.vault.getAbstractFileByPath=name=>null
                   try{await apiRef.memory()}catch(e){report.missing=e.message}
@@ -400,13 +424,29 @@ class HighlightTests(unittest.TestCase):
                   report.asksAfterLayout=[...state.asks]
                   report.positions=state.positions.length
                   report.errors=state.errors
+                  try{await apiRef.ask('cat','')}catch(e){report.offline=e.message}
+                  connect({...core,catUrl:'http://127.0.0.1:19701'})
+                  report.endpoint=await apiRef.ask('cat','')
+                  connect({...core,catUrl:'http://127.0.0.1:19702'})
+                  report.updated=await apiRef.ask('cat_post',{body:'test'})
+                  connect(null)
+                  report.unloaded=[starts,stops,watchers.every(w=>w.closed)]
+                  connect(core)
+                  await sleep(30)
                   view.onClose()
+                  connect(core)
+                  report.closed=[starts,stops]
                   report.closedWatchers=watchers.every(w=>w.closed)
                   contentEl.remove()
                   return report
                 }""", main_script)
                 self.assertEqual(result['initialUpdates'], 1, result)
-                self.assertTrue(result['localMethods'])
+                self.assertEqual(result['localMethods'], ['/B/install.json']*2)
+                self.assertIn('未启用',result['offline'])
+                self.assertEqual(result['endpoint'],'http://127.0.0.1:19701')
+                self.assertEqual(result['updated'],'http://127.0.0.1:19702')
+                self.assertEqual(result['unloaded'],[1,1,True])
+                self.assertEqual(result['closed'],[2,2])
                 self.assertEqual(result['focus'], [0,'S901/copy',True])
                 self.assertEqual(result['memory'], [1,'记忆.md',True])
                 self.assertIn('未找到',result['missing'])
