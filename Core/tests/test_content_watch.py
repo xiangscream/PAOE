@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "code/personal-agent-os/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from paos_content import list_changes, original_version
+from paos_content import list_changes, original_version, read_change
 from paos_content_watch import ContentScope, ContentWatcher, single_watcher
 from paos_content_watch_win32 import DirectorySubscription
 from paos_content_watch_cli import add_watch_parser, execute_watch
@@ -95,13 +95,35 @@ class ContentWatchTests(unittest.TestCase):
                       project_root=str(self.project), project_id="3002")
         watcher = ContentWatcher(self.scope)
         watcher.reconcile([artifact])
+        saved = self.rows()[-1]["seq"]
+        self.assertEqual(read_change(self.data, saved)["after"]["state"], "not_captured")
         deliver(self.data, target, **kwargs)
+        self.assertEqual(read_change(self.data, saved)["after"]["body"], "content")
         watcher.reconcile(self.scope.watch_roots)
         self.assertEqual(len([r for r in self.rows() if r["locator"] == str(artifact)]), 1)
         self.assertEqual(len([r for r in self.rows() if r["locator"] == str(intent)]), 1)
         artifact.write_text("changed while stopped")
         ContentWatcher(self.scope).reconcile(self.scope.watch_roots)
-        self.assertEqual(len([r for r in self.rows() if r["locator"] == str(artifact)]), 2)
+        edits = [r for r in self.rows() if r["locator"] == str(artifact)]
+        self.assertEqual(len(edits), 2)
+        last = read_change(self.data, edits[-1]["seq"])
+        self.assertEqual(last["before"]["body"], "content")
+        self.assertEqual(last["after"]["state"], "not_captured")
+        self.assertIsNone(last["after"]["body"])
+
+    def test_consecutive_edits_record_locations_without_snapshotting_drafts(self):
+        watcher = ContentWatcher(self.scope)
+        for ext in ("md", "txt"):
+            draft = self.write("Works/draft." + ext, "first")
+            watcher.reconcile([draft])
+            draft.write_text("later", encoding="utf8")
+            watcher.reconcile([draft])
+            edits = [row for row in self.rows() if row["locator"] == str(draft)]
+            self.assertEqual(len(edits), 2)
+            self.assertEqual(edits[-1]["version"], original_version(draft))
+            item = read_change(self.data, edits[-1]["seq"])
+            self.assertEqual(item["before"]["state"], "not_captured")
+            self.assertEqual(item["after"]["state"], "not_captured")
 
     @unittest.skipUnless(os.name == "nt", "Windows native notifications")
     def test_subscriptions_precede_startup_scan_and_capture_scan_race(self):

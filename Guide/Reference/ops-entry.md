@@ -72,7 +72,7 @@ $targetProject = '3004'  # 接手人所在项目，查对方唤醒状态时用
 | --- | --- | --- |
 | 看本人消费位置与积压 | `paos content status <本人Sxxx>` | 返回已消费序号、成果入口及待处理数；只读。 |
 | 接着读尚未消费的变化 | `paos content changes --home <本人Sxxx> --limit 20` | 从已提交游标继续；显式 `--after N` 可回看。 |
-| 读变化的前后原文 | `paos content show <seq>` | Markdown/TXT 的准确版本；旧记录未留正文时显示 `not_captured`，不以当前文本冒充过去。 |
+| 查变化与交付原文 | `paos content show <seq>` | 普通保存记路径和版本。显式交付和已有快照可回读原文。没留正文时显示 `not_captured`，不以当前文本冒充过去。 |
 | 正文写回后提交进度 | `paos content consume <本人Sxxx> --through <seq> --result-ref <成果>` | 只有成果实际存在才提交；读取或整理失败时不推进。 |
 | 沿主题找有依据的联系 | `paos context related <本人Sxxx> --project 3005 --source Topics/产品与Agent协作.md --depth 1 --limit 8` | 从原页派生直接关系和反向关系，保留理由、来源及原作者表述；不另建图数据库。 |
 

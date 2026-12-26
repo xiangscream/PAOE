@@ -86,7 +86,7 @@ class BusyOriginalTests(unittest.TestCase):
     def test_persistent_denial_is_visible_and_bounded(self):
         w = self.watcher
         with patch('paos_content_watch.time.monotonic') as clock, patch(
-                'paos_content_watch.snapshot_original', side_effect=PermissionError(errno.EACCES, 'denied')) as read:
+                'paos_content_watch.original_version', side_effect=PermissionError(errno.EACCES, 'denied')) as read:
             for tick in range(601):
                 clock.return_value = tick / 10
                 w.reconcile([self.file])
@@ -135,7 +135,7 @@ class BusyOriginalTests(unittest.TestCase):
             self.assertEqual(recorded().count(str(self.file)), 1)
 
     def test_unrelated_errors_propagate(self):
-        with patch('paos_content_watch.snapshot_original', side_effect=OSError(errno.EIO, 'disk')):
+        with patch('paos_content_watch.original_version', side_effect=OSError(errno.EIO, 'disk')):
             with self.assertRaisesRegex(OSError, 'disk'):
                 self.watcher.reconcile([self.file])
         with patch('paos_content_watch.changes_db', side_effect=PermissionError('database')):

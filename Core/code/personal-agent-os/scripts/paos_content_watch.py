@@ -7,7 +7,7 @@ import os
 import sqlite3
 import time
 
-from paos_content import JournalBusy, changes_db, mint_journal_wait, record_version, snapshot_original
+from paos_content import JournalBusy, changes_db, mint_journal_wait, record_version, original_version
 from paos_agents_common import project_roots
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_library import load_library_roots
@@ -188,7 +188,10 @@ class ContentWatcher:
                         continue
                     try:
                         before = file.stat()
-                        version, body = snapshot_original(file)
+                        # A save tells readers where to look. Stage delivery
+                        # preserves the exact bytes only when someone hands off
+                        # this version. A same-size edit must still be noticed.
+                        version = original_version(file)
                         after = file.stat()
                     except FileNotFoundError:
                         continue  # Atomic replacement/removal; final path event follows.
@@ -204,7 +207,7 @@ class ContentWatcher:
                         continue
                     try:
                         with changes_db(self.scope.data) as db:
-                            record_version(db, str(file), version, "original", "watcher", body=body)
+                            record_version(db, str(file), version, "original", "watcher")
                     except sqlite3.OperationalError as error:
                         if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
                             raise
