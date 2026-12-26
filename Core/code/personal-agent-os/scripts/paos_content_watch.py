@@ -2,17 +2,23 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
 import errno
+import math
 import os
 import sqlite3
 import time
 
-from paos_content import JournalBusy, changes_db, mint_journal_wait, record_version, original_version
+from paos_content import (JournalBusy, changes_db, mint_journal_wait, observer_notifications,
+                          observer_seq, record_version, original_version)
 from paos_agents_common import project_roots
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_library import load_library_roots
 from paos_workstation import posix_windows_drive_locator
-from paos_content_watch_win32 import DirectorySubscription, Overflow, wait_any
+from paos_content_watch_win32 import (
+    DirectorySubscription, Overflow, close_event, create_manual_event, set_event, wait_any,
+)
 
 
 EXCLUDED = frozenset({"data", "workstations", "mailbox", "history", "archive", "archives",
@@ -27,8 +33,13 @@ def local(raw):
 
 class ContentScope:
     def __init__(self, installation):
-        descriptor = load_installation_descriptor(Path(installation))
+        self.installation = Path(installation).resolve()
+        descriptor = load_installation_descriptor(self.installation)
         self.data = effective_data_root(descriptor).resolve()
+        config = descriptor.get("library_roots_config")
+        self.config_files = {self.installation}
+        if config:
+            self.config_files.add(local(config))
         self.blocked = [self.data]
         if descriptor.get("rooter_home"):
             self.blocked.append(local(descriptor["rooter_home"]))
@@ -147,18 +158,29 @@ class ContentWatcher:
                  settle_seconds=0.3, rules=None, mint=None):
         self.scope, self.subscription, self.emit = scope, subscription, emit
         self.settle_seconds = settle_seconds
-        self.streams, self.pending, self.retry_at = {}, {}, {}
+        self.streams, self.parents, self.pending, self.retry_at = {}, {}, {}, {}
         self.read_delays = {}
         self.journal_due = 0.0
         self.stop = None
+        self._stop_proxy = None
         self.identities = {}
-        self.next_health = 0.0
+        # Compatibility hook for an explicit replacement check; never periodic.
+        self.next_health = math.inf
         self.rules = rules
         self.mint = mint
         self.rules_due = None
         self.last_rules = None
         self.rules_ok = True
         self.content_roots = set(scope.watch_roots)
+        self.data_root = getattr(scope, 'data', None)
+        self.config_files = set(getattr(scope, 'config_files', ()))
+        self.scope_due = None
+        self.scope_retry_at = None
+        self.subscriptions_due = None
+        self.mint_event = False
+        self.mint_event_roots = set()
+        self.content_signal_seen = 0
+        self.watch_runtime = False
 
     def defer_read(self, file, exc):
         winerror = getattr(exc, "winerror", None)
@@ -206,7 +228,7 @@ class ContentWatcher:
                         self.pending[file] = time.monotonic() + self.settle_seconds
                         continue
                     try:
-                        with changes_db(self.scope.data) as db:
+                        with changes_db(self.scope.data, notify=False) as db:
                             record_version(db, str(file), version, "original", "watcher")
                     except sqlite3.OperationalError as error:
                         if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
@@ -226,18 +248,40 @@ class ContentWatcher:
 
     def connect(self, root):
         identity = root.stat().st_ino
-        if root in self.content_roots:
+        mail_root = self.data_root / "mail" if self.data_root is not None else None
+        if root in self.content_roots or root == mail_root:
             self.streams[root] = self.subscription(root)
         else:
             self.streams[root] = DirectorySubscription(root, recursive=False)
         self.identities[root] = identity
 
-    def subscribe_rules(self, now):
-        directories = self.rules.directories() if self.rules is not None else set()
+    def extra_directories(self):
+        directories = set()
+        if self.rules is not None:
+            directories.update(self.rules.directories())
         if self.mint is not None:
-            directories = set(directories) | self.mint.directories()
-        extra = {directory for directory in directories
-                 if not any(directory.is_relative_to(root) for root in self.content_roots)}
+            directories.update(self.mint.directories())
+            if self.watch_runtime:
+                directories.update(getattr(self.mint, "event_directories", lambda: set())())
+        if self.watch_runtime and self.data_root is not None and self.data_root.is_dir():
+            # Watch the parent only while a runtime subdirectory is still missing;
+            # otherwise unrelated children (tmp/logs) would wake the observer.
+            required = {self.data_root / name for name in ("content", "mail", "contact", "mint-paused")}
+            if not all(directory.is_dir() for directory in required):
+                directories.add(self.data_root)
+        for config in self.config_files:
+            if config.parent.is_dir():
+                directories.add(config.parent)
+        # Directories inside a watched content root are already observed there.
+        return {directory for directory in directories
+                if not any(directory == root or directory.is_relative_to(root) for root in self.content_roots)}
+
+    def subscribe_rules(self, now):
+        extra = self.extra_directories()
+        event_dirs = set()
+        if self.mint is not None and self.watch_runtime:
+            event_dirs.update(getattr(self.mint, "event_directories", lambda: set())())
+        self.mint_event_roots = {root for root in extra if root in event_dirs}
         existing = (self.streams.keys() | self.retry_at.keys()) - self.content_roots
         for root in existing - extra:
             if root in self.streams:
@@ -254,13 +298,33 @@ class ContentWatcher:
                 self.emit({"event": "disconnected", "root": str(root), "error": str(exc)})
         return opened
 
+    def sync_parents(self, now):
+        """Watch each content root's parent so replacement/deletion is an event."""
+        desired = {root.parent for root in self.content_roots
+                   if root.parent != root and root.parent not in self.content_roots}
+        errors = []
+        for parent in list(self.parents):
+            if parent not in desired:
+                stream = self.parents.pop(parent)
+                try:
+                    stream.close()
+                except OSError as exc:
+                    errors.append(str(exc))
+        for parent in sorted(desired - self.parents.keys()):
+            try:
+                self.parents[parent] = DirectorySubscription(parent, recursive=False)
+            except OSError as exc:
+                self.emit({"event": "parent_unwatched", "parent": str(parent), "error": str(exc)})
+        for error in errors:
+            self.emit({"event": "parent_close_error", "error": error})
+
     def wait_for_journal(self, error):
         self.emit({"event": "mint_deferred", "error": str(error), "retry_seconds": 1})
         return self.stop is not None and not self.stop.wait(1)
 
     def poll_mint(self, now, *, refresh=False):
         if now < self.journal_due:
-            return
+            return False
         try:
             with mint_journal_wait(self.wait_for_journal):
                 if refresh:
@@ -271,8 +335,10 @@ class ContentWatcher:
             # Stop or a single nonresident step. Preserve existing reservations.
             self.mint.invalidate()
             self.journal_due = time.monotonic() + 1
+            return False
         else:
             self.journal_due = 0
+            return True
 
     def refresh_rules(self, now):
         if self.rules is not None:
@@ -306,6 +372,71 @@ class ContentWatcher:
         if self.rules is not None and any(path.is_relative_to(root) for path in self.rules.directories()):
             self.rules_due = now
 
+    def root_identity_changed(self, root):
+        try:
+            return root.stat().st_ino != self.identities.get(root)
+        except OSError:
+            return True
+
+    def root_changed(self, root, now):
+        stream = self.streams.pop(root, None)
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+        self.identities.pop(root, None)
+        self.retry_at[root] = now
+        self.emit({"event": "disconnected", "root": str(root),
+                   "error": "Registered directory changed or was replaced"})
+
+    def refresh_scope(self, now):
+        if not hasattr(self.scope, "installation"):
+            self.scope_due = self.scope_retry_at = None
+            return False
+        try:
+            scope = ContentScope(self.scope.installation)
+        except (OSError, ValueError) as exc:
+            self.scope_due = None
+            self.scope_retry_at = now + 1
+            self.emit({"event": "config_error", "error": str(exc), "retry_seconds": 1})
+            return False
+        old_roots, new_roots = self.content_roots, set(scope.watch_roots)
+        self.scope, self.content_roots = scope, new_roots
+        self.config_files = set(getattr(scope, "config_files", ()))
+        previous_data = self.data_root
+        self.data_root = getattr(scope, "data", self.data_root)
+        if self.data_root != previous_data and self.data_root is not None:
+            self.content_signal_seen = observer_seq(self.data_root)
+        for root in old_roots - new_roots:
+            stream = self.streams.pop(root, None)
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            self.identities.pop(root, None)
+            self.retry_at.pop(root, None)
+        self.pending = {path: due for path, due in self.pending.items()
+                        if not any(path == root or path.is_relative_to(root) for root in old_roots - new_roots)}
+        self.read_delays = {path: delay for path, delay in self.read_delays.items()
+                            if not any(path == root or path.is_relative_to(root) for root in old_roots - new_roots)}
+        for root in sorted(new_roots - old_roots):
+            try:
+                self.connect(root)
+            except OSError as exc:
+                self.retry_at[root] = now + 1
+                self.emit({"event": "disconnected", "root": str(root), "error": str(exc)})
+            else:
+                self.reconcile_root_event(root, now)
+        self.sync_parents(now)
+        self.subscribe_rules(now)
+        if self.mint is not None:
+            self.mint.invalidate()
+        self.scope_due = self.scope_retry_at = None
+        self.emit({"event": "config_reloaded", "roots": [str(root) for root in sorted(new_roots)]})
+        return True
+
     def start(self):
         started = False
         try:
@@ -318,16 +449,28 @@ class ContentWatcher:
                 except OSError as exc:
                     self.retry_at[root] = now + 1
                     self.emit({"event": "disconnected", "root": str(root), "error": str(exc)})
+            self.sync_parents(now)
             if self.rules is not None or self.mint is not None:
-                # Queue registry notifications before taking the first registry snapshot.
+                # Queue notifications before taking the first snapshot.
                 self.subscribe_rules(now)
                 self.refresh_rules(now)
             self.emit({"event": "subscribed", "roots": [str(r) for r in self.streams]})
             if self.rules is not None:
                 self.sync_rules(time.monotonic())
             self.reconcile(sorted(self.content_roots & self.streams.keys()))
+            # Finish startup Mint snapshots before subscribing runtime directories;
+            # their writes are internal, while the final Mint step below reads all
+            # current state. Subscribe runtime inputs before that step so a commit
+            # concurrent with or after its read keeps its event.
+            if self.mint is not None and getattr(self.mint, "dirty", False):
+                self.poll_mint(time.monotonic(), refresh=True)
+            self.watch_runtime = True
+            self.subscribe_rules(time.monotonic())
+            if self.data_root is not None:
+                self.content_signal_seen = observer_seq(self.data_root)
             if self.mint is not None:
                 self.poll_mint(time.monotonic())
+            self.subscriptions_due = None
             self.emit({"event": "ready"})
             started = True
         finally:
@@ -342,13 +485,64 @@ class ContentWatcher:
 
     def step(self):
         now = time.monotonic()
+        content_db_event = False
+        for parent, stream in list(self.parents.items()):
+            try:
+                for path in stream.poll():
+                    if path in self.content_roots and self.root_identity_changed(path):
+                        self.root_changed(path, now)
+            except Overflow:
+                self.emit({"event": "overflow", "root": str(parent), "scope": "parent"})
+                for root in list(self.content_roots):
+                    if root.parent == parent:
+                        self.root_changed(root, now)
+            except OSError as exc:
+                self.parents.pop(parent, None)
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+                self.emit({"event": "disconnected", "root": str(parent), "error": str(exc),
+                           "scope": "parent"})
         for root, stream in list(self.streams.items()):
             try:
                 for path in stream.poll():
+                    if path in self.config_files or (
+                            self.data_root is not None
+                            and path.parent == self.data_root / "project-registry" / "projects"
+                            and path.suffix.lower() == ".json"):
+                        self.scope_due = now
+                        if self.rules is not None:
+                            self.rules_due = now + self.settle_seconds
+                    if path in self.content_roots and path != root:
+                        if self.root_identity_changed(path):
+                            self.root_changed(path, now)
+                        continue
                     if self.mint is not None:
                         self.mint.changed(path)
                     if self.rules is not None and self.rules.accepts(path):
                         self.rules_due = now + self.settle_seconds
+                    data_event = self.data_root is not None and (
+                        path == self.data_root or path.is_relative_to(self.data_root))
+                    if root in self.mint_event_roots and not data_event:
+                        self.mint_event = True
+                    if data_event:
+                        if path.parent == self.data_root:
+                            if path.name in {"content", "mail", "contact", "mint-paused"}:
+                                if (path not in self.streams
+                                        and not any(path == root or path.is_relative_to(root)
+                                                    for root in self.content_roots)):
+                                    self.subscriptions_due = now
+                                if path.name == "content":
+                                    content_db_event = True
+                                else:
+                                    self.mint_event = True
+                        else:
+                            parts = path.relative_to(self.data_root).parts
+                            if parts and parts[0] == "content":
+                                content_db_event = True
+                            elif parts and parts[0] in {"mail", "contact", "mint-paused"}:
+                                self.mint_event = True
                     if root in self.content_roots and path not in self.read_delays:
                         try:
                             if self.scope.allows(path):
@@ -356,16 +550,41 @@ class ContentWatcher:
                         except OSError as exc:
                             if path == root or not self.defer_read(path, exc):
                                 raise
-                if now >= self.next_health and root.stat().st_ino != self.identities[root]:
+                if (now >= self.next_health and root in self.content_roots
+                        and root.stat().st_ino != self.identities[root]):
                     raise OSError("Registered directory was replaced")
             except Overflow:
-                self.reconcile_root_event(root, now)
+                if root in self.content_roots:
+                    self.reconcile_root_event(root, now)
+                else:
+                    if self.mint is not None and (root in self.mint_event_roots
+                            or (self.data_root is not None and root.is_relative_to(self.data_root))):
+                        self.mint.invalidate()
+                        self.mint_event = True
+                    if any(config.parent == root or config.is_relative_to(root) for config in self.config_files):
+                        self.scope_due = now
+                    self.subscriptions_due = now
+                    self.schedule_rules_for_root(root, now)
                 self.emit({"event": "overflow", "root": str(root)})
             except OSError as exc:
                 self.disconnected(root, exc, now)
-                self.schedule_rules_for_root(root, now)
+                if root in self.content_roots:
+                    self.schedule_rules_for_root(root, now)
+                elif root in self.mint_event_roots and self.mint is not None:
+                    self.mint.invalidate()
+        if content_db_event and self.data_root is not None:
+            seq = observer_seq(self.data_root)
+            if seq != self.content_signal_seen:
+                self.content_signal_seen = seq
+                self.mint_event = True
         if now >= self.next_health:
-            self.next_health = now + 1
+            self.next_health = math.inf
+        if ((self.scope_due is not None and self.scope_due <= now)
+                or (self.scope_retry_at is not None and self.scope_retry_at <= now)):
+            self.refresh_scope(now)
+        if self.subscriptions_due is not None and self.subscriptions_due <= now:
+            self.subscriptions_due = None
+            self.subscribe_rules(now)
         for root, due in list(self.retry_at.items()):
             if now < due:
                 continue
@@ -380,6 +599,8 @@ class ContentWatcher:
         if self.rules_due is not None and self.rules_due <= now:
             self.refresh_rules(now)
             self.sync_rules(now)
+            if self.mint is not None:
+                self.mint_event = True
         due = [p for p, deadline in self.pending.items() if deadline <= now and now >= self.journal_due]
         for path in due:
             del self.pending[path]
@@ -388,47 +609,82 @@ class ContentWatcher:
             if path not in self.pending:
                 self.read_delays.pop(path, None)
         if self.mint is not None and now >= self.journal_due:
-            # A registered TODO edit needs no registry or directory resubscription.
-            if self.mint.dirty and not self.mint.changed_homes:
-                self.refresh_rules(now)
-            self.poll_mint(now)
+            tick = getattr(self.mint, "next_tick", None)
+            due_mint = self.mint_event or getattr(self.mint, "dirty", False) or bool(getattr(self.mint, "changed_homes", None))
+            if isinstance(tick, (int, float)):
+                due_mint = due_mint or now >= tick
+            if due_mint:
+                # A registered TODO edit needs no registry resubscription.
+                if getattr(self.mint, "dirty", False) and not getattr(self.mint, "changed_homes", None):
+                    self.refresh_rules(now)
+                if self.poll_mint(now):
+                    self.mint_event = False
 
     def close(self):
         errors = []
-        for stream in self.streams.values():
-            try:
-                stream.close()
-            except OSError as exc:
-                errors.append(str(exc))
-        self.streams.clear()
+        for streams in (self.streams, self.parents):
+            for stream in streams.values():
+                try:
+                    stream.close()
+                except OSError as exc:
+                    errors.append(str(exc))
+            streams.clear()
         if errors:
             raise OSError("; ".join(errors))
 
     def next_wait(self):
-        """Time until the next native event deadline, bounded by health/mint ticks."""
+        """Seconds to the nearest real deadline, or None to wait for an event."""
         now = time.monotonic()
         journal_gate = self.journal_due if self.journal_due > now else 0
-        deadlines = [self.next_health]
-        # Pending reads and Mint cannot execute while the journal gate is active.
+        deadlines = []
+        if math.isfinite(self.next_health):
+            deadlines.append(self.next_health)
         deadlines.extend(max(deadline, journal_gate) for deadline in self.pending.values())
         deadlines.extend(self.retry_at.values())
         if self.rules_due is not None:
             deadlines.append(self.rules_due)
+        if self.scope_due is not None:
+            deadlines.append(self.scope_due)
+        if self.scope_retry_at is not None:
+            deadlines.append(self.scope_retry_at)
+        if self.subscriptions_due is not None:
+            deadlines.append(self.subscriptions_due)
         if journal_gate:
             deadlines.append(journal_gate)
         if self.mint is not None:
-            deadlines.append(max(getattr(self.mint, "next_tick", 0), journal_gate))
-        return max(0.0, min(deadlines) - now)
+            mint_tick = getattr(self.mint, "next_tick", None)
+            if isinstance(mint_tick, (int, float)) and math.isfinite(mint_tick):
+                deadlines.append(max(mint_tick, journal_gate))
+        return max(0.0, min(deadlines) - now) if deadlines else None
 
     def wait(self, timeout):
-        """Block on native subscription events until an event or deadline."""
-        if timeout <= 0:
+        """Block on native events and the stop signal until an event or deadline."""
+        if timeout is not None and timeout <= 0:
             return False
-        return wait_any(self.streams.values(), timeout)
+        streams = [*self.streams.values(), *self.parents.values()]
+        if self._stop_proxy is not None:
+            streams.append(self._stop_proxy)
+        return wait_any(streams, timeout)
+
+    @contextmanager
+    def _stop_signal(self, stop):
+        """Release the native wait handle even when startup or draining fails."""
+        self.stop = stop
+        handle = create_manual_event()
+        self._stop_proxy = SimpleNamespace(event=handle)
+        bridge = Thread(target=lambda: (stop.wait(), set_event(handle)), daemon=True)
+        try:
+            bridge.start()
+            yield
+        finally:
+            stop.set()
+            if bridge.ident is not None:
+                bridge.join()
+            close_event(handle)
+            self._stop_proxy = None
 
     def run(self, stop):
-        self.stop = stop
-        with single_watcher(self.scope.data):
+        with single_watcher(self.scope.data), self._stop_signal(stop):
             self.start()
             try:
                 while not stop.is_set():
