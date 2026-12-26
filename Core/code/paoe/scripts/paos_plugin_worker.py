@@ -64,6 +64,7 @@ class Worker:
         plugins = Path(cfg["source_root"]).parents[3]
         self.entry = plugins / ("paoe-" + key) / "service.py"
         self.key = key
+        self._process = None
         folder = self.data.stat()
         self.name = f"Local\\PAOE.{folder.st_dev}.{folder.st_ino}.{key}.stop"
         self.record = self.data / "runtime" / "plugins" / (key + ".json")
@@ -105,6 +106,7 @@ class Worker:
                 stdin=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
+        self._process = proc
         with proc.stdout as reply:
             line = reply.readline()
         if not line:
@@ -133,6 +135,8 @@ class Worker:
                     raise c.WinError(c.get_last_error())
             finally:
                 dll.CloseHandle(process)
+        if self._process is not None:
+            self._process.wait()
         return self.status()
 
     def serve(self) -> None:

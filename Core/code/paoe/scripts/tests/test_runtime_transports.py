@@ -30,12 +30,12 @@ class TransportSplitTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        adapter = self.root / ".paos" / "bin" / "paos-dot-wake.py"
+        adapter = self.root / "paoe-dot" / "wake.py"
         adapter.parent.mkdir(parents=True)
         adapter.write_text(DOT_ADAPTER, encoding="utf-8")
         self.calls = adapter.with_name("calls.jsonl")
         self.target = {"runtime": "dot", "session_id": "cloud-session", "reminder_key": "mail:cloud-1"}
-        home = patch.object(Path, "home", return_value=self.root)
+        home = patch("runtime_transports.dot.adapter_path", return_value=adapter)
         home.start()
         self.addCleanup(home.stop)
 

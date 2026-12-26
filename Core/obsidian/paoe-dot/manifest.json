@@ -1,0 +1,9 @@
+{
+  "id": "paoe-dot",
+  "name": "PAOE Dot 桥",
+  "version": "0.4.0",
+  "minAppVersion": "1.8.0",
+  "author": "PAOE",
+  "isDesktopOnly": true,
+  "description": "连接你自己的 Dot 站点，双向转交消息。工位沿用 PAOE 主体的收信和唤醒。"
+}
