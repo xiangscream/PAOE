@@ -93,6 +93,12 @@ def execute_workstation(
                 "--protocols-root 已退役；请指定实际 System/Guide 目录的 --guide-root。",
                 error_code="workstation_protocols_root_retired",
             )
+        prepare = getattr(args, "prepare_project", False)
+        role = getattr(args, "role", None)
+        if role is not None and not prepare:
+            raise CliError("--role 需与 --prepare-project 一起使用", error_code="role_requires_project")
+        if prepare and root.resolve() != Path(posix_windows_drive_locator(project["root_path"])).resolve():
+            raise CliError("准备项目时请使用登记的项目目录", error_code="project_root_mismatch")
         detail = _session_detail(project, args.session_id)
         session = detail.get("session") or {}
         workflow_library = str(getattr(args, "workflow_library", None) or "")
@@ -124,7 +130,8 @@ def execute_workstation(
             result = ensure_fixed_workstation(
                 root=root, project=project, session=session,
                 objective=str(getattr(args, "objective", None) or ""),
-                staff_number=staff, **entry_args,
+                staff_number=staff, prepare_project=prepare, role=" ".join((role or "").split()),
+                experience_root=installation.get("experience_root") or "", **entry_args,
             )
         except (WorkstationProblem, LibraryProblem, InstallationProblem) as problem:
             raise CliError(

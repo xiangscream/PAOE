@@ -574,7 +574,9 @@ def read_context(home, *, staff_number, reason="resume", task_id="", sources=(),
             else:
                 read("background", path)
         else:
-            missing.append({
+            # A fresh project has no shared history yet. A declared link above
+            # is still required and a lost file must remain visible.
+            omitted.append({
                 "kind": "background",
                 "path": str(project / "AGENTS.md"),
                 "reason": "background_locator_missing",

@@ -107,31 +107,7 @@ def _direct_path_link(label: str, path: Path) -> str:
     return f"[{label}](<{destination}>)"
 
 
-def sync_project_agents_navigation(
-    root: Path,
-    *,
-    workflow_root: str = "",
-    skill_root: str = "",
-    tool_catalog: str = "",
-) -> dict[str, Any]:
-    """Fill project-local library navigation and report the real outcome.
-
-    Only the mother placeholder is replaced. Existing human navigation is
-    preserved. A non-sibling Workflow/Skill layout is reported as partial with
-    the links that can be proved; no physical Libraries root is guessed.
-    """
-    agents = Path(root) / "AGENTS.md"
-    result: dict[str, Any] = {"path": str(agents)}
-    if not agents.is_file():
-        return {**result, "status": "not_applicable", "reason": "agents_missing"}
-    try:
-        original = agents.read_bytes()
-        text = original.decode("utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        return {**result, "status": "unreadable", "reason": type(exc).__name__}
-    if LIBRARY_NAV_PLACEHOLDER not in text:
-        return {**result, "status": "preserved", "reason": "human_navigation_present"}
-
+def _library_links(workflow_root: str, skill_root: str, tool_catalog: str):
     def registered_path(locator: str) -> Path | None:
         locator = posix_windows_drive_locator(str(locator).strip())
         if not locator:
@@ -166,6 +142,35 @@ def sync_project_agents_navigation(
         else:
             missing.append(f"{label}（未登记、非绝对路径或不可读）")
 
+    return links, missing
+
+
+def sync_project_agents_navigation(
+    root: Path,
+    *,
+    workflow_root: str = "",
+    skill_root: str = "",
+    tool_catalog: str = "",
+) -> dict[str, Any]:
+    """Fill project-local library navigation and report the real outcome.
+
+    Only the mother placeholder is replaced. Existing human navigation is
+    preserved. A non-sibling Workflow/Skill layout is reported as partial with
+    the links that can be proved; no physical Libraries root is guessed.
+    """
+    agents = Path(root) / "AGENTS.md"
+    result: dict[str, Any] = {"path": str(agents)}
+    if not agents.is_file():
+        return {**result, "status": "not_applicable", "reason": "agents_missing"}
+    try:
+        original = agents.read_bytes()
+        text = original.decode("utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        return {**result, "status": "unreadable", "reason": type(exc).__name__}
+    if LIBRARY_NAV_PLACEHOLDER not in text:
+        return {**result, "status": "preserved", "reason": "human_navigation_present"}
+
+    links, missing = _library_links(workflow_root, skill_root, tool_catalog)
     if not links:
         return {**result, "status": "unavailable", "missing": missing,
                 "reason": "no_registered_library_entry"}
@@ -198,7 +203,7 @@ def _single_line(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
-def ensure_project_vault(root: Path) -> dict[str, Any]:
+def ensure_project_vault(root: Path, *, directories=V11_PROJECT_VAULT_DIRS) -> dict[str, Any]:
     """Ensure the minimal visible Project Vault layout without moving content.
 
     This is deliberately non-destructive. Existing directories are reused,
@@ -226,7 +231,7 @@ def ensure_project_vault(root: Path) -> dict[str, Any]:
 
     conflicts = [
         str(root / name)
-        for name in V11_PROJECT_VAULT_DIRS
+        for name in directories
         if (root / name).exists() and not (root / name).is_dir()
     ]
     if conflicts:
@@ -237,7 +242,7 @@ def ensure_project_vault(root: Path) -> dict[str, Any]:
         )
 
     created: list[str] = []
-    for name in V11_PROJECT_VAULT_DIRS:
+    for name in directories:
         path = root / name
         if not path.exists():
             path.mkdir()
@@ -245,7 +250,7 @@ def ensure_project_vault(root: Path) -> dict[str, Any]:
     return {
         "root_path": str(root),
         "created_paths": created,
-        "layout": {name: str(root / name) for name in V11_PROJECT_VAULT_DIRS},
+        "layout": {name: str(root / name) for name in directories},
     }
 
 
@@ -453,6 +458,7 @@ def render_initial_todo(
     work: dict[str, Any] | None,
     objective: str = "",
     onboarding_ref: str = "",
+    initial_work: bool = True,
 ) -> str:
     """Render the one normal new-Home TODO contract: paos-todo/v4."""
     project_id = _single_line(project.get("id"))
@@ -483,6 +489,16 @@ def render_initial_todo(
         else ""
     )
 
+    tasks = []
+    if initial_work:
+        tasks.append({"id": "T-001", "title": goal, "state": "todo", "waiting": "",
+                      "result": "", "artifact_ref": "", "notify_after": []})
+    if onboarding_ref:
+        tasks.append({
+            "id": "ONBOARD", "state": "todo",
+            "title": "入职：核对职责，配置并启用本人唤醒器，实读一次验收信并回告标记",
+            "source_refs": [onboarding_ref],
+        })
     try:
         return render_todo(
             home_kind="project_agent",
@@ -496,21 +512,7 @@ def render_initial_todo(
             context_refs=(),
             result_refs=(),
             updated_at="",
-            tasks=[
-                {
-                    "id": "T-001",
-                    "title": goal,
-                    "state": "todo",
-                    "waiting": "",
-                    "result": "",
-                    "artifact_ref": "",
-                    "notify_after": [],
-                }
-            ] + ([{
-                "id": "ONBOARD", "state": "todo",
-                "title": "入职：核对职责，配置并启用本人唤醒器，实读一次验收信并回告标记",
-                "source_refs": [onboarding_ref],
-            }] if onboarding_ref else []),
+            tasks=tasks,
         )
     except Exception as exc:
         code = str(getattr(exc, "code", "todo_render_failed"))
@@ -989,6 +991,9 @@ def ensure_fixed_workstation(
     installation_file: str = "",
     library_roots_config: str = "",
     source_root: str = "",
+    prepare_project: bool = False,
+    role: str = "",
+    experience_root: str = "",
     system_root: str = "",
 ) -> dict[str, Any]:
     """Create or repair one stable Project-local Agent Workstation.
@@ -1029,9 +1034,10 @@ def ensure_fixed_workstation(
     # A bare Core checkout can omit the System template. A partial System
     # must not silently skip first contact or publish a broken ONBOARD link.
     guide_file = _onboarding_guide(system_root)
-    if guide_file.parent.parent.is_dir() and not guide_file.is_file():
+    if (prepare_project or guide_file.parent.parent.is_dir()) and not guide_file.is_file():
         raise WorkstationProblem("workstation_guide_missing", f"缺少共享入职说明：{guide_file}")
     todo_text = render_initial_todo(
+        initial_work=not prepare_project,
         onboarding_ref=guide_file.as_posix() + "#入职" if guide_file.is_file() else "",
         project=project,
         session=session,
@@ -1039,13 +1045,19 @@ def ensure_fixed_workstation(
         objective=objective,
     )
 
-    vault = ensure_project_vault(root)
-    agents_navigation = sync_project_agents_navigation(
-        root,
-        workflow_root=workflow_library,
-        skill_root=skill_library,
-        tool_catalog=tool_index_ref,
-    )
+    if prepare_project:
+        from paos_project_notes import prepare_notes
+        vault = ensure_project_vault(root, directories=("Workstations",))
+        agents_navigation = prepare_notes(
+            root, project, agent_id, staff_number or agent_id, role, guide_file.parents[3],
+            _library_links(workflow_library, skill_library, tool_index_ref)[0], experience_root,
+        )
+        vault["created_paths"].extend(agents_navigation["created_paths"])
+    else:
+        vault = ensure_project_vault(root)
+        agents_navigation = sync_project_agents_navigation(
+            root, workflow_root=workflow_library, skill_root=skill_library, tool_catalog=tool_index_ref,
+        )
     from paos_inbox_migrate import prepare_new
     created: list[str] = []
     if not workstation.exists():

@@ -874,6 +874,8 @@ def _add_workstation(sub: argparse._SubParsersAction) -> None:
     x.add_argument("project_id")
     x.add_argument("session_id")
     x.add_argument("--root")
+    x.add_argument("--prepare-project", action="store_true", help="补齐项目入口和当前成员，保留已有笔记")
+    x.add_argument("--role", help="配合 --prepare-project，填写新成员的职责简述")
     x.add_argument("--objective")
     x.add_argument("--workflow-library")
     x.add_argument(
