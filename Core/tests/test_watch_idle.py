@@ -98,16 +98,26 @@ class IdleWatchTests(TestCase):
         f.point(ident="GATED", at=now)
         gate = now + timedelta(seconds=0.45)
         set_earliest(f.f.data, f.ident, "RUN", gate.isoformat())
+        # Startup can cross the gate. Measure delivery itself, not when
+        # the test thread happens to resume after the ready event.
+        delivered = Event()
+        calls = []
+
+        def record_wake(*args, **kwargs):
+            calls.append(datetime.now(timezone.utc))
+            delivered.set()
+            return f.wake.return_value
+
+        f.wake.side_effect = record_wake
         thread, stop, events = self.start_watcher_thread()
-        time.sleep(0.2)
-        self.assertFalse(f.wake.called)
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline and not f.wake.called:
-            time.sleep(0.02)
-        self.assertTrue(f.wake.called, events)
-        self.assertGreaterEqual(datetime.now(timezone.utc), gate - timedelta(milliseconds=50))
-        stop.set()
-        thread.join(5)
+        try:
+            self.assertTrue(delivered.wait(3), events)
+        finally:
+            stop.set()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        f.wake.assert_called_once()
+        self.assertGreaterEqual(calls[0], gate)
 
     def test_startup_due_checkpoint_runs_without_event(self):
         self.make_mint_watch()
