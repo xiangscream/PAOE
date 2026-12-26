@@ -57,172 +57,60 @@ function homeOptions(homes) {
   return Object.fromEntries(Object.entries(homes).map(([home, project]) => [home, `${home} · ${project}`]));
 }
 
-function viewTasks(view) {
-  const tasks = view && view.todo && Array.isArray(view.todo.tasks) ? view.todo.tasks
-    : view && view.read_model && Array.isArray(view.read_model.tasks) ? view.read_model.tasks : [];
-  return Array.isArray(tasks) ? tasks : [];
-}
-
-function taskOptionLabel(task) {
-  const parts = [`${task.id} · ${task.title || '未命名任务'}`];
-  const state = TASK_STATE_LABELS[task.state] || task.state;
-  if (state) parts.push(`[${state}]`);
-  if (task.waiting) parts.push(`等待：${task.waiting}`);
-  return parts.join(' · ');
-}
-
-function taskChoices(view) {
-  const tasks = viewTasks(view).filter(task => task && task.id
-    && task.state !== 'done' && task.state !== 'cancelled');
+function taskChoices({ tasks, focus }) {
   const options = {};
-  for (const task of tasks) options[String(task.id)] = taskOptionLabel(task);
-  const refs = [
-    ...(view?.todo?.current?.context_refs || []),
-    ...(view?.read_model?.current?.context_refs || []),
-  ];
-  const focusRef = refs.find(ref => typeof ref === 'string' && ref.startsWith('task:'));
-  const focusId = focusRef ? focusRef.slice(5) : '';
-  const keys = Object.keys(options);
-  return {
-    options: keys.length ? options : { '': '该工位暂无在办任务' },
-    selected: focusId && options[focusId] ? focusId : (keys[0] || ''),
-  };
+  for (const task of tasks) {
+    const state = TASK_STATE_LABELS[task.state];
+    const hint = task.waiting ? '等待：' + task.waiting : state;
+    options[task.id] = [task.id, task.title, hint].filter(Boolean).join(' · ');
+  }
+  const first = Object.keys(options)[0];
+  if (!first) return { options: { '': '该工位暂无在办任务' }, selected: '' };
+  return { options, selected: options[focus] ? focus : first };
 }
 
-function formatPaused(value) {
-  if (value === undefined || value === null) return '未知（现有只读查询未暴露暂停标记）';
-  if (typeof value === 'object') {
-    const on = value.paused ?? value.enabled ?? value.active;
-    const state = on === false ? '无' : '是';
-    return value.reason ? `${state} · ${value.reason}` : state;
-  }
-  if (typeof value === 'string') return value.trim() || '是';
-  return value ? '是' : '无';
-}
-
-function firstDefined(...values) {
-  return values.find(value => value !== undefined);
-}
-
-function firstArray(...values) {
-  return values.find(value => Array.isArray(value));
-}
-
-function formatRelation(ref) {
-  if (ref.startsWith('assign:')) return `分工 ${ref.slice(7)}`;
-  if (ref.startsWith('wait-for:')) {
-    const body = ref.slice(9);
-    const space = body.indexOf(' ');
-    if (space < 0) return `等待 ${body}`;
-    const target = body.slice(0, space);
-    try {
-      const info = JSON.parse(body.slice(space + 1));
-      return info && info.condition ? `等待 ${target}（${info.condition}）` : `等待 ${target}`;
-    } catch (_) {
-      return `等待 ${target}`;
-    }
-  }
-  return ref;
-}
-
-function runtimeReportLines(runtime) {
-  const status = runtime && runtime.status ? runtime.status : {};
-  const presenceResult = runtime && runtime.presence ? runtime.presence : {};
-  const contact = status.data && status.data.contact ? status.data.contact : {};
-  const presenceData = presenceResult.data || {};
-  const presence = contact.session_presence || presenceData.presence || null;
-  const lines = [];
-  if (presence) {
-    const state = presence.state || 'unknown';
-    const label = PRESENCE_LABELS[state] || state;
-    const generation = presence.generation !== undefined ? ` · 第 ${presence.generation} 回合` : '';
-    lines.push(`真实回合：${label}（${state}）${generation}`);
-  } else if (presenceResult.error) {
-    lines.push(`真实回合：读取失败（${presenceResult.error}）`);
-  } else {
-    lines.push('真实回合：未报告');
-  }
-  if (presenceData.node) {
-    const node = presenceData.node;
-    lines.push(`休眠接续节点：任务 ${node.task_id || '?'}${node.generation !== undefined ? ` · 第 ${node.generation} 回合` : ''}`);
-  }
-  if (presenceData.attempt) {
-    const attempt = presenceData.attempt;
-    lines.push(`上次自动尝试：${attempt.status || '?'}${attempt.request_id ? ` · 请求 ${attempt.request_id}` : ''}`);
-  }
-  if (status.error) {
-    lines.push(`工位状态：读取失败（${status.error}）`);
-  } else if (status.skipped) {
-    lines.push('工位状态：未查询');
-  } else {
-    const stopPresent = contact.stop_present;
-    lines.push(`暂停（STOP）：${typeof stopPresent === 'boolean' ? (stopPresent ? '存在' : '无') : '未提供'}`);
-    lines.push(`自动提醒暂停：${formatPaused(firstDefined(contact.mint_paused, contact.mintPaused,
-      status.data?.mint_paused, presenceData.mint_paused, presenceData.paused))}`);
-    const deliveries = Array.isArray(contact.recent_deliveries) ? contact.recent_deliveries : null;
-    if (deliveries) {
-      const deferred = deliveries.filter(row => row && row.state === 'deferred');
-      if (!deferred.length) lines.push('忙时暂缓：无');
-      for (const row of deferred) {
-        lines.push(`忙时暂缓：${row.reminder_key || '?'}（${row.reason || 'deferred'}）${row.request_id ? ` · 请求 ${row.request_id}` : ''}`);
-      }
-    } else {
-      lines.push('忙时暂缓：未提供');
-    }
-  }
-  const sleepMail = firstArray(contact.sleep_mail_pending, contact.sleep_mail,
-    status.data?.sleep_mail_pending, status.data?.sleep_mail,
-    presenceData.sleep_mail_pending, presenceData.sleep_mail);
-  if (sleepMail) {
-    if (!sleepMail.length) lines.push('静默待收：无');
-    for (const row of sleepMail) {
-      if (!row) continue;
-      const id = row.message_id || row.mid || '?';
-      const target = row.recipient || row.home || '?';
-      lines.push(`静默待收：${id} · ${row.sender || '?'} → ${target}（${row.state || 'waiting'}${row.generation !== undefined ? ` · 第 ${row.generation} 回合` : ''}）`);
-    }
-  } else {
-    lines.push('静默待收：未知（现有只读查询未暴露待收列表，需新增 CLI 查询）');
+// This view never opens an inbox. All the relevant facts come from a
+// single read for the selected home, including those with no bound session.
+function runtimeLines(view) {
+  const state = view.presence?.state;
+  const session = view.bound ? PRESENCE_LABELS[state] || '暂无回合记录' : '未绑定会话';
+  const lines = ['会话 · ' + session];
+  if (view.stopped) lines.push('已停用唤醒');
+  if (view.mint_paused !== null) lines.push(['自动提醒已暂停', view.mint_paused].filter(Boolean).join(' · '));
+  if (view.deferred.length) lines.push('忙时暂缓 · ' + view.deferred.map(item => item.reminder_key).join('、'));
+  for (const item of view.sleep_mail_pending) {
+    lines.push('静默待收 · ' + item.sender + ' · ' + item.mid);
   }
   return lines;
 }
 
-function reminderReport(view, project, home, runtime = null) {
-  const tasks = viewTasks(view);
-  const reminderLines = [];
-  const dependencyLines = [];
-  const actions = [];
-  for (const task of tasks) {
-    if (!task || task.state === 'done' || task.state === 'cancelled') continue;
-    const label = [task.id, task.title].filter(Boolean).join(' · ') || '未命名任务';
-    if (task.waiting) dependencyLines.push(`任务等待 ${label}：${task.waiting}`);
-    for (const point of Array.isArray(task.checkpoints) ? task.checkpoints : []) {
-      if (!point || point.cancelled) continue;
-      const state = point.armed ? '已激活' : '待触发';
-      reminderLines.push(`检查点 ${label} → ${point.id || '?'}（${point.on || 'manual'} · ${state}） ${point.at || ''} · ${point.source_ref || ''}`);
-      if (point.id) actions.push({
-        label: `取消预约 ${point.id}（${task.id}）`, home, task: task.id, id: point.id,
-      });
+function reminderReport(view, project, home) {
+  const appointments = [], links = [], actions = [];
+  for (const task of view.tasks) {
+    const label = [task.id, task.title].filter(Boolean).join(' · ');
+    if (task.waiting) links.push(label + ' · ' + task.waiting);
+    for (const point of task.checkpoints) {
+      if (point.cancelled) continue;
+      const state = point.armed ? '已预约' : '待触发';
+      appointments.push([label, state, point.id, point.at, point.note || point.source_ref].filter(Boolean).join(' · '));
+      actions.push({ label: '取消预约 ' + point.id + '（' + task.id + '）', home, task: task.id, id: point.id });
     }
-    for (const item of Array.isArray(task.notify_after) ? task.notify_after : []) {
-      if (!item) continue;
-      dependencyLines.push(`交付后提醒 ${label} → ${item.to || '?'}（${item.when || '?'}）${item.source_ref ? ' · ' + item.source_ref : ''}`);
+    for (const item of task.notify_after) {
+      links.push(label + ' · 交付后提醒 ' + item.to + (item.source_ref ? ' · ' + item.source_ref : ''));
     }
-    for (const ref of Array.isArray(task.source_refs) ? task.source_refs : []) {
-      if (typeof ref === 'string' && (ref.startsWith('wait-for:') || ref.startsWith('assign:'))) {
-        dependencyLines.push(`任务依赖 ${label}：${formatRelation(ref)}`);
+    for (const ref of task.source_refs) {
+      if (ref.startsWith('assign:')) links.push(label + ' · 交给 ' + ref.slice(7));
+      if (ref.startsWith('wait-for:')) {
+        const [who, details] = ref.slice(9).split(/ (.*)/s);
+        const reason = details && JSON.parse(details).condition;
+        links.push(label + ' · 等 ' + who + (reason ? '（' + reason + '）' : ''));
       }
     }
   }
-  const runtimeLines = runtime ? runtimeReportLines(runtime) : [];
-  const lines = [...runtimeLines, ...reminderLines, ...dependencyLines];
-  const sections = [];
-  if (runtimeLines.length) sections.push(`【运行事实】\n${runtimeLines.join('\n')}`);
-  sections.push(`【预约】\n${reminderLines.length ? reminderLines.map((line, index) => `${index + 1}. ${line}`).join('\n') : '当前没有有效预约。'}`);
-  sections.push(`【交付依赖】\n${dependencyLines.length ? dependencyLines.map((line, index) => `${index + 1}. ${line}`).join('\n') : '当前没有交付依赖。'}`);
-  const title = `工位 ${home} 的有效提醒`;
-  const text = `项目 ${project}\n\n${sections.join('\n\n')}`;
-  return { title, text, lines, actions };
+  const lines = runtimeLines(view);
+  lines.push('', '预约', ...(appointments.length ? appointments : ['当前没有预约。']));
+  if (links.length) lines.push('', '正在等的事', ...links);
+  return { title: home + ' · ' + project, text: lines.join('\n'), actions };
 }
 
 class MintFormModal extends Modal {
@@ -439,50 +327,19 @@ class MintPlugin extends Plugin {
     this.openReport(report.title, report.text, actions);
   }
 
-  async fetchHomeView(api, project, home) {
-    const result = await api.cli(project === 'rooter'
-      ? ['attention', 'rooter-show']
-      : ['attention', 'show', project, home]);
-    if (result && result.ok === false) throw new Error(result.error || '查询失败');
-    return result || {};
-  }
-
-  async loadRuntimeFacts(api, project, home) {
-    const statusRequest = project === 'rooter'
-      ? Promise.resolve({ skipped: true })
-      : api.cli(['status', project, home]).then(data => ({ data }),
-        error => ({ error: (error && error.message) || String(error) }));
-    const presenceRequest = api.cli(['mint', 'presence-status', home]).then(data => ({ data }),
-      error => ({ error: (error && error.message) || String(error) }));
-    const [status, presence] = await Promise.all([statusRequest, presenceRequest]);
-    return { status, presence };
-  }
-
   async queryReminders(home, detected) {
     const api = this.requireApi();
     if (!api) return null;
-    let h = String(home || '').trim();
-    let inventory = detected;
-    let project = '';
-    // Keep the previous explicit project+home call usable, while the UI derives
-    // the project from install detect for the normal one-home path.
-    if (typeof detected === 'string' && /^\d+$/.test(h) && detected.trim()) {
-      project = h;
-      h = detected.trim();
-      inventory = null;
+    // The original command allowed an explicit project and home.
+    let project;
+    if (typeof detected === 'string') {
+      [project, home] = [home, detected];
+    } else {
+      project = projectHomes(detected || await api.cli(['install', 'detect']))[home];
     }
-    if (!h) throw new Error('请选择工位');
-    if (!project) {
-      const detected = inventory && typeof inventory === 'object'
-        ? inventory : await api.cli(['install', 'detect']);
-      project = projectHomes(detected)[h];
-      if (!project) throw new Error(`已登记工位中没有 ${h}`);
-    }
-    const [view, runtime] = await Promise.all([
-      this.fetchHomeView(api, project, h),
-      this.loadRuntimeFacts(api, project, h),
-    ]);
-    return reminderReport(view, project, h, runtime);
+    if (!project) throw new Error('已登记工位中没有 ' + home);
+    const view = await api.cli(['mint', 'presence-status', home, '--reminders']);
+    return reminderReport(view, project, home);
   }
 
   async scheduleReview(values) {
@@ -552,19 +409,20 @@ class MintPlugin extends Plugin {
       const keys = Object.keys(homes);
       if (!keys.length) throw new Error('当前安装没有已登记的工位');
       let loadVersion = 0;
-      const loadChoices = async home => {
-        const view = await this.fetchHomeView(api, homes[home], home);
-        return taskChoices(view);
-      };
-      const initialHome = keys[0];
-      const initial = await loadChoices(initialHome);
+      const loadChoices = async home =>
+        taskChoices(await api.cli(['mint', 'presence-status', home, '--reminders']));
+      // Never read a colleague's tasks just because their name happens to be first.
+      const initialHome = keys.length === 1 ? keys[0] : '';
+      const initial = initialHome ? await loadChoices(initialHome)
+        : { options: { '': '先选工位' }, selected: '' };
       this.openModal(new MintFormModal(this.app, this, {
         title: '给已有任务预约一次回看',
         fields: [
           {
-            key: 'home', label: '工位', options: homeOptions(homes), value: initialHome,
+            key: 'home', label: '工位', options: initialHome ? homeOptions(homes) : { '': '选择工位', ...homeOptions(homes) }, value: initialHome,
             onChange: async (home, modal) => {
               const version = ++loadVersion;
+              if (!home) return modal.setOptions('task', { '': '先选工位' }, '');
               modal.setOptions('task', { '': '正在读取任务…' }, '');
               try {
                 const loaded = await loadChoices(home);
@@ -592,7 +450,7 @@ class MintPlugin extends Plugin {
 
   onunload() {
     for (const modal of [...this.modals]) {
-      try { modal.close(); } catch (_) { /* UI already closed */ }
+      modal.close();
     }
     this.modals.clear();
     this.api = null;
