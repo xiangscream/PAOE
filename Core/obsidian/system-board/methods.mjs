@@ -25,7 +25,7 @@ async function roots(installation){
 
 export async function registeredTools(installation){
  const {tool_catalog}=await roots(installation)
- if(!tool_catalog)throw Error('本机工具目录未登记')
+ if(!tool_catalog)return null
  return {path:tool_catalog,body:await text(tool_catalog)}
 }
 
@@ -54,35 +54,78 @@ function rows(kind,source,base){
   if(!id||result.some(item=>item.id===id))throw Error('分类入口无效或重复 · '+title)
   const description=kind==='skill'?id:match[1].replace(/[*`]/g,'')
   const file=base+(kind==='skill'?id+'/SKILL.md':target)
-  async function original(){
+  async function readOriginal(){
    if(kind==='skill'&&!/\((?:\.\/)?SKILL\.md[)#]/.test(await text(base+target,base)))
     throw Error('具名页未指向当前技能正文 · '+title)
-   const body=await text(file,base)
-   const header=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1]||''
-   if(!body.trim()||/^status:\s*(retired|archived)\s*$/m.test(header))
-    throw Error('原件为空或已归档 · '+title)
-   if(kind!=='tool'){
-    if(!/^status: active\s*$/m.test(header)||!header.split(/\r?\n/).includes('id: '+id))
-     throw Error('原件身份或状态已变化 · '+title)
-    return body.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,'')
-   }
-   return body
+   return original(kind,{id,title},file,base)
   }
-  result.push({kind,id,title,description,path:file,original})
+  result.push({kind,id,title,description,path:file,original:readOriginal})
  }
  if(!result.length)throw Error('没有读到现行分类 · '+kind)
  return result
 }
 
-export async function methods(kind,installation){
- if(!Object.hasOwn(menus,kind))throw Error('未知分类')
- const config=await roots(installation)
- const {skill_root,workflow_root}=config
- if(!skill_root||!workflow_root)throw Error('方法库未登记')
+// A curated page controls both order and wording. If none was written, read
+// the index the CLI already generates. A broken curated menu stays visible as
+// an error; silently switching to a different list would hide the broken link.
+async function optionalText(file,base){
+ try{return await text(file,base)}
+ catch(error){if(error.code==='ENOENT')return null;throw error}
+}
+
+// Match the catalog's flat id and status values, including quoted names.
+function field(header,name){
+ const value=header.split(/\r?\n/).find(line=>line.startsWith(name+':'))?.slice(name.length+1).trim()
+ return value?.replace(/^(['"])(.*)\1$/,'$2')
+}
+
+async function original(kind,item,file,base){
+ const body=await text(file,base)
+ const head=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)
+ const meta=head?.[1]||''
+ const status=field(meta,'status')||'active'
+ if(!body.trim()||status==='retired'||status==='archived')
+  throw Error('原件为空或已归档 · '+item.title)
+ if(kind==='tool')return body
+ if(status!=='active'||field(meta,'id')!==item.id)
+  throw Error('原件身份或状态已变化 · '+item.title)
+ return body.slice(head[0].length)
+}
+
+async function generated(kind,base){
+ const source=await optionalText(base+'.paos/catalog.json',base)
+ if(source===null)return []
+ const {items,kind:category}=JSON.parse(source)
+ if(category!==kind||!Array.isArray(items))throw Error('目录分类不符 · '+kind)
+ return items.filter(item=>item.status==='active').map(item=>{
+  const file=path.resolve(base,item.relative_path.replace(/\\/g,'/')).replace(/\\/g,'/')
+  return {kind,id:item.id,title:item.title,description:item.description,path:file,
+   original:()=>original(kind,item,file,base)}
+ })
+}
+
+// An optional tools menu is a sibling of the standard skill/ and workflow/
+// roots. A local tools note, in contrast, has its own registered address.
+async function tools({skill_root,workflow_root,tool_catalog}){
+ const local=tool_catalog?[{kind:'tool',id:'local',title:'本机工具目录',
+  path:tool_catalog,original:()=>text(tool_catalog)}]:[]
+ if(!skill_root||!workflow_root)return local
  const [skill,workflow]=await Promise.all([skill_root,workflow_root].map(p=>fs.promises.realpath(p)))
  const library=path.dirname(skill)
  if(path.relative(path.join(library,'workflow'),workflow)||path.relative(path.join(library,'skill'),skill))
-  throw Error('登记位置不符合三类目录结构')
- const base=path.join(library,kind).replace(/\\/g,'/')+'/'
- return rows(kind,await text(base+menus[kind],base),base)
+  return local
+ const base=path.join(library,'tool').replace(/\\/g,'/')+'/'
+ const source=await optionalText(base+menus.tool,base)
+ return source===null?local:rows('tool',source,base)
+}
+
+export async function methods(kind,installation){
+ if(!Object.hasOwn(menus,kind))throw Error('未知分类')
+ const config=await roots(installation)
+ if(kind==='tool')return tools(config)
+ const root=config[kind+'_root']
+ if(!root)throw Error('方法库未登记 · '+kind)
+ const base=(await fs.promises.realpath(root)).replace(/\\/g,'/')+'/'
+ const source=await optionalText(base+menus[kind],base)
+ return source===null?generated(kind,base):rows(kind,source,base)
 }

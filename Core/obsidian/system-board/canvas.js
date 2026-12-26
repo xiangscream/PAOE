@@ -152,11 +152,13 @@ module.exports=function mount(root,api){
        items.replaceChildren();read.replaceChildren()
        if(kind==='local'){
          const book=await lib.registeredTools()
-         if(seq===key)read.append(el('pre','',book.body))
+         if(seq===key)read.append(el('pre','',book?.body||'本机还没有登记工具。'))
          return
        }
        const list=await lib.methods(kind)
        if(seq!==key)return
+       if(!list.length)items.textContent=kind==='tool'?'还没有登记工具。':
+        '还没有可选的'+title+'。添加后执行 paos library catalog '+kind+' --root "'+title+'库路径" 更新目录。'
        for(const entry of list)items.append(button(entry.title,async()=>{
          const content=await entry.original()
          if(seq!==key)return
