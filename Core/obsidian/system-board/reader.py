@@ -1,5 +1,4 @@
 """System view. Read each registered home once, reload only explicit file changes."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,12 +12,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import layout
 from board_signals import BoardSignals
 
-INSTALL = Path(os.environ['PAOS_INSTALLATION_FILE'])
-SCRIPTS = Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scripts'
-sys.path.insert(0,str(SCRIPTS))
+# The stdio worker gets one installation from Obsidian. An embedded desktop
+# passes its own path to Reader; importing this module must not read a profile.
+INSTALL = Path(os.environ['PAOS_INSTALLATION_FILE']) if __name__ == '__main__' else None
+if INSTALL:
+    sys.path.insert(0, str(Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scripts'))
+import paos_work_guard
+SCRIPTS = Path(paos_work_guard.__file__).resolve().parent
 from paos_agent_numbers import load_numbers, resolve_numbers_path
 from paos_contact import _team_role_summaries, load_native_targets
 from paos_content import db_path, read_changes_db
+from paos_cli_io import CliError
 from paos_data_paths import contact_store_path
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_presence import read_record, session_states
@@ -29,7 +33,7 @@ from feedback import Feedback
 from paos_workstation import posix_windows_drive_locator
 
 FORMATS = {'.md','.txt','.html','.htm','.png','.jpg','.jpeg','.webp','.pdf','.mp4','.webm','.mp3','.wav'}
-ERRORS = READ_ERRORS + (sqlite3.Error, KeyError, TypeError, subprocess.SubprocessError)
+ERRORS = READ_ERRORS + (sqlite3.Error, KeyError, TypeError, subprocess.SubprocessError, CliError)
 ROOTER = 'rooter-001'
 RELOCATED = Path(__file__).with_name('legacy-links.json')
 
@@ -39,12 +43,15 @@ def local(value):
 
 
 class Reader:
-    def __init__(self, install=INSTALL):
+    def __init__(self, install=None, *, readonly=False):
+        install = install or Path(os.environ['PAOS_INSTALLATION_FILE'])
         self.install = install
+        self.readonly = readonly
         self.cfg = load_installation_descriptor(install)
         self.registry = ProjectRegistry(install)
         self.data = effective_data_root(self.cfg)
-        self.layout_file = layout.state_dir(self.data) / 'layout.json'
+        folder = self.data/'runtime/system-board' if readonly else layout.state_dir(self.data)
+        self.layout_file = folder / 'layout.json'
         self.registration = self.data/'project-registry/projects'
         self.names = load_numbers(resolve_numbers_path(None, install, self.cfg))
         self.roots, self.people, self.files = {}, {}, {}
@@ -195,6 +202,8 @@ class Reader:
                     watch={who:str(f) for who,f in self.files.items()},
                     journal=str(db_path(self.data)),contacts=str(contact_store_path(self.install)),
                     registration=str(self.registration),reads=self.reads,layout=layout.layout(self.layout_file))
+        if self.readonly:
+            return snapshot
         try:
             self.signals.observe(snapshot, self.roots, changed=None if full else set(homes))
         except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -202,7 +211,7 @@ class Reader:
             snapshot['signal_error']=str(exc)
         return snapshot
 
-    def resolve(self,pid,ref,base=''):
+    def resolve(self,pid,ref,base='', *, allow_directory=False):
         """Local documents stay under a registered Works root, including Markdown links."""
         url=urlsplit(ref)
         if url.scheme=='https' and url.hostname and not url.username and not url.password:
@@ -228,6 +237,9 @@ class Reader:
         path=Path(name)
         if name.startswith('//'):
             raise ValueError('外部共享未登记')
+        if (':' in name[len(path.drive):] or path.drive.startswith('\\\\')
+                or (base and (Path(base).drive or Path(base).root or ':' in base))):
+            raise ValueError('仅打开本库中的普通文件')
         if path.is_absolute():
             matches=[p for p,r in self.roots.items() if path.is_relative_to(r/'Works')]
             if len(matches)!=1:
@@ -247,6 +259,8 @@ class Reader:
         if not clean.is_relative_to(root/'Works') or clean.resolve()!=clean or any(
                 part.startswith('.') for part in clean.relative_to(root).parts):
             raise ValueError('原件超出已登记的 Works 范围')
+        if allow_directory and clean.is_dir():
+            return dict(kind='directory', pid=pid, path=str(clean))
         if clean.suffix.lower() not in FORMATS:
             raise ValueError('此格式暂不支持预览')
         return dict(kind=clean.suffix.lower()[1:],pid=pid,name=clean.relative_to(root).as_posix(),
@@ -271,11 +285,22 @@ class Reader:
                 return dict(kind='relocated',pid=doc['pid'],name=doc['name'],
                             url=path.as_uri()+suffix,path=str(path))
             raise ValueError('原件暂不可读，请核对来源库及文件位置')
-        doc['version']=self.feedback.version(file)
         if doc['kind'] in ('md','txt','html','htm'):
-            content=file.read_bytes()
-            doc['text']=content.decode('utf-8-sig')
-            doc['seen']=hashlib.sha256(content).hexdigest()
+            meta = paos_work_guard.snapshot(file)
+            meta.pop('bom')
+            doc.update(meta, seen=meta['sha256'])
+        else:
+            # Binary previews remain streams; do not materialize the whole
+            # movie just to identify the version shown in the drawer.
+            import hashlib
+            digest = hashlib.sha256()
+            with file.open('rb') as stream:
+                stat = os.fstat(stream.fileno())
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            doc.update(sha256=digest.hexdigest(), mtime_ns=stat.st_mtime_ns,
+                       version=f'{stat.st_mtime_ns}-{stat.st_size}')
+        doc['active_collaborators'] = self.signals.active_collaborators(file, self.roots, self.people, self.files)
         return doc
 
     def intent_sources(self,db,who,pid,task):
@@ -348,7 +373,9 @@ class Reader:
                     for ref in links:
                         try:
                             # Obsidian can write a link relative to the author's TODO.
-                            base=str(self.files[who]) if ref.startswith('../') else ''
+                            base = ''
+                            if pid in self.roots and ref.startswith(('../', './')):
+                                base = self.files[who].relative_to(self.roots[pid]).as_posix()
                             src=self.resolve(pid,ref,base)
                         except ValueError:
                             src=None  # Keep the original text visible outside the preview scope.
@@ -424,15 +451,35 @@ class Reader:
             args=['send',room,'--from','human','--body','-','--message-id',post['id'],reminder]
             if post.get('reply'):
                 args+=['--reply-to',post['reply']]
-        p=subprocess.run([sys.executable,'-B','-X','utf8',str(SCRIPTS/'paos.py'),
+        python = Path(sys.executable)
+        if python.name.lower() == 'pythonw.exe':
+            python = python.with_name('python.exe')
+        p=subprocess.run([python,'-B','-X','utf8',str(SCRIPTS/'paos.py'),
                           '--installation-file',str(self.install),'--json','cat','--url',url,*args],
-                         input=post['body'] if post else None,capture_output=True,timeout=12,encoding='utf8')
+                         input=post['body'] if post else None,capture_output=True,timeout=12,encoding='utf8',
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if p.returncode:
-            raise ValueError(p.stderr.strip() or p.stdout.strip() or 'CAT 暂不可用')
+            detail = p.stderr.strip() or p.stdout.strip() or 'CAT 暂不可用'
+            try:
+                failure = json.loads(detail)
+            except json.JSONDecodeError as exc:
+                raise ValueError(detail) from exc
+            # Only a structured refusal coming back from the room identifies
+            # an unsent post. A broken connection or timeout must keep its ID.
+            if isinstance(failure, dict) and failure.get('ok') is False:
+                status = failure.get('status')
+                code = failure.get('error_code')
+                if (isinstance(status, int) and 400 <= status < 500 and status != 408
+                        and code and code != 'http_error'):
+                    raise CliError(failure['error'], status=status, error_code=code)
+            raise ValueError(detail)
         return json.loads(p.stdout)
 
     def request(self, op: str, value: object) -> object:
         """Route one UI operation. The worker reports failures with the same request ID."""
+        if self.readonly and op not in {'snapshot', 'presence', 'member', 'preview', 'intent', 'history',
+                                         'legacy', 'windows', 'layout', 'cat'}:
+            raise PermissionError('只读预览不执行写入或投递')
         if op=='snapshot':return self.snapshot(value)
         if op=='presence':
             self.reads=[]
@@ -453,7 +500,9 @@ class Reader:
             folder=Path(__file__).with_name('legacy-windows')
             return [dict(name=f.stem,**json.loads(f.read_text('utf-8-sig')))
                     for f in sorted(folder.glob('*.json')) if f.resolve()==f]
-        if op=='place':return layout.patch(move=(value['id'],value['x'],value['y']),path=self.layout_file)
+        if op=='place':
+            return layout.patch(move=(value['id'],value['x'],value['y']),path=self.layout_file,
+                                dock=value.get('dock') is True)
         if op=='measure':return layout.patch(measured=value,path=self.layout_file)
         if op=='layout':return layout.layout(self.layout_file)
         raise ValueError('未知画板操作')

@@ -129,7 +129,11 @@ async function install(ctx, options) {
       throw new Error('PAOE task or STOP changed before automatic continuation')
     }
 
-    const part = { type: 'text', text: state.frame.text }
+    // A new native input may reuse the old TODO frame even though somebody
+    // else added to the shared original. Tool steps must not replay that note.
+    const shared = input?.id && state.checkedInput !== input.id
+      ? await core.sharedTurn(state.target, sessionID, 'opencode', signal) : undefined
+    const part = { type: 'text', text: state.frame.text + (shared ? '\n\n' + shared.text : '') }
     request.system.push(part)
     if (!request.system.includes(part) || (input && !request.messages.includes(input))) {
       throw new Error('OpenCode context is missing the PAOE originals or native input')
@@ -138,6 +142,8 @@ async function install(ctx, options) {
       checkpoint: 'OpenCode context', task: state.frame.task, input: input?.id,
       versions: [...state.frame.locals, ...state.frame.roles].map(({kind, path, version}) => ({kind, path, version})),
     })
+    if (shared) await shared.confirm(signal)
+    if (input?.id && input.id === state.inputID) state.checkedInput = input.id
     state.primary = true
   }))
 

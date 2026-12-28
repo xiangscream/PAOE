@@ -8,7 +8,27 @@
 
 ## Quick Start
 
-在 Windows 上从 [Releases](https://github.com/xiangscream/PAOE/releases/latest) 下载 `PAOE-Obsidian-<版本>-windows-x64.zip`。将其中五个目录解压到一个 Obsidian 库的 `.obsidian/plugins/`，重载后在第三方插件中启用 **PAOE 主体**。打开设置，接入这个库并登记工位。Mint、CAT、画板和 Dot 桥可按需启用。[第一次安装和旧版升级](UPGRADE.md)
+[下载 0.5.1](https://github.com/xiangscream/PAOE/releases/tag/system-v0.5.1) · Windows 初次使用选 Desktop。已有 System 库的 Obsidian 用户选 Obsidian，浏览器摘录另选 Clipper。System 压缩包供阅读源码和复现构建。
+
+### Windows 独立版 · 第一次打开
+
+1. 将 `PAOE-Desktop-<版本>-windows-x64.zip` **全部解压**到自己可写的文件夹。双击 `PAOE-Desktop/PAOE.vbs`。系统限制脚本时，双击同目录的 `PAOE.cmd`。压缩包已带运行环境，无需安装 Obsidian、Python、Node 或 Git。
+2. 在向导里选一个空目录存放工作区，再选自己的项目文件夹。第一次可以只加一个，稍后再添加其他项目。
+3. 选「稍后接入」进入画板。第一次没有任务时，可以照[独立版说明](Core/desktop/README.md)建一条自己的任务。
+
+**接入一次。** 在向导或工作区设置中选择客户端，把初始化指令交给对应 Agent 的原会话。接入后沿用现有工位，遇到异常时按自检结果就地修复或重新绑定。验证时让 Agent 说出刚收到的内容。
+
+**同一份稿。** PAOE 可以单独运行。用 Obsidian 打开同一个项目文件夹，也能直接读写 Markdown 原稿。外部有修改时，预览会提示更新并保留草稿。
+
+再次双击会回到同一份工作区。[退出、备份与排障](UPGRADE.md#独立版)
+
+**已有 PAOE 工作区？** 双击 `PAOE-Live.vbs` 使用本机的项目和收藏，所有编辑会直接写到原件。只读浏览用 `PAOE-Preview-Live-ReadOnly.cmd`。
+
+**想从网页接回工作？** 在独立版设置中按需启用「收藏与路由」「方法与演进」和「瓜皮信息角」。[装好浏览器扩展](Core/desktop/README.md#从浏览器摘录)后可以把一段原话或视频位置存进本机，选一个项目，或者留给瓜皮判断下一步。
+
+### 已经在用 Obsidian
+
+用同版的 `PAOE-Obsidian-<版本>-windows-x64.zip`。将其中五个目录解压到一个 Obsidian 库的 `.obsidian/plugins/`，重载后在第三方插件中启用 **PAOE 主体**。打开设置，接入这个库并登记工位。Mint、CAT、画板和 Dot 桥可按需启用。[第一次安装和旧版升级](UPGRADE.md)
 
 先用一份你手里的稿子。下面假定工位是 `S001`，项目里有 `Works/初稿.md`，命令入口取默认安装位置。
 

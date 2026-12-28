@@ -18,19 +18,10 @@ from paos_local_writer import edit_file, BusyWriter
 from paos_todo_format import (
     # Field constants remain available to installed adapters that share the task format.
     CURRENT_FIELDS, GUIDANCE_FIELDS, LIST_CURRENT_FIELDS, TASK_FIELDS, TASK_MARKERS, TASK_SCHEMA,
-    TASK_STATES, TODO_SCHEMA, TodoProblem, normalize_task, parse_todo, render_todo,
+    TASK_STATES, TODO_SCHEMA, TodoProblem, normalize_task, parse_todo, read_todo, render_todo,
     split_present, task_beginnings, task_header_id, _bad, _control, _current_lines,
     _refs, _scalar, _task_lines, _TASK_LINE,
 )
-
-def read_todo(path: Path) -> dict[str, Any]:
-    """读取一份本人笔记，附上交接时可直接打开的原件位置。"""
-    try:
-        text = Path(path).read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        raise TodoProblem("todo_unreadable", f"TODO 无法读取：{path}", {"path": str(path)}) from exc
-    return {**parse_todo(text), "path": str(path)}
-
 
 def fingerprint_todo(path: Path) -> str:
     """取整份稿件的版本，供显式替换或老接口调用。"""

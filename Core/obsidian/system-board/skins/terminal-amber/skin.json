@@ -1,0 +1,27 @@
+{
+  "schema": "paoe-skin/v1",
+  "id": "terminal-amber",
+  "name": "琥珀终端",
+  "mode": "dark",
+  "tokens": "tokens.css",
+  "surfaces": {
+    "canvasPattern": "assets/field.svg",
+    "cardTexture": null,
+    "panelTexture": null,
+    "nodeBorder": null,
+    "statusIcon": null
+  },
+  "avatars": {
+    "strategy": "staff-catalog",
+    "variants": [],
+    "samples": [
+      "assets/avatar-0.svg",
+      "assets/avatar-1.svg",
+      "assets/avatar-2.svg"
+    ]
+  },
+  "wires": {
+    "agentWidth": 2.3,
+    "workWidth": 1.2
+  }
+}

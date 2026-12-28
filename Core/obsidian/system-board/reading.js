@@ -1,3 +1,4 @@
+(function(){
 // Obsidian renders both the work and its history. The board owns just the
 // association with the source project, the requested block and the author.
 const heading=/^H[1-6]$/
@@ -41,7 +42,7 @@ function prepare(source,anchor){
 
 function anchorMarker(id){return 'PAOE'+id+'-jump'}
 
-module.exports=async function read(body,note,scope,{el,button,preview,render},history=false){
+async function read(body,note,scope,{el,button,preview,render},history=false){
   if(note.kind!=='md'){body.append(el('div','line',note.text));return}
   const holder=el('div')
   await render(prepare(note.text,note.anchor),holder)
@@ -78,6 +79,12 @@ module.exports=async function read(body,note,scope,{el,button,preview,render},hi
       }
       const title=el(history&&level===1?'h2':'h3')
       title.append(...node.childNodes)
+      if(history && turn && /^\d{4}-/.test(turn[1]) && title.firstChild?.nodeType===3){
+        const raw=turn[1],time=el('time','',raw.slice(0,16).replace('T',' '))
+        time.dateTime=time.title=raw
+        title.firstChild.textContent=title.firstChild.textContent.replace(raw,'').replace(/^\s*·\s*/,'')
+        title.prepend(time)
+      }
       node=title
     }else if(node.matches('p,blockquote')){
       node.classList.add('line')
@@ -92,3 +99,6 @@ module.exports=async function read(body,note,scope,{el,button,preview,render},hi
     else body.prepend(el('p','','未找到原章节 · '+note.anchor))
   }
 }
+if(typeof module==='object')module.exports=read
+else window.Paoe.read=read
+})()

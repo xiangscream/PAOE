@@ -12,7 +12,7 @@ import tomllib
 
 
 ROUTER = Path(__file__).with_name('paos_codex_selected_hook.py').resolve()
-OLD = re.compile(r'^"([^"]+)" -X utf8 -B "([^"]+[\\/]codex_receiver_session_start\.py)"$')
+OLD = re.compile(r'^(?:"([^"]+)"|(\S+)) -X utf8 -B (?:"([^"]+[\\/]codex_receiver_session_start\.py)"|(\S+[\\/]codex_receiver_session_start\.py))$')
 
 
 def encode(value):
@@ -60,8 +60,18 @@ def previous_slots(packet):
     installed = json.loads((packet / 'candidate.json').read_bytes())
     slots = plan.get('managed_slots')
     events = slots.keys() if slots is not None else ('SessionStart', 'UserPromptSubmit', 'Stop')
+    # Older packets predate the python field. Their saved command supplies the
+    # executable; reconstruction below still checks the whole saved definition.
+    python = plan.get('python')
+    if not python:
+        index = slots['SessionStart'] if slots is not None else len(original['hooks']['SessionStart'])
+        command = installed['hooks']['SessionStart'][index]['hooks'][0]['command']
+        executable = re.match(r'^(?:"([^"]+)"|(\S+)) -X utf8 -B ', command)
+        if not executable:
+            raise ValueError('Previous packet has invalid Python command')
+        python = executable.group(1) or executable.group(2)
     expected = selected_groups(plan['sessions'], plan['installation_file'], plan['cat_url'], plan['router'],
-                               legacy_stop='Stop' in events, python=plan.get('python', sys.executable))
+                               legacy_stop='Stop' in events, python=python)
     if slots is None:  # Existing 2cf6327 packet appended one group to each event.
         slots = {event: len(original['hooks'].get(event, [])) for event in expected}
     if set(slots) != set(expected) or any(type(i) is not int or i < 0 for i in slots.values()):
@@ -69,7 +79,7 @@ def previous_slots(packet):
     if plan.get('upgrade_from'):
         rebuilt = build(original, plan['sessions'], plan['installation_file'], plan['cat_url'],
                         upgrade_from=plan['upgrade_from'], router=plan['router'],
-                        python=plan.get('python', sys.executable))
+                        python=python, legacy_stop='Stop' in events)
         if rebuilt != installed:
             raise ValueError('Previous candidate differs from its recorded selection')
         return slots, expected
@@ -90,8 +100,9 @@ def previous_slots(packet):
 
 
 def build(original, sessions, installation, cat_url=None, *, upgrade_from=None,
-          first_install=False, router=ROUTER, python=sys.executable):
-    new_groups = selected_groups(sessions, installation, cat_url, router, python=python)
+          first_install=False, router=ROUTER, python=sys.executable, legacy_stop=False):
+    new_groups = selected_groups(sessions, installation, cat_url, router, python=python,
+                                 legacy_stop=legacy_stop)
     if not isinstance(original, dict):
         raise ValueError('Expected hooks.json object')
     candidate = copy.deepcopy(original)
@@ -113,7 +124,7 @@ def build(original, sessions, installation, cat_url=None, *, upgrade_from=None,
                 continue
             if index >= len(groups) or groups[index] != previous[event]:
                 raise ValueError(f'Installed PAOE definition conflict: {event}:{index}')
-            if event == 'Stop':
+            if event == 'Stop' and not legacy_stop:
                 groups.pop(index)  # Remove only the previously recorded PAOE handler.
             else:
                 groups[index] = {'hooks': []}
@@ -137,7 +148,8 @@ def build(original, sessions, installation, cat_url=None, *, upgrade_from=None,
                     raise ValueError('Original SessionStart matcher differs')
                 if event == 'UserPromptSubmit' and group.get('matcher'):
                     raise ValueError('Original UserPromptSubmit matcher differs')
-                python, script = match.groups()
+                quoted_python, plain_python, quoted_script, plain_script = match.groups()
+                python, script = quoted_python or plain_python, quoted_script or plain_script
                 if not Path(python).is_file() or not Path(script).is_file():
                     raise ValueError('Original receiver executable/script unavailable')
                 found[event] = (python, script)

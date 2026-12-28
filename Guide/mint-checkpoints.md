@@ -1,6 +1,22 @@
 # Mint 提醒与原会话接续
 
-日常从 Obsidian 命令面板找 Mint。需要主动回看，选本人和手上这项任务，给出日期、时间和来源。等同事交稿时，通常留好下一步就够了。需要到点看一次才预约。
+桌面左栏点「Mint 提醒」，在 Obsidian 里从命令面板打开 Mint。需要主动回看，选本人和手上这项任务，给出日期、时间和来源。等同事交稿时，通常留好下一步就够了。需要到点看一次才预约。
+
+## 共用稿有了新内容
+
+作者和配图同事把各自的未结任务连到同一份稿。作者把用户说的“换成当天实拍”记到原稿。配图同事下次开工就能看见这句话，换掉示意图。另一位同事可以继续校对数字。由各自判断新要求影响哪一步。
+
+开工时，Mint 从本人的未结 TODO 找到原稿，同一份只读一次。先给新增的用户原话，后列同事动态。长段落放不下时，按提示里的文件和块号回读。没有更新时只显示一句提示。这个动作适用于普通对话和正常唤醒。只有用户用 `1` 发起新任务才新建 TODO。
+
+每人每稿各记一处位置。写稿不会叫醒别人，查看位置也不会提前读掉内容。入口把内容送进会话后才向前移。它只说明送到了这个位置。实际如何处理看同事在原任务留下的改动。
+
+```powershell
+# 查本人工位所见的原稿、相关任务和上次送达位置
+paos --json mint shared-status S002
+
+# 仅在原块号已丢失时，先打开原稿，指定自己最后读到的现存块号
+paos --json mint shared-start S002 --task T2 --after 已读块号
+```
 
 ## 先有安排，再进入业务
 
@@ -19,7 +35,7 @@ paos mint cancel S001 --task T1 --id check-proof
 
 ## 会话状态与休眠接续
 
-接入原生回合事件后，客户端自己报告开工和结束。忙时消息先入箱，正常停轮再提醒。写好成果与下一步即可。原会话没接入自动登记时，才从同一会话按本轮序号手动登记。
+接入原生回合事件后，客户端自己报告开工和结束。定向信默认入箱后直接提醒。CAT 点名和到期检查点也直接提交，活跃标记只供参考。宿主可能排队或拒绝。按原号查回执，已受理或结果不明时不要重发。显式约定休眠才投的信和休眠续工仍等正常休眠。写好成果与下一步即可。原会话没接入自动登记时，才从同一会话按本轮序号手动登记。
 
 ```powershell
 paos mint presence-status S001
@@ -84,4 +100,4 @@ Codex 和 Antigravity 按需接入。以主体插件目录为起点，解释器�
 | [Codex](https://developers.openai.com/codex/hooks/) | UserPromptSubmit | 同一 turn_id 的 Stop | `python/python.exe -B Core/code/paoe/scripts/paos_native_presence_hook.py --installation-file 安装描述 --runtime codex` |
 | [Antigravity](https://antigravity.google/docs/hooks/) | PreInvocation 的 invocationNum 为 0 | 同一会话同步 Stop 且 fullyIdle 为真 | `python/python.exe -B Core/code/paoe/scripts/paos_native_presence_hook.py --installation-file 安装描述 --runtime antigravity` |
 
-先在一个工位用实际回合核对开工与停轮，确认忙时排队的信只提醒一次，再扩到其他工位。Antigravity 没有两端共用的回合号，只在能保证同一会话按顺序同步执行回调时启用。缺失结束事件时核原会话，别按持续时长推断休眠。
+先在一个工位用实际回合核对开工与停轮，确认活跃时直接提醒一次，休眠后不重复，再扩到其他工位。Antigravity 没有两端共用的回合号，只在能保证同一会话按顺序同步执行回调时启用。缺失结束事件时核原会话，别按持续时长推断休眠。

@@ -26,7 +26,8 @@ class CodexContextHookTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # Match the registered installation path even when Windows TEMP uses an 8.3 alias.
+        self.root = Path(temp.name).resolve()
         self.project = self.root / 'project'
         self.home = self.project / 'Workstations/S010'
         self.home.mkdir(parents=True)

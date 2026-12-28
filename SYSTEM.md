@@ -16,7 +16,7 @@
 | **独立项目库** | 各项目的最新业务口径、材料、成果及项目成员工位。 |
 | **个人经历库** | 每日经历、主题、带日期的项目摘要、机器责任与 TEAM 快照；沿已有 Syncthing 内容目录共享。 |
 
-System 的规则说明 Agent 怎样在 PAOE 中工作；Libraries 的方法说明某类任务怎样完成。项目使用各自的独立目录、Obsidian 库和 Git 历史。新建或登记 Project 由 Human 明确决定。
+项目文件放在各自的目录。可以直接用 Windows 桌面版，也可以在 Obsidian 打开这些目录。两种入口共用项目原件。需要新建或接入项目时，由用户选择目录。
 
 ```mermaid
 flowchart LR
@@ -28,6 +28,8 @@ flowchart LR
 ```
 
 ## System 里实际有什么
+
+先从[安装说明](UPGRADE.md)选择桌面或插件入口。想了解运行过程，从[学习路线](Learning/ROADMAP.md)追一条命令。建项目时查[项目模板](Project-Template/README.md)。
 
 | 目录 | 内容 |
 | --- | --- |
@@ -48,11 +50,11 @@ flowchart LR
 | 成员职责与专长 | 对应项目 TEAM；工位 ENTRY 直链本人条目。 |
 | Harness 与唤醒配置 | 项目成员 Harness 读对应项目 TEAM；Rooter 自身 Harness 读本人 ENTRY；绑定与 STOP 读 Contact；聚合页只提供入口，不探测在线。 |
 | 项目共识、重要文档和成果 | 对应项目的 INDEX 与业务正文。 |
-| 本人目标、下一步和任务状态 | 本人工位 TODO v4，沿现有写者及指纹操作。 |
+| 本人目标、下一步和任务状态 | 本人工位的 TODO 记下一步，共用意图稿记录原话、处理与成果变化。 |
 | 通用运行行为 | 项目生效 `AGENTS.md`（派生自 [母本](Project-Template/AGENTS.md)）；专题在 [Guide](Guide/README.md)。 |
 | 任务方法与专业操作 | [Libraries 原件](RESOURCES.md)。 |
 | 安装位置与原生连接 | Installation / Contact；准确入口见[维护](MAINTENANCE.md)。 |
-| 输入与处理事实 | 所属 Home 的 Mail / Notice。 |
+| 输入与处理事实 | 原信进入收件工位。会影响后续工作的内容接回任务和原稿。 |
 
 页面引用原件，事实变化时改对应原件。普通正文、说明和个人笔记可以直接编辑，机器配置与 TODO 按现有合同维护。
 

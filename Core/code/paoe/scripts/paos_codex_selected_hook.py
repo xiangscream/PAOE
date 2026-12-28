@@ -29,9 +29,9 @@ def main():
                        '--installation-file', args.installation_file]
             if args.cat_url:
                 command.extend(['--cat-url', args.cat_url])
-            result = subprocess.run(command, input=raw, capture_output=True, timeout=25)
-            sys.stdout.buffer.write(result.stdout)
-            sys.stderr.buffer.write(result.stderr)
+            # The hook flushes directly to the host before Mint advances its
+            # position. A private capture buffer is not a delivery.
+            result = subprocess.run(command, input=raw, timeout=25)
             return result.returncode
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         # The optional reader cannot veto a prompt if it fails to start or times out.

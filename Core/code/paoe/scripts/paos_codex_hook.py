@@ -55,7 +55,7 @@ def context_reply(name: str, text: str) -> dict:
     return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': text}}
 
 
-def run_hook(event: dict, installation: Path, cat_url: str | None = None) -> dict:
+def run_hook(event: dict, installation: Path, cat_url: str | None = None, *, ready=None) -> dict:
     """Keep automatic continuation separate from the user's own reading and writing."""
     name = event.get('hook_event_name')
     reason = event.get('source') if name == 'SessionStart' else 'request'
@@ -108,7 +108,10 @@ def run_hook(event: dict, installation: Path, cat_url: str | None = None) -> dic
     # Only after identifying the owner can we offer their context. A missing
     # receipt or offline CAT must not veto the next message or write presence.
     try:
-        return read_entry(event, home, installation, reason, cat_url)
+        response = read_entry(event, home, installation, reason, cat_url)
+        if ready is not None:
+            ready.append(home['home_id'])
+        return response
     except HOOK_ERRORS as exc:
         return context_reply(name, f'[PAOE] 本次未带回工位资料。{exc}\n可继续对话，动手前按本人 ENTRY 补读有关原件。')
 
@@ -173,17 +176,29 @@ def main():
     parser.add_argument('--cat-url', help='Installation CAT endpoint for context reads and Stop presence')
     args = parser.parse_args()
     event = {}
+    ready = []
     try:
         event = json.load(sys.stdin.buffer)
         if not isinstance(event, dict):
             raise HookProblem('宿主事件必须为 JSON 对象')
         installation = resolve_installation_path(args.installation_file)
-        response = run_hook(event, installation, args.cat_url)
+        response = run_hook(event, installation, args.cat_url, ready=ready)
     except HOOK_ERRORS as exc:
         # Identity errors and Stop failures must never continue an automated action.
         message = f'PAOE Hook 未完成：{exc}'
         response = {'continue': False, 'stopReason': message, 'systemMessage': message}
-    sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf-8'))
+
+    def output(shared):
+        if shared:
+            response['hookSpecificOutput']['additionalContext'] += '\n\n' + shared
+        sys.stdout.buffer.write((json.dumps(response, ensure_ascii=False) + '\n').encode('utf-8'))
+        sys.stdout.buffer.flush()
+
+    if ready:
+        from paos_mint_shared import deliver
+        deliver(installation, ready[0], output)
+    else:
+        output('')
     return 0
 
 

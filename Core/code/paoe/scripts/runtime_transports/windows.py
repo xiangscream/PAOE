@@ -13,8 +13,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from paos_installation import (InstallationProblem, load_installation_descriptor,
-                               resolve_installation_path)
-from paos_workstation import posix_windows_drive_locator
+                               posix_windows_drive_locator, resolve_installation_path)
 
 from .base import InjectionError, InjectionUncertain, Receipt, Target
 

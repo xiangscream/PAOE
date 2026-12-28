@@ -1,4 +1,4 @@
-"""任务笔记的读写语法。这里仅解释文本，不打开工位、发信或改变提醒。
+"""任务笔记的读写语法。这里读取和解释文本，不写入工位、发信或改变提醒。
 
 同一份笔记可以同时包含旧的单行任务和新任务。新任务的二级标题固定为短号，
 勾选行保留状态与名称。换名称不会改变 Obsidian 双链的目标。
@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 from typing import Any, Iterable
 from urllib.parse import SplitResult, unquote, urlsplit
@@ -479,3 +480,12 @@ def parse_todo(text: str) -> dict[str, Any]:
     return {"schema": TODO_SCHEMA, "home_kind": meta["home_kind"],
             "home_id": meta["home_id"], "project_id": meta["project_id"],
             "pinned": pinned, "current": current, "tasks": tasks, "counts": counts}
+
+
+def read_todo(path: Path) -> dict[str, Any]:
+    """读取一份本人笔记，附上交接时可直接打开的原件位置。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise TodoProblem("todo_unreadable", f"TODO 无法读取：{path}", {"path": str(path)}) from exc
+    return {**parse_todo(text), "path": str(path)}

@@ -1,5 +1,6 @@
+(function(){
 // One plain note per work: write the words, pick recipients, send or record only.
-module.exports=function opinion({view,d,source,scope,people,api,el,button,error,showDelivery,onRecorded}){
+function opinion({view,d,source,scope,people,api,el,button,error,showDelivery,onRecorded}){
  const authors=people.flatMap(p=>p.tasks.filter(t=>t.work===scope.work).map(t=>({
    member:p.id,staff:p.staff,task:p.id+'/'+t.id,title:t.title,pid:p.pid
  })))
@@ -19,7 +20,7 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  }
  const draftKey='paoe.system.draft.'+JSON.stringify([scope.work,d.url,scope.task])
  let saved=null
- try{saved=JSON.parse(api.legacy.getItem(draftKey)||'null')}catch(e){error(e)}
+ try{saved=JSON.parse(api.drafts.getItem(draftKey)||'null')}catch(e){error(e)}
  const pid=saved?.pid||scope.pid||d.pid
  const media=view.body.querySelector('video,audio')
  const here=()=>({at:media?media.currentTime.toFixed(2)+' s':(d.anchor||''),version:d.version||d.url})
@@ -44,10 +45,10 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  function persist(){
    if(text.value){
      if(!pinned)pinned=here()
-     api.legacy.setItem(draftKey,JSON.stringify({text:text.value,pinned,pid,pending,to:checks.filter(c=>c.check.checked).map(c=>c.id)}))
+     api.drafts.setItem(draftKey,JSON.stringify({text:text.value,pinned,pid,pending,to:checks.filter(c=>c.check.checked).map(c=>c.id)}))
    }else{
      pinned=null
-     api.legacy.removeItem(draftKey)
+     api.drafts.removeItem(draftKey)
    }
    update()
  }
@@ -129,3 +130,6 @@ module.exports=function opinion({view,d,source,scope,people,api,el,button,error,
  view.body.after(container)
  persist();settle().catch(error)
 }
+if(typeof module==='object')module.exports=opinion
+else window.Paoe.opinion=opinion
+})()

@@ -270,3 +270,59 @@ def consume(data, home, through, result_ref, *, source_roots=()):
 
 def pack(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def prune_versions(data: Path, *, dry_run: bool, vacuum: bool) -> dict:
+    """Discard ordinary saved text, never change an event, reader cursor or delivery.
+
+    A stage reserves its sources before it can publish a change. A source may
+    also reuse a pre-existing version with no new change row. Use both records
+    in one transaction, including unfinished deliveries. Do not request the
+    normal schema initializer, which would create files or notify an observer.
+    """
+    path = db_path(data)
+    size = path.stat().st_size if path.is_file() else 0
+    result = dict(ok=True, dry_run=dry_run, before_bytes=size, after_bytes=size,
+                  would_remove=0, removed=0, payload_bytes=0, kept=0, vacuumed=False)
+    if not size:
+        return result
+    mode = 'ro' if dry_run else 'rw'
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=' + mode, uri=True)) as db:
+        with db:
+            db.execute('BEGIN' if dry_run else 'BEGIN IMMEDIATE')
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'versions' not in tables:
+                return result
+            if not {'changes', 'stages'} <= tables:
+                raise ValueError('变化或交付索引不完整，未清理历史正文')
+            keep = {row[0] for row in db.execute(
+                "SELECT DISTINCT version FROM changes WHERE origin='stage' OR kind != 'original'")}
+            for (raw,) in db.execute('SELECT sources FROM stages'):
+                sources = json.loads(raw)
+                if not isinstance(sources, dict):
+                    raise ValueError('交付来源不可识别，未清理历史正文')
+                for entry in sources.values():
+                    if not isinstance(entry, dict) or not isinstance(entry.get('version'), str) or not entry['version']:
+                        raise ValueError('交付来源缺少版本，未清理历史正文')
+                    keep.add(entry['version'])
+            # json_each avoids a host-variable limit even for thousands of stages.
+            where = 'version NOT IN (SELECT value FROM json_each(?))'
+            params = (pack(sorted(keep)),)
+            total = db.execute('SELECT count(*) FROM versions').fetchone()[0]
+            count, length = db.execute(
+                'SELECT count(*), coalesce(sum(length(body)),0) FROM versions WHERE ' + where, params
+            ).fetchone()
+            result.update(would_remove=count, payload_bytes=length, kept=total - count)
+            if not dry_run and count:
+                result['removed'] = db.execute('DELETE FROM versions WHERE ' + where, params).rowcount
+        if vacuum and not dry_run:
+            # VACUUM cannot run in the deletion transaction. Report an already
+            # committed deletion if compaction alone fails (disk full, busy).
+            try:
+                db.execute('VACUUM')
+            except sqlite3.Error as exc:
+                return dict(result, ok=False, error_code='vacuum_failed', after_bytes=path.stat().st_size,
+                            error=f"已清理 {result['removed']} 条，压缩失败：{exc}")
+            result['vacuumed'] = True
+    result['after_bytes'] = path.stat().st_size
+    return result

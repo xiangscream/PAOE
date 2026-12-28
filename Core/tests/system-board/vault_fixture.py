@@ -1,5 +1,6 @@
 """Portable, offline tests. All registrations and mail recipients are synthetic."""
 from pathlib import Path
+import base64
 import json
 import os
 import sys
@@ -9,6 +10,31 @@ SOURCE = CORE/'code/paoe'
 sys.path.insert(0,str(SOURCE/'scripts'))
 from paos_installation import write_installation_descriptor
 from paos_todo import render_todo, TASK_FIELDS
+
+def board_assets(folder):
+    """Read the packaged board, including nested host modules and default skin."""
+    files = {f.relative_to(folder).as_posix(): f.read_text(encoding='utf8')
+             for f in folder.rglob('*') if f.suffix in ('.js', '.css', '.json', '.svg')}
+    files.update({f.relative_to(folder).as_posix(): base64.b64encode(f.read_bytes()).decode()
+                  for base,pattern in [('portraits','*.webp'),('bongo','*.png')]
+                  for f in (folder/'host'/base).rglob(pattern)})
+    return files
+
+def canvas_host(page, files):
+    """Apply the real adapter: wire widths and textures come from skin.json, not just CSS."""
+    page.evaluate("""files=>{
+        window.load=name=>{const mod={};Function('module',files[name])(mod);return mod.exports}
+        window.mountForTest=async (root,host,modules)=>{
+            const app=load('host/adapter.js')(root,{
+                ...host,asset:name=>files[name],
+                texture:name=>name.endsWith('.svg')?'data:image/svg+xml,'+encodeURIComponent(files[name]):
+                    'data:image/'+name.split('.').pop()+';base64,'+files[name],
+                skins:()=>({active:'swiss-light',skins:[JSON.parse(files['skins/swiss-light/skin.json'])]})
+            },{...modules,paths:load('host/paths.js'),dock:load('host/dock.js'),pixelCat:load('host/pixels.js'),keyboard:load('host/bongo.js'),icons:load('desktop/icons.js'),rooms:load('desktop/rooms.js'),mount:load('canvas.js')})
+            await app.ready
+            return app.board
+        }
+    }""",files)
 
 def save(file, content):
     file.parent.mkdir(parents=True,exist_ok=True)

@@ -1,0 +1,19 @@
+{
+  "id": "paoe-rsi",
+  "name": "方法与演进",
+  "version": "0.5.1",
+  "description": "查阅工作流、技能和工具，把实际遇到的问题记到现有摩擦表。",
+  "backend": "backend.py",
+  "frontend": "panel.js",
+  "styles": [
+    "panel.css"
+  ],
+  "slots": [
+    "rail"
+  ],
+  "permissions": [
+    "methods:read",
+    "frictions:read",
+    "frictions:append"
+  ]
+}

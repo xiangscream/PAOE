@@ -44,7 +44,7 @@ def layout(path: Path):
     return json.loads(path.read_text('utf8')) if path.exists() else {}
 
 
-def patch(measured=None, move=None, *, path: Path):
+def patch(measured=None, move=None, *, path: Path, dock=False):
     """A late measurement may update size, never another writer's coordinates."""
     with editing(path):
         nodes = layout(path)
@@ -58,7 +58,9 @@ def patch(measured=None, move=None, *, path: Path):
                 raise ValueError('坐标须为有限数字')
             if key not in nodes:
                 raise ValueError('未找到节点，请先打开画板并读取布局')
-            nodes[key].update(x=x, y=y, fixed=True)
+            # A returned work follows its existing authors again. Keep x,y
+            # for the thin-link view if the shelf no longer fits.
+            nodes[key].update(x=x, y=y, fixed=not (dock and key.startswith('work:')))
         with tempfile.NamedTemporaryFile('w', encoding='utf8', dir=path.parent, delete=False) as f:
             json.dump(nodes, f, ensure_ascii=False, allow_nan=False)
         os.replace(f.name, path)

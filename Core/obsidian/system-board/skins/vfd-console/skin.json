@@ -1,0 +1,24 @@
+{
+  "schema": "paoe-skin/v1",
+  "id": "vfd-console",
+  "name": "VFD 荧光机台",
+  "order": 3,
+  "mode": "light",
+  "card": "instrument",
+  "tokens": "tokens.css",
+  "surfaces": {
+    "canvasPattern": "assets/grid.svg",
+    "cardTexture": "assets/grain.svg",
+    "panelTexture": null,
+    "nodeBorder": null,
+    "statusIcon": null
+  },
+  "avatars": {
+    "strategy": "staff-catalog",
+    "variants": []
+  },
+  "wires": {
+    "agentWidth": 2.5,
+    "workWidth": 1.25
+  }
+}

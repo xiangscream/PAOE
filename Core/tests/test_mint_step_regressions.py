@@ -71,7 +71,7 @@ class MintStepRegressionTests(unittest.TestCase):
         self.assertEqual([row["status"] for row in rows], ["submitted"])
         self.wake.assert_called_once()
 
-    def test_real_sleeping_before_resume_defers_then_submits_once(self):
+    def test_active_turn_submits_due_point_once_even_without_sleep_report(self):
         store = contact_store_path(self.f.install)
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text(json.dumps({self.HOME: {"runtime": "codex", "session_id": "session-one"}}),
@@ -79,15 +79,19 @@ class MintStepRegressionTests(unittest.TestCase):
         turn = report_bound(self.f.install, self.f.data, self.home, "session-one", "active")
         self.point()
         runner = self.runner()
-        self.assertEqual(runner.step(self.now), [])
-        self.wake.assert_not_called()
-        report_bound(self.f.install, self.f.data, self.home, "session-one", "sleeping",
-                     generation=turn["generation"])
-        rows = runner.step(self.now)
-        self.assertTrue(rows)
-        self.assertTrue(all(row["status"] == "submitted" for row in rows))
+        self.assertEqual([row["status"] for row in runner.step(self.now)], ["submitted"])
         self.wake.assert_called_once()
         self.assertIn("DUE", self.wake.call_args.args[2])
+        # A stale active marker and a late sleep event must not replay this point.
+        self.assertEqual(runner.step(self.now + timedelta(minutes=1)), [])
+        report_bound(self.f.install, self.f.data, self.home, "session-one", "sleeping",
+                     generation=turn["generation"])
+        # The doing task has its own on-sleep continuation, distinct from DUE.
+        resumed = runner.step(self.now + timedelta(minutes=2))
+        self.assertEqual([json.loads(r['checkpoint_id'])[:3] for r in resumed],
+                         [['sleep', 'session-one', 'RUN']])
+        self.assertEqual(self.wake.call_count, 2)
+        self.assertNotIn('DUE', self.wake.call_args.args[2])
 
     def test_original_checkpoint_id_is_not_resubmitted_by_recheck_or_restart(self):
         self.point()

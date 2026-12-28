@@ -296,8 +296,6 @@ def _migrate_pristine_legacy_catalogs(descriptor: dict) -> None:
 
 def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> dict:
     """Adopt the current vault without replacing an existing project, binding or draft."""
-    import sys
-
     vault = vault.expanduser().resolve()
     installation = installation.expanduser().resolve()
     if not vault.is_dir():
@@ -324,20 +322,7 @@ def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> di
             raise ValueError("请选择当前库之外的位置存放运行数据和其他库。")
         create_workspace(installation, root, vault=vault)
         action = "created"
-    command = installation.parent / "bin/paos.cmd"
-    command.parent.mkdir(parents=True, exist_ok=True)
-    # The launcher is install-local. It also works when Obsidian and the board are closed.
-    # cmd first reads an ASCII line selecting UTF-8, then handles a Chinese profile or vault.
-    line = '"{}" -B -X utf8 "{}" --installation-file "%~dp0..\\installation.json" %*'
-    exe = str(Path(sys.executable).resolve()).replace("%", "%%")
-    entry = str(PROGRAM / "scripts/paos.py").replace("%", "%%")
-    if installation.name != "installation.json":
-        line = line.replace("%~dp0..\\installation.json", str(installation).replace("%", "%%"))
-    command.write_text(
-        "@echo off\n@chcp 65001 >nul\n" + line.format(exe, entry) + "\n",
-        encoding="utf-8",
-        newline="\r\n",
-    )
+    command = write_launcher(installation)
     return dict(
         ok=True,
         action=action,
@@ -348,7 +333,36 @@ def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> di
     )
 
 
-def create_workspace(installation: Path, folder: Path, *, vault: Path | None = None) -> dict:
+def launcher_bytes(installation: Path) -> bytes:
+    """Return the exact managed command. This also lets setup recognize drift without writing."""
+    import sys
+
+    # The launcher is install-local. It also works when Obsidian and the board are closed.
+    # cmd first reads an ASCII line selecting UTF-8, then handles a Chinese profile or vault.
+    line = '"{}" -B -X utf8 "{}" --installation-file "%~dp0..\\installation.json" %*'
+    python = Path(sys.executable).resolve()
+    if python.name.lower() == 'pythonw.exe':
+        python = python.with_name('python.exe')
+    exe = str(python).replace("%", "%%")
+    entry = str(PROGRAM / "scripts/paos.py").replace("%", "%%")
+    if installation.name != "installation.json":
+        line = line.replace("%~dp0..\\installation.json", str(installation).replace("%", "%%"))
+    header = '@echo off\r\n@"%SystemRoot%\\System32\\chcp.com" 65001 >nul\r\n'
+    return (header + line.format(exe, entry) + "\r\n").encode("utf-8")
+
+
+def write_launcher(installation: Path) -> Path:
+    """Keep the portable CLI beside this installation, never in a global user profile."""
+    command = installation.parent / "bin/paos.cmd"
+    command.parent.mkdir(parents=True, exist_ok=True)
+    desired = launcher_bytes(installation)
+    if not command.exists() or command.read_bytes() != desired:
+        command.write_bytes(desired)
+    return command
+
+
+def create_workspace(installation: Path, folder: Path, *, vault: Path | None = None,
+                     data_root: Path | None = None) -> dict:
     """Seed a fresh workspace only. The descriptor is written last, when all paths exist."""
     from paos_library import (
         refresh_skill_catalog,
@@ -370,6 +384,12 @@ def create_workspace(installation: Path, folder: Path, *, vault: Path | None = N
         raise ValueError("新工作区请用空目录。已有工位用 install configure 原位登记。")
     system, library, memory, data = (root / part for part in ("System", "Libraries", "EXM", "Data"))
     system = vault or system
+    if data_root is not None:
+        data = data_root.resolve()
+        if (data.is_relative_to(RELEASE) or data in (root, system, library, memory, root / "Projects")
+                or any(data.is_relative_to(p) for p in (system, library, memory, root / "Projects"))
+                or (data.exists() and (not data.is_dir() or any(data.iterdir())))):
+            raise ValueError("运行数据须使用独立的空目录。")
     for path in (system, library, memory, data, root / "Projects"):
         path.mkdir(parents=True, exist_ok=True)
     seed_notes(system, root)

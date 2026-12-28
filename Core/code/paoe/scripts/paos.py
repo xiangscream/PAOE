@@ -14,29 +14,20 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from paos_cli_identity import (
-    _resolve_agent_identity, _resolve_staff_number_recipients,
-    _session_detail, _validate_resolved_identity_subject,
-)
 from paos_cli_io import CliError, RestClient, text_arg
 from paos_cli_parser import build_parser, parse_command
-from paos_installation import (
-    effective_data_root, load_installation_descriptor, resolve_installation_path,
-)
-from paos_registry import ProjectRegistry
-from paos_workstation import posix_windows_drive_locator
 
 
 def _user_errors() -> tuple[type[Exception], ...]:
     """Only materialize errors from other command families on the error path."""
+    from paos_installation import InstallationProblem
+    from paos_registry import RegistryProblem
     from paos_agent_numbers import NumbersProblem
     from paos_attention_home import AttentionServiceProblem
     from paos_home import HomeProblem
-    from paos_installation import InstallationProblem
     from paos_library import LibraryProblem
     from paos_mail import MailProblem
     from paos_notice import NoticeProblem
-    from paos_registry import RegistryProblem
     from paos_todo import TodoProblem
     from paos_workstation import WorkstationProblem
     return (CliError, RegistryProblem, InstallationProblem, LibraryProblem, NumbersProblem,
@@ -56,6 +47,7 @@ def _installed_cat(args: argparse.Namespace, installation: Path) -> None:
         return
     if getattr(args, field) not in (None, "", "http://127.0.0.1:8870"):
         return
+    from paos_installation import load_installation_descriptor
     profile = load_installation_descriptor(installation)
     if not profile["configured"] or Path(profile["source_root"]).parent.parent.parent.name != "paoe-core":
         return
@@ -74,6 +66,11 @@ def execute(
     *,
     installation_path: Path | None = None,
 ) -> Any:
+    from paos_cli_identity import (
+        _resolve_agent_identity, _resolve_staff_number_recipients,
+        _session_detail, _validate_resolved_identity_subject,
+    )
+    from paos_installation import effective_data_root, load_installation_descriptor, resolve_installation_path
     resolved_installation_path = installation_path or resolve_installation_path(
         getattr(args, "installation_file", None)
     )
@@ -108,6 +105,9 @@ def execute(
     if args.command == "workstation":
         from paos_cli_setup import execute_workstation
         return execute_workstation(args, registry, resolved_installation_path)
+    if args.command == "work":
+        from paos_work_guard import execute as execute_work
+        return execute_work(args, resolved_installation_path)
     if args.command == "data":
         from paos_data_cli import execute_data
         return execute_data(args, resolved_installation_path)
@@ -119,7 +119,10 @@ def execute(
     if args.command in {"context", "stage", "content", "search"}:
         from paos_phase_cli import execute_phase
         return execute_phase(args, resolved_installation_path, _resolve_agent_identity, RestClient)
-    if args.command in {"team-plan", "task"}:
+    if args.command == "task":
+        from paos_cli_task import execute_task
+        return execute_task(args, resolved_installation_path)
+    if args.command == "team-plan":
         from paos_team_plan_cli import execute_team_actions
         return execute_team_actions(args, resolved_installation_path, _resolve_agent_identity, RestClient, text_arg)
     if args.command == "input-cleanup":
@@ -202,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = parse_command(sys.argv[1:] if argv is None else argv)
+    from paos_installation import posix_windows_drive_locator, resolve_installation_path
+    from paos_registry import ProjectRegistry
     installation_path = resolve_installation_path(args.installation_file)
     # All Home/Contact helpers use this one explicit installation, including
     # cross-project delivery. Scope is this invocation, restored for embedding.

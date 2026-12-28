@@ -18,7 +18,7 @@ from pathlib import PureWindowsPath
 from typing import Any, ContextManager, Mapping
 from urllib.error import URLError
 
-from runtime_transports import antigravity, base, codex, dot, dsh, opencode, windows
+from runtime_transports import base
 from runtime_transports.base import InjectionError, InjectionUncertain
 # Existing Antigravity workstation entry scripts import this name directly.
 from runtime_transports.base import origin as _origin
@@ -52,6 +52,7 @@ def _windows_native(target: Mapping[str, Any], message: str | None, model: Any, 
     STOP gate, credentials and one submission.  Keeping this named entry on the
     public module preserves the existing cross-module caller contract.
     """
+    from runtime_transports import windows
     return windows.deliver(target, message, model, receiver_status=receiver_status,
                            request_id=request_id)
 
@@ -62,7 +63,27 @@ def confirm_submission(target: Mapping[str, Any], request_id: str) -> bool | Non
     Only a positive native record returns ``True``; read failures or an absent
     record return ``None`` so an uncertain delivery is never inferred as sent.
     """
+    from runtime_transports import opencode
     return opencode.confirm_submission(target, request_id)
+
+
+def _sender(runtime: str):
+    """Only the selected native boundary loads its client implementation."""
+    if runtime == "codex":
+        from runtime_transports.codex import send
+    elif runtime == "opencode":
+        from runtime_transports.opencode import send
+    elif runtime == "workbuddy":
+        from runtime_transports.antigravity import workbuddy as send
+    elif runtime == "antigravity":
+        from runtime_transports.antigravity import antigravity as send
+    elif runtime == "dsh":
+        from runtime_transports.dsh import send
+    elif runtime == "dot":
+        from runtime_transports.dot import send
+    else:
+        raise ValueError(f"Unsupported native Runtime: {runtime}")
+    return send
 
 
 def inject(target: Mapping[str, Any], message: str, *, model: Any = None,
@@ -82,11 +103,7 @@ def inject(target: Mapping[str, Any], message: str, *, model: Any = None,
     if request_id is not None and not transport_fields({"request_id": request_id}):
         raise ValueError("request_id must be a 32-character lowercase hexadecimal attempt ID")
     runtime = target["runtime"]
-    functions = {"codex": codex.send, "opencode": opencode.send,
-                 "workbuddy": antigravity.workbuddy, "antigravity": antigravity.antigravity,
-                 "dsh": dsh.send, "dot": dot.send}
-    if runtime not in functions:
-        raise ValueError(f"Unsupported native Runtime: {runtime}")
+    send = _sender(runtime)
     extension = target.get("extension") or {}
     execution = extension.get("execution_environment", "local") if isinstance(extension, dict) else "local"
     if execution not in {"local", "windows"}:
@@ -106,10 +123,10 @@ def inject(target: Mapping[str, Any], message: str, *, model: Any = None,
             # The Windows child owns the native lock and STOP gate.
             return _windows_native(target, message, model, request_id=request_id)
         if runtime in {"workbuddy", "dot"}:
-            receipt = functions[runtime](target, message, model, request_id=request_id)
+            receipt = send(target, message, model, request_id=request_id)
         else:
             with base.native_lock(target):
-                receipt = functions[runtime](target, message, model, request_id=request_id)
+                receipt = send(target, message, model, request_id=request_id)
     except InjectionError as exc:
         if request_id is not None:
             exc.diagnostic["request_id"] = request_id

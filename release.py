@@ -45,6 +45,10 @@ def validate_path(name: str) -> None:
 # Exact, reviewed examples only; no directory-wide Core exception.
 # Split drive literals keep this table from being mistaken for deployed paths.
 EXAMPLE_PATHS = {
+    # Offline rejection / unmounted media fixtures, never opened by the plugin.
+    'tests/test_intake_and_rsi.py': {
+        'D:' + '/wrong.txt', 'C:' + r'\..\secrets.mp4', 'C:' + r'\\path',
+        'D:' + r'\尚未挂载\镜头.mp4'},
     'Core/code/paoe/docs/CODEX-SELECTED-HOOK.md': {
         'C:' + '/Users/' + 'USER/.codex/hooks.json',
         'D:' + '/review/codex-selected', 'D:' + '/review/installation.selected.json',
@@ -74,7 +78,49 @@ EXAMPLE_PATHS = {
 }
 
 
+def webp_metadata(data: bytes) -> bytes:
+    """WebP pixel streams can contain drive-like bytes. Keep the text-bearing chunks for review."""
+    # The RIFF length excludes the first eight bytes. Odd chunks have one pad
+    # byte. An unrecognized file gets the normal scan, whatever its extension.
+    if data[:4] != b'RIFF' or data[8:12] != b'WEBP' or int.from_bytes(data[4:8], 'little') + 8 != len(data):
+        return data
+    chunks = []
+    offset = 12
+    while offset + 8 <= len(data):
+        tag = data[offset:offset+4]
+        size = int.from_bytes(data[offset+4:offset+8], 'little')
+        start = offset + 8
+        if tag not in (b'VP8 ', b'VP8L', b'ALPH'):
+            chunks.append(data[start:start+size])
+        offset = start + size + (size % 2)
+    return b'\n'.join(chunks) if offset == len(data) else data
+
+
+def png_metadata(data: bytes) -> bytes:
+    """Keep ancillary data around PNG pixels, including text after the image."""
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return data
+    chunks = []
+    offset = 8
+    # Each PNG chunk has a length, a type, the payload and four CRC bytes.
+    # Only the payload length is counted. Compressed IDAT cannot be read as text.
+    while offset + 12 <= len(data):
+        size = int.from_bytes(data[offset:offset+4], 'big')
+        tag = data[offset+4:offset+8]
+        start = offset + 8
+        if tag != b'IDAT':
+            chunks.append(data[start:start+size])
+        offset = start + size + 4
+        if tag == b'IEND':
+            return b'\n'.join(chunks) if offset == len(data) else data
+    return data
+
+
 def scan_machine_paths(name: str, data: bytes) -> None:
+    if name.lower().endswith('.webp'):
+        data = webp_metadata(data)
+    elif name.lower().endswith('.png'):
+        data = png_metadata(data)
     text = data.decode('utf-8', errors='replace')
     pattern = r"(?<![\w])(?:[A-Za-z]:[\\/]+|/(?:home|Users)/)[^\s\"\x27`<>\[\](){},;|]+"
     found = {match.group() for match in re.finditer(pattern, text)}

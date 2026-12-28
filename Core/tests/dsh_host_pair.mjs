@@ -49,6 +49,7 @@ for (const step of [1, 2, 3, 4]) {
   assert.doesNotMatch(frame.content[0].text, /TASK-ORIGINAL-END|TASK-SWITCHED-END|# Current/)
   assert.match(frame.content[0].text, /SYNTHETIC-BACKGROUND-END/)
   const current = surface.findLast(m => m.source?.kind === 'paoe-turn')
+  assert.equal(current.content[0].text.includes('SYNTHETIC-SHARED-END'), step === 1)
   assert.match(current.content[0].text, /后续工作以本段为准/)
   assert.match(current.content[0].text, step === 1 ? /TASK-ORIGINAL-END/ : /TASK-SWITCHED-END/)
   assert.match(current.content[0].text, /\[本人 ENTRY\].*\/ENTRY\.md/)

@@ -339,6 +339,23 @@ class SystemBoard(unittest.TestCase):
         self.assertTrue(state['a']['fixed'])
         self.assertIn('b',layout.near(state,'a'))
 
+    def test_return_to_shelf_releases_only_the_dragged_work(self):
+        ask=self.reader.request
+        rows=[dict(id=key,x=0,y=i*240,width=400,height=90,label=key,links=[])
+              for i,key in enumerate(['S901','work:first','work:second'])]
+        ask('measure',rows)
+        for row in rows:
+            before=ask('place',dict(id=row['id'],x=10,y=row['y']))
+        ask('place',dict(id='work:first',x=10,y=214,dock=True))
+        after=ask('measure',rows)
+        self.assertEqual(after['work:first'],dict(before['work:first'],y=214,fixed=False))
+        for key in ('S901','work:second'):
+            self.assertEqual(after[key],before[key])
+        self.reader.readonly=True
+        with self.assertRaises(PermissionError):
+            ask('place',dict(id='work:second',x=10,y=304,dock=True))
+        self.assertEqual(ask('layout',None),after)
+
 
     def test_feedback(self):
         from paos_todo import update_task
@@ -520,11 +537,11 @@ class SystemBoard(unittest.TestCase):
             self.assertEqual(r.request('contact_status',op)[0]['wake'],'missing')
             turn=report(r.data,'S901','fixture','fixture','active')
             with patch('feedback.send_mail_source',side_effect=AssertionError('duplicate')):
-                self.assertEqual(r.request('contact_remind',op)['deliveries'][0]['wake'],'deferred')
+                self.assertEqual(r.request('contact_remind',op)['deliveries'][0]['wake'],'submitted')
             self.assertFalse(list(deferred_mail(r.data,r.install,homes,set())))
-            send.assert_not_called()
+            send.assert_called_once()
             report(r.data,'S901','fixture','fixture','sleeping',generation=turn['generation'])
-            self.assertEqual(len(list(deferred_mail(r.data,r.install,homes,set()))),1)
+            self.assertFalse(list(deferred_mail(r.data,r.install,homes,set())))
             self.assertEqual(r.request('contact_status',op)[0]['wake'],'submitted')
             with self.assertRaises(ValueError):r.request('contact_remind',op)
             send.assert_called_once()

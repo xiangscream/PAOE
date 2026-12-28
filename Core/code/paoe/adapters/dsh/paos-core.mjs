@@ -100,6 +100,23 @@ export class PaosCore {
     return result.task_id
   }
 
+  // Do not put this delta in the cached context. Only acknowledge it after
+  // the host has accepted the actual request, never on presence or a tool step.
+  async sharedTurn(target, session, runtime, signal) {
+    const args = ['mint', 'shared-turn', target.home, '--runtime', runtime, '--session', session]
+    const { home, text, points } = await this.cli(args, signal)
+    if (home !== target.home || typeof text !== 'string' || !Array.isArray(points)) {
+      throw new Error('Unexpected Mint shared draft response for ' + target.home)
+    }
+    if (!text) return
+    return {
+      text,
+      confirm: async current => {
+        if (points.length) await this.cli([...args, ...points.flatMap(point => ['--shown', ...point])], current)
+      },
+    }
+  }
+
   async rolesChanged(roles, target, signal) {
     for (const role of roles) {
       const room = role.path.slice('cat-role:'.length)

@@ -21,7 +21,7 @@ from typing import Any, Iterable
 
 from paos_local_writer import edit_file, BusyWriter
 from paos_installation import effective_data_root, load_installation_descriptor
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 
 REGISTRY_SCHEMA = "paos-project-registry/v1"
 _RECORD_KEYS = frozenset({"schema", "id", "root_path", "homes", "coordinator_home_id"})

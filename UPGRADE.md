@@ -1,4 +1,24 @@
-# PAOE · 从 Obsidian 接回工作
+# PAOE · 在 Windows 上接回工作
+
+## 0.5.1 · 从原工作区接续
+
+- Windows 用户可直接运行独立桌面。已有工作区用 PAOE-Live.vbs。Obsidian 用户只在 System 库更新五个插件。两种入口共用同一份任务和项目资料。
+- 把作品拖近作者即可重新吸附，拉开可单独放置。刷新后仍保留布局。键盘猫按工号区分，跨项目也使用同一个头像。
+- 定向消息和到点提醒默认直接交给原会话。客户端可以按自身规则排队，PAOE 不再等工位报休眠。明确静默、暂停和指定休眠后再投递的安排仍有效。
+- 浏览器摘录可安装 Clipper。旧收藏显示已含正文时，单独查看视频是否已保存。只补需要的那一条。
+
+## 独立版
+
+解压 `PAOE-Desktop-<版本>-windows-x64.zip`，双击 `PAOE.vbs`。请把程序放在有写入权限的位置。默认优先使用 Edge 的独立窗口，其次是 Chrome。找不到两者时，用系统默认浏览器打开本机页面。
+
+首次使用时选工作区和项目目录。可以先选一个空文件夹，之后再接入真实项目与 AI 客户端。项目文件留在你选的位置。程序目录里的 `Data` 保存入口设置和本机窗口资料。备份时连同工作区、项目和 `Data` 一起保留。试用新版时解压到新目录，不要覆盖旧程序。
+
+- **再开一次**　已有服务时直接回到同一工作区。窗口关闭后仍可双击返回。要结束本地服务，在页面中选择退出，或从程序目录运行 `PAOE.cmd --stop`。
+- **接已有工作区**　双击 `PAOE-Live.vbs`，直接使用当前 Windows 用户的 PAOE 登记。窗口会把收藏、编辑和批注写到原工作区。普通入口与 Live 分开运行，程序旁的 `Data/runtime/live` 只存该入口的窗口和进程资料。浏览器摘录请从 Live 窗口复制配对串。退出用 `PAOE-Live.cmd --stop`。
+- **只读看原机**　双击 `PAOE-Preview-Live-ReadOnly.cmd` 另开只读窗口。命令行退出用 `PAOE.cmd --preview-live --stop`。
+- **打开失败**　先确认已解压整个目录，再双击 `PAOE.cmd` 读错误。程序启动后的异常也会写到 `Data/runtime/launcher.log`。不要对外发送浏览器登录地址或本机配置。
+
+## Obsidian 插件版
 
 **Windows 64 位桌面版。** [下载 PAOE](https://github.com/xiangscream/PAOE/releases/latest) 时选文件名含 `Obsidian` 和 `windows-x64` 的压缩包。它自带运行程序。日常使用只需 [Obsidian 桌面版](https://obsidian.md/download) 和你打算接入的客户端。源码包标有 `System`，给开发、查阅源码和复现实验用。
 

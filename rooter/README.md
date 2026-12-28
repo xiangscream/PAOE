@@ -26,4 +26,4 @@ paos health
 
 ## 更新公共原件
 
-只改本次涉及的段落，保留人工实例内容。路径、命令和字段变化同步直接使用方；PROJECTS 用正式生成器重建，公共 AGENTS 只更新受管理公共区。具体边界见 [关联更新](../Guide/guide-project-work-world.md#关联更新)。
+只改本次涉及的段落，保留人工实例内容。路径、命令和字段变化同步直接使用方；PROJECTS 用正式生成器重建，公共 AGENTS 只更新受管理公共区。具体边界见 [关联更新](../Guide/Reference/project-work-world-full.md#关联更新)。

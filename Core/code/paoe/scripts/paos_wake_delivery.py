@@ -178,7 +178,6 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
     已有记录时沿原号查询。只有调用方核实原输入仍待处理、首次绑定云桥或原绑定因忙、离线
     明确拒绝的提醒才可恢复。提交后若进程中断，先核原号，不能直接再发。
     """
-    from paos_presence import read_record
     request_id = uuid4().hex
     context = {"agent_id": home, "reminder_key": reminder_key, "request_id": request_id,
                "session_id": (target or {}).get("session_id"), "runtime": (target or {}).get("runtime"),
@@ -216,24 +215,14 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
                 reason = "source_claimed_by_mint" if old["status"] == "uncertain" else "historical_reminder"
                 return {"agent_id": home, "reminder_key": reminder_key, "state": "not_submitted",
                         "reason": reason, "accepted": False, "replayed": True, "retry": False}
-        # A confirmed refusal may reserve another attempt. If the Agent is
-        # active, defer mail (including retries) until its reported sleep turn.
-        if not immediate and reminder_key.startswith(("mail:", "cat:", "direct:", "location:")) and model is None and context["session_id"]:
-            presence = read_record(db, home, context["session_id"])
-            if presence and presence["state"] == "active":
-                reserved = {**context, "state": "deferred", "reason": "active", "accepted": False}
-                if location is not None:
-                    reserved["location"] = location
-                db.execute("""CREATE INDEX IF NOT EXISTS deferred_mail ON delivery_ledger(home)
-                              WHERE json_extract(receipt,'$.state')='deferred'""")
+        # Presence is advisory. Reserve before the one native call, even
+        # during an active turn. Only the receiver can confirm a refusal.
         if previous is not None:
             context["retry"] = reserved["retry"] = True
             db.execute("UPDATE delivery_ledger SET request_id=?, receipt=? WHERE home=? AND reminder_key=?",
                        (request_id, pack(reserved), home, reminder_key))
         else:
             db.execute("INSERT INTO delivery_ledger VALUES(?,?,?,?)", (home, reminder_key, request_id, pack(reserved)))
-        if reserved["state"] == "deferred":
-            return {**reserved, "replayed": False}
     submitted = _submit(target, message, model, request_id, sender or inject, reminder_key)
     result = {**submitted, **context, "replayed": False}
     return {**_settle(data, result), "replayed": False}
@@ -241,7 +230,7 @@ def deliver(data: Path, home: str, reminder_key: str, target: dict | None, messa
 
 def remind_mail(root: Path, *, installation_path: Path | None, agent_id: str,
                 message_id: str, sender_id: str, subject: str, sender=None, immediate=False) -> dict:
-    """已确认入箱的显式提醒。CLI 和画板共用原信号、活跃延后及原生受理回执。"""
+    """已确认入箱的显式提醒。CLI 和画板共用原信号、直接提交及原生受理回执。"""
     from paos_contact import load_native_targets
     targets = load_native_targets(root, installation_path=installation_path) or {}
     target = target_for_home(targets, agent_id, installation_path)
@@ -308,7 +297,7 @@ def deferred_ids(db, home):
 
 
 def deferred_mail(data, installation, homes, paused, only_home=None):
-    """Resume the original unsubmitted reminder only after reported sleep.
+    """Drain old active-turn deferrals by original ID, never explicit sleep-mail.
 
     Revalidate the mailbox outside the writer. Two observers may see one row,
     but only one can reserve the native call. Never replay an uncertain call.
@@ -324,7 +313,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
             return
         rows = db.execute("""SELECT receipt FROM delivery_ledger AS d
             JOIN session_presence AS p ON p.home=d.home
-            WHERE json_extract(receipt,'$.state')='deferred' AND p.state='sleeping'""").fetchall()
+            WHERE json_extract(receipt,'$.state')='deferred' AND p.state IN ('sleeping','active')""").fetchall()
     for saved in rows:
         row = json.loads(saved[0])
         owner, key = row["agent_id"], row["reminder_key"]
@@ -353,7 +342,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
                 continue
             if not reason:
                 presence = read_record(db, owner, row["session_id"])
-                if not presence or presence["state"] != "sleeping":
+                if not presence or presence["state"] not in {"active", "sleeping"}:
                     continue
             # Only a pending wake needs the address. Never retain it in receipt history.
             location = row.pop("location", None)

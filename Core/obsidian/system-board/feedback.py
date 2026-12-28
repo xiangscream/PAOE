@@ -49,7 +49,8 @@ def append(file: Path, row: dict) -> None:
     scope=' '.join(scope.splitlines())
     block='\n\n'+title+'\n\n'+scope+'\n\n'+HEADER+meta+' -->\n'
     block+=''.join('> '+line+'\n' for line in text.split('\n'))
-    with file.open('ab') as stream:
+    from paos_local_writer import edit_file
+    with edit_file(file), file.open('ab') as stream:
         if not stream.tell():block='# 作品批注\n'+block
         stream.write(block.encode('utf8'))
 

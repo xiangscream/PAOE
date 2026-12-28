@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "PAOE Clipper",
+  "version": "0.5.1.2",
+  "description": "摘录当前页的原话、作者、图集或播放位置。存到本机，或交给瓜皮。",
+  "permissions": ["activeTab", "tabs", "scripting", "contextMenus", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "摘录到 PAOE",
+    "default_popup": "popup/index.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "commands": {
+    "send-to-guapi": {
+      "suggested_key": {"default": "Alt+Shift+P", "windows": "Alt+Shift+J"},
+      "description": "将当前页或所选文字直接交给 PAOE 瓜皮"
+    }
+  }
+}

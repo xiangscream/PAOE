@@ -25,7 +25,7 @@ from paos_installation import (
     resolve_installation_path,
 )
 from paos_registry import ProjectRegistry, RegistryProblem
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 
 
 def _session_detail(project: dict[str, Any], session_id: str) -> dict[str, Any]:

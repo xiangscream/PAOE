@@ -43,7 +43,7 @@ $targetProject = '3004'  # 接手人所在项目，查对方唤醒状态时用
 | --- | --- | --- |
 | 接续当前任务 | `& $paos task resume $me` | 读回本人当前任务、原话/共用稿与下一步；没有当前任务时明确指定任务号。需要完整 AGENTS/INDEX/ENTRY 时再按 Harness 用 `orient ... --read`（Codex 原 Desktop 用 `--resume`）。 |
 | 新开一项 | `& $paos task new $me --title '核对讲稿' --next '读开头三段' [--note 'Works/草稿.md'] [--present 'Works/讲稿.md']` | 自动分配短号 T1、T2。单人在 TODO 内记录；多人共用一份 Markdown 原稿才带 `--note`，不另维护副本。 |
-| 记原话、处理和下一步 | `& $paos task log $me $taskId --quote '原话' --body '已核对的改动' --next '下一步'` | 写入任务正文或同一份共用稿；省略任务号和 `--next` 时沿用当前任务并保留已有下一步。 |
+| 记原话、处理和下一步 | `& $paos task log $me $taskId --via '用户原话' --quote '原话' --body '已核对的改动' --next '下一步'` | 写入任务正文或同一份共用稿；省略任务号和 `--next` 时沿用当前任务并保留已有下一步。 |
 | 来信入稿并收原信 | `& $paos inbox $project $me`，`& $paos mail read $project $me $mailId`，再执行 `& $paos task log $me $taskId --mail $mailId --body '处理'` | 普通消息可直接读后办理；要接入任务原话时用 `--mail`，写入成功后原信自动收起，不需要先 claim，也不要求任务号才能收普通消息。 |
 | 普通消息直发 | `& $paos agent send $project --to $peer --subject '核对原稿' --body '...'` | 无需先建任务号；需要下游行动时按送达规则提醒。 |
 | 找协作者 | `& $paos peers $project $me --summary` | 按员工号和职责选择接手人。 |
@@ -53,6 +53,8 @@ $targetProject = '3004'  # 接手人所在项目，查对方唤醒状态时用
 日常直接用 `task new/log/resume` 和普通消息；`mail claim/result`、`attention todo-update/todo-write` 等保留给明确的原专项流程或直接维护，不作为普通交流的前置。
 
 ### 铸币检查点接续
+
+开工接回共用稿由 Mint 自动处理。诊断时用 `& $paos --json mint shared-status $me` 查看上次送到本端的原稿位置。查看不会推进读点。需要找回遗失块号时看[原稿定位](../mint-checkpoints.md#共用稿有了新内容)。
 
 从[Mint 提醒与原会话接续](../mint-checkpoints.md)查看已有预约与上游通知。已接入自动登记的工位无需手报。只想稍后查看一次，用 `mint arm` 即可。
 

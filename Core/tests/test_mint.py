@@ -342,7 +342,7 @@ class MintTests(unittest.TestCase):
         self.assertEqual(runner.step(self.now + timedelta(hours=1))[0]['status'], 'submitted')
         self.wake.assert_called_once()
 
-    def test_reminder_view_filters_attempts_not_pending_busy_waits(self):
+    def test_reminder_view_filters_attempts_even_when_active(self):
         from paos_presence import report_native
         from paos_data_paths import contact_store_path
         store = contact_store_path(self.f.install)
@@ -368,9 +368,9 @@ class MintTests(unittest.TestCase):
         self.runner().step(self.now)
         path = self.path / 'TODO.md'
         before = path.read_bytes()
-        self.assertEqual(ids(), ['due', 'future', 'plan'])
+        self.assertEqual(ids(), ['future', 'plan'])
         self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(self.wake.call_count, 3)
+        self.assertEqual(self.wake.call_count, 4)
 
     def test_unbound_reminders_exclude_closed_tasks_and_body(self):
         from paos_content import db_path
@@ -1148,16 +1148,16 @@ class MintObserverTests(unittest.TestCase):
         at = datetime.now(timezone.utc) + timedelta(seconds=1)
         arrange(ref, 'RUN', ident='TIMER', at=at.isoformat(), source='original.md',
                 guidance={'note': 'Read the timed original'})
-        f.wait_for(lambda: datetime.now(timezone.utc) >= at, watcher)
-        watcher.step()
-        wake.assert_not_called()
-        report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
         f.wait_for(lambda: wake.call_count == 1, watcher)
-        # Both points belong to this boundary and share one native submission.
+        self.assertGreaterEqual(datetime.now(timezone.utc), at)
         self.assertIn('Read the timed original', wake.call_args.args[2])
-        self.assertIn('休眠接续', wake.call_args.args[2])
+        self.assertNotIn('，休眠接续。', wake.call_args.args[2])
+        report_bound(f.install, f.data, ref, 'original-session', 'sleeping', generation=turn['generation'])
+        f.wait_for(lambda: wake.call_count == 2, watcher)
+        self.assertIn('，休眠接续。', wake.call_args.args[2])
+        self.assertNotIn('Read the timed original', wake.call_args.args[2])
         watcher.step()
-        wake.assert_called_once()
+        self.assertEqual(wake.call_count, 2)
 
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
         from paos_content import list_changes
