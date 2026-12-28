@@ -163,7 +163,7 @@ Receiver behavior is exercised by the current source tests; historic Dashboard t
 
 ## Windows 登录后首次开工
 
-安装负责人把已核的工位对象表放在安装数据根的 runtime-injection/codex-desktop/recovery.json 后启用。移走此文件即可停止后续批次。每一项以 Home ID 为键，固定 session、project、runtime、stop，分别取本人 Contact 的线程、项目号、接收器登记路径和 STOP 路径。安装级 rooter-001 的 project 为空串。名单由负责人审核，交接时撤下原工位。命令 python -B scripts/codex_login_check.py --roster <名单文件> 只核本机状态。应用连接未确认或有工位未就绪时退出码为 1。
+安装负责人把已核的工位对象表放在安装数据根的 runtime-injection/codex-desktop/recovery.json 后启用。移走此文件即可停止后续批次。每一项以 Home ID 为键，固定 session、project、runtime、stop，分别取本人 Contact 的线程、项目号、接收器登记路径和 STOP 路径。安装级 rooter-001 的 project 为空串。项目项另存 status，记录核准时 TEAM 的成员状态原文，未注明时为空串。运行时重查当前 TEAM，已交接、暂停、退役、备用、未启用、已停用和人工联系席均跳过。描述性文字变化不要求再次配置。名单由负责人审核，交接时撤下原工位。命令 python -B scripts/codex_login_check.py --roster <名单文件> 只核本机状态。应用连接未确认或有工位未就绪时退出码为 1。
 
 本人全局 UserPromptSubmit 准备成功后，每次 Windows 启动编号与登录 SID 组合只启动一个后台批次。首次输入可能来自正常提醒。批次只用本次事件的真实发起者，以固定维护消息联系名单内其他离线的空闲或未加载会话。消息会进入聊天并可能消耗额度。程序不复制输入、不覆盖模型、不打开窗口，不向自己发送。人工 prepare、SessionStart、上下文 Hook 不启动批次。没有真实输入时等待。
 
