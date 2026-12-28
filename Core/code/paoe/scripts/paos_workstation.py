@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from paos_guide_paths import guide_path
+from paos_installation import posix_windows_drive_locator
 from paos_todo import TodoProblem, parse_todo, render_todo
 
 
@@ -40,15 +41,6 @@ def resolve_path(root: Path, raw: str) -> Path:
     return root / path
 
 
-# 显式 Windows 盘符绝对路径映射：仅在 POSIX/WSL 侧把 `C:\...`/`C://...`
-# 转成 `/mnt/<drive>/...`，映射后仍按真实存在性检查。不做模糊搜索、
-# 按文件名猜测或静默忽略。
-_WINDOWS_DRIVE_RE = re.compile(r"^([A-Za-z]):[/\\](.*)$", re.DOTALL)
-# wsl.localhost UNC：\\wsl.localhost\<distro>\... —— 仅当与本机 WSL_DISTRO_NAME
-# 相同时明确映射到其后的 WSL 路径；不同 distro/其他 UNC 原样返回（真实失败）。
-_WSL_UNC_RE = re.compile(
-    r"^(?:\\\\wsl\.localhost\\|//wsl\.localhost/)([^\\/]+)[/\\](.*)$", re.IGNORECASE
-)
 # locator 判定：Windows 盘符绝对路径 / UNC / http(s) URL / POSIX 绝对路径。
 _LOCATOR_LIKE_RE = re.compile(
     r"^(?:[A-Za-z]:[/\\]|\\\\|//|https?://|/[^/])", re.IGNORECASE
@@ -58,29 +50,6 @@ _LOCATOR_LIKE_RE = re.compile(
 def locator_like(candidate: str) -> bool:
     """只认明确形态：Windows 盘符绝对路径 / UNC / http(s) URL。"""
     return bool(_LOCATOR_LIKE_RE.match(candidate.strip()))
-
-
-def posix_windows_drive_locator(locator: str) -> str:
-    """POSIX/WSL 下的显式路径映射：Windows 盘符 → /mnt/<drive>；
-    wsl.localhost UNC 同 distro → 其后 WSL 路径；Windows 原生 UNC 原样；
-    不同 distro/其他 UNC 原样返回（真实失败，不猜）。"""
-    if os.name == "nt":
-        return locator
-    text = locator.strip()
-    unc = _WSL_UNC_RE.match(text)
-    if unc:
-        distro = unc.group(1)
-        if os.environ.get("WSL_DISTRO_NAME") == distro:
-            rest = unc.group(2).replace("\\", "/")
-            return "/" + rest
-        return locator
-    match = _WINDOWS_DRIVE_RE.match(text)
-    if not match:
-        return locator
-    drive = match.group(1).lower()
-    rest = match.group(2).replace("\\", "/")
-    rest = re.sub(r"/{2,}", "/", rest).lstrip("/")
-    return f"/mnt/{drive}/{rest}"
 
 
 # V1.1 fixed Agent Workstation foundation.
@@ -260,7 +229,6 @@ def _readable_locator(path: str) -> tuple[bool, str]:
     实际磁盘路径：Windows locator 在 WSL 也能正确读（必须，否则显示时
     canonical 是 `C:/…` 但实际读的是相对文件路径，误报不可读）。返回
     (ok, problem) —— ok=False 时 problem 是如实的读取标签。"""
-    from paos_workstation import posix_windows_drive_locator
 
     disk_path = Path(posix_windows_drive_locator(path.strip()))
     try:

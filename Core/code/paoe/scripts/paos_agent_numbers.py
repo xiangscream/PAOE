@@ -17,7 +17,7 @@ _LOCK_TIMEOUT_SECS = 30.0
 from paos_local_writer import edit_file, BusyWriter
 
 from paos_installation import InstallationProblem, load_installation_descriptor
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 
 SCHEMA = "paos-agent-numbers/v1"
 NUM_RE = re.compile(r"^S(\d+)$")

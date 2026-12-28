@@ -52,6 +52,15 @@ def make_server(conversation_id, stop_file, command, token):
             self.end_headers()
             self.wfile.write(body)
 
+        def do_GET(self):
+            """Allow a bound desktop to check this sidecar without touching agentapi."""
+            if self.path != "/status":
+                return self.reply(404, {"error": "unknown_route"})
+            presented = self.headers.get("Authorization", "").encode("latin-1")
+            if not hmac.compare_digest(authorization, presented):
+                return self.reply(401, {"error": "invalid_receiver_token"})
+            self.reply(200, {"session_id": conversation_id, "stopped": Path(stop_file).exists()})
+
         def do_POST(self):
             if self.path != "/send":
                 return self.reply(404, {"error": "unknown_route"})

@@ -205,8 +205,6 @@ def change_link(installation: Path, args: Namespace) -> dict:
     改派分两步。先关联新任务，再点名解除旧分工。第二步失败时保留两条关系，
     核对本线已有的接手任务后再解除旧关系。不会改成员的任务。
     """
-    if hasattr(args, "journal"):
-        return args.journal(installation, args)
     if args.task_command == "lines":
         return project_lines(installation, args.project, cross_project=args.cross_project)
     if args.task_command == "compact":
@@ -668,36 +666,3 @@ def view(installation, project, owner, ident):
             "task": summary(docs[owner], task, allowed, data), "links": list(edges.values()),
             "references": [r[10:] for r in task["source_refs"] if r.startswith("reference:")],
             "incoming": visible, "issues": issues}
-
-
-def add_link_parsers(group):
-    from paos_journal import add_journal_commands
-    add_journal_commands(group)
-    update = group.add_parser("update", help="按本人任务号更新打算、呈现入口或切换焦点")
-    update.add_argument("home")
-    update.add_argument("task")
-    update.add_argument("--plan", help="本项下一步")
-    update.add_argument("--present", help="长期成果入口，相对路径、project:项目号/相对路径或 HTTPS")
-    update.add_argument("--focus", action="store_true", help="切换当前任务，保留原项等待")
-    lines = group.add_parser("lines", help="从项目 INDEX 读当前主线、直接分工与等待，不查信",
-                             description="INDEX.md 的 ## 当前主线 下每项一行 - **工位/任务号** · 简题。仅列未结束主线。")
-    lines.add_argument("project")
-    lines.add_argument("--cross-project", action="store_true",
-                       help="沿明确关系读取其他登记项目的任务并定位 Present，不读文件内容")
-    compact = group.add_parser("compact", help="预览本人任务的已办发信引用及已有等价直接分工的委托")
-    compact.add_argument("home")
-    compact.add_argument("task")
-    compact.add_argument("--mail", default="", metavar="PROJECT:MID", help="只核该信，不读取其他往来")
-    compact.add_argument("--apply", action="store_true", help="仅更新本人 TODO。保留未决跟踪、原号回执和收件人原件")
-    for name in ("link", "unlink"):
-        cmd = group.add_parser(name)
-        cmd.add_argument("home")
-        cmd.add_argument("task")
-        relation = cmd.add_mutually_exclusive_group(required=True)
-        relation.add_argument("--assign", metavar="HOME/TASK")
-        relation.add_argument("--wait-for", metavar="HOME/TASK")
-        relation.add_argument("--reference", metavar="FILE")
-        relation.add_argument("--assignment-mail", metavar="PROJECT:MID")
-        cmd.add_argument("--condition")
-        if name == "unlink":
-            cmd.add_argument("--replaced-by", metavar="HOME/TASK", help="本线已关联的新接手任务")

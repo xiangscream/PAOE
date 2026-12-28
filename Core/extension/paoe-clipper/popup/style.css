@@ -1,0 +1,66 @@
+* { box-sizing: border-box }
+:root {
+  --ink: #1e2421; --muted: #626964; --line: #dedfda;
+  --paper: #fbfbf8; --accent: #11643e; --warn: #a33116;
+}
+body {
+  margin: 0; padding: 0 20px; width: 382px;
+  background: var(--paper); color: var(--ink);
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+header, footer, form#pairing, #source, label, #send { display: flex; align-items: center; gap: 8px }
+header { height: 58px; border-bottom: 1px solid var(--line) }
+header strong, #status { flex: none }
+#workspace { color:var(--muted); font-size:12px; margin-left:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#workspace:not([hidden]) + #status { margin-left:0 }
+strong { font-size: 16px; letter-spacing: -.4px }
+strong span { font-weight: 400; color: var(--muted) }
+button { border: none; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 0 }
+button:hover { text-decoration: underline }
+#status { margin-left: auto; font-size: 12px; color: var(--muted); border:1px solid var(--line); padding:5px 9px; border-radius:5px }
+#loading { height: 214px; padding-top:18px }
+#loading i { display:block; height:14px; margin-bottom:12px; border-radius:4px; background:var(--line) }
+#loading i:first-child {width:26%}
+#loading i:nth-child(2) {width:82%;height:24px}
+#loading i:last-child {height:65px}
+#connection { padding: 12px 0; border-bottom: 1px solid var(--line) }
+#connection p { font-size: 13px; margin: 0 0 10px }
+#forget { font-size: 12px; margin-top: 6px; color: var(--muted) }
+#source { margin-top: 16px; justify-content: space-between; font-size: 12px }
+a { color: var(--muted); text-decoration: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+a:hover { text-decoration: underline }
+#time, kbd { border: 1px solid var(--line); padding: 1px 5px; font: 12px/1.4 Consolas, monospace; white-space: nowrap }
+#time { color: var(--ink) }
+h1 { font-size: 20px; line-height: 1.38; letter-spacing: -.4px; margin: 7px 0 11px; max-height: 84px; overflow: auto; overflow-wrap: anywhere }
+#byline { font-size:13px; line-height:1.55; color:var(--muted); overflow-wrap:anywhere; max-height:42px; overflow:auto; margin:0 0 10px }
+blockquote, #where, #previous p {
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto;
+  font-size: 13px; max-height: 94px; margin: 0 0 16px; color: var(--muted)
+}
+blockquote { color:var(--ink); line-height:1.65; max-height:108px; margin-bottom:15px }
+input:not([type="checkbox"]), select, .solid {
+  width: 100%; height: 39px; padding: 0 10px; font: inherit;
+  background: white; color: var(--ink); border: 1px solid #c7ccc6; border-radius: 5px
+}
+input[type="checkbox"] { margin: 0; accent-color: var(--ink); width: 16px; height: 16px }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+label { cursor: pointer; padding: 13px 0; font-size: 13px }
+select { margin-bottom: 14px }
+.solid { border: none; background: var(--ink); color: white; font-weight: 600 }
+.solid:enabled:hover { background: var(--accent); text-decoration: none }
+.solid:disabled { opacity: .5; cursor: default }
+#pairing .solid { width: 78px }
+#send { justify-content: center; padding: 0 13px; height: 42px }
+#error, #missing, #what.incomplete { color: var(--warn); font-size: 13px; overflow-wrap: anywhere }
+h2 { font-size: 17px; color: var(--ink); margin-bottom: 8px }
+#previous, #receipt details { margin-top: 10px; font-size: 12px; color: var(--muted) }
+#where { margin-top: 8px; max-height: 130px; user-select: text }
+summary { cursor: pointer }
+#previous p { margin-top: 5px }
+footer { justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 16px; border-top: 1px solid var(--line); padding: 12px 0 }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --paper: #1d2221; --ink: #f1f3ed; --muted: #b8c1bd; --line: #3e4844; --accent: #a7dcb7; --warn: #ffaf97 }
+  input:not([type="checkbox"]), select { background: #292e2c; border-color: #525c57 }
+  .solid { color: #151b18 }
+}
+[hidden] { display: none !important }

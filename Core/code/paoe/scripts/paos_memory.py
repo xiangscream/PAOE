@@ -10,6 +10,7 @@ import argparse
 import os
 import re
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -17,8 +18,9 @@ from unicodedata import normalize
 from urllib.parse import quote
 
 TOPICS = ("Background", "Projects", "Topics", "心得")
-VIEWS = {"topics": TOPICS, "originals": ("Sessions", "Materials"), "daily": ("Daily",)}
-GROUPS = (*TOPICS, "Daily", "Sessions", "Materials", "Autonomous")
+VIEWS = {"topics": TOPICS, "originals": ("Sessions", "Materials"), "daily": ("Daily",),
+         "intake": ("Intake",)}
+GROUPS = (*TOPICS, "Daily", "Sessions", "Materials", "Autonomous", "Intake")
 TERM = re.compile(r"[\u3400-\u9fff]+|[a-z0-9]+")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
@@ -27,11 +29,12 @@ FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
 def add_memory_parser(group: argparse._SubParsersAction) -> None:
     """不指定问题时只查主题入口。不要求向量、API 密钥或常驻服务。"""
     command = group.add_parser("memory", help="按主题、日期或问题读共同经历的原件")
-    command.add_argument("query", nargs="?", default="")
+    command.add_argument("query", nargs="?", default="", help="关键词。无查询时只列主题入口")
     command.add_argument("--project", default="", help="经历库登记号")
-    command.add_argument("--view", choices=["all", *VIEWS], default="all")
+    command.add_argument("--view", choices=["all", *VIEWS], default="all",
+                         help="筛选检索结果。intake 只查 EXM/Intake 内已归档的收藏与深读稿")
     command.add_argument("--date", help="按日记文件名查某天，例如 2026-01-10")
-    command.add_argument("--limit", type=int, default=5)
+    command.add_argument("--limit", type=int, default=5, help="最多返回的篇数，默认 5 篇")
     command.add_argument("--exact", help="只显示正文或标题中有这段原话的候选")
     command.add_argument("--refresh", action="store_true", help="显式重读原件，例如恢复旧备份之后")
 
@@ -42,10 +45,15 @@ def _walk(folder: Path) -> Iterator[tuple[Path, os.stat_result]]:
         for entry in listing:
             if entry.name.startswith(".") or entry.is_symlink():
                 continue
+            # Directory junctions are not symlinks on Windows. Following them
+            # could index another installation or recurse into our own parent.
+            info = entry.stat(follow_symlinks=False)
+            if os.name == 'nt' and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                continue
             if entry.is_dir(follow_symlinks=False):
                 yield from _walk(Path(entry.path))
             elif entry.name.endswith(".md") and entry.is_file(follow_symlinks=False):
-                yield Path(entry.path), entry.stat(follow_symlinks=False)
+                yield Path(entry.path), info
 
 
 def notes(root: Path, groups: tuple[str, ...] = GROUPS) -> Iterator[tuple[Path, os.stat_result]]:
@@ -53,11 +61,12 @@ def notes(root: Path, groups: tuple[str, ...] = GROUPS) -> Iterator[tuple[Path, 
     if not root.is_dir():
         raise ValueError(f"无法打开登记的经历库 · {root}")
     for group in groups:
-        if (root / group).is_dir():
-            yield from _walk(root / group)
+        folder = root / group
+        if folder.is_dir() and folder.resolve() == folder.absolute():
+            yield from _walk(folder)
     if groups == GROUPS:
         history = root / "HISTORY.md"
-        if history.is_file():
+        if history.is_file() and history.resolve() == history.absolute():
             yield history, history.stat()
 
 
@@ -230,23 +239,26 @@ def search(
     return list(found.values())
 
 
-def execute_memory(args: argparse.Namespace, installation: Path) -> dict:
-    """沿登记项目读取。大范围语义检索仍可使用 search --scope experience。"""
-    from datetime import date
-    from paos_installation import load_installation_descriptor, effective_data_root
+def memory_root(installation: Path, project: str = '') -> tuple[Path, str]:
+    from paos_installation import load_installation_descriptor
     from paos_registry import ProjectRegistry
     from paos_workstation import posix_windows_drive_locator
 
     descriptor = load_installation_descriptor(installation)
-    # A new user has an EXM folder before assigning anyone to curate it.
-    # Existing project installations retain their original registered address.
-    if not args.project and descriptor.get("experience_root"):
+    if not project and descriptor.get("experience_root"):
         location = descriptor["experience_root"]
         collection = "personal"
     else:
-        collection = args.project or "3005"
+        collection = project or "3005"
         location = ProjectRegistry(installation).read_record(collection)["root_path"]
-    root = Path(posix_windows_drive_locator(location)).resolve()
+    return Path(posix_windows_drive_locator(location)).resolve(), collection
+
+
+def execute_memory(args: argparse.Namespace, installation: Path, *, readonly=False) -> dict:
+    """沿登记项目读取。大范围语义检索仍可使用 search --scope experience。"""
+    from datetime import date
+    from paos_installation import load_installation_descriptor, effective_data_root
+    root, collection = memory_root(installation, args.project)
     if args.date:
         day = date.fromisoformat(args.date)
         path = root / "Daily" / f"{day}.md"
@@ -258,9 +270,12 @@ def execute_memory(args: argparse.Namespace, installation: Path) -> dict:
         )
     if not (args.query or args.exact or args.refresh):
         return dict(ok=True, home=(root / "HOME.md").as_posix(), topics=outline(root))
-    data = effective_data_root(descriptor)
-    cache = data / "exm" / f"passages-{collection}.sqlite3"
-    cache.parent.mkdir(parents=True, exist_ok=True)
+    if readonly:
+        cache = ":memory:"
+    else:
+        data = effective_data_root(load_installation_descriptor(installation))
+        cache = data / "exm" / f"passages-{collection}.sqlite3"
+        cache.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(cache)) as db:
         stats = update(db, root, refresh=args.refresh)
         results = search(

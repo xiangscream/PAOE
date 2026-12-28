@@ -50,6 +50,24 @@ class Workspace(unittest.TestCase):
         self.assertEqual(run.returncode, 0, (args, run.stderr, run.stdout))
         return json.loads(run.stdout)
 
+    def test_intake_search_includes_the_original_and_excludes_matching_topic_and_hidden_notes(self):
+        self.cli('install','workspace',self.workspace)
+        root = self.workspace/'EXM'
+        for rel in ('Topics/同题.md','Intake/深读.md','Intake/.trash/旧稿.md'):
+            path = root/rel
+            path.parent.mkdir(exist_ok=True,parents=True)
+            path.write_text('# 佳作\n\n## 现场\n\n同题镜头的来源。',encoding='utf8')
+        original = (root/'Intake/深读.md').as_posix()
+        for query in (['--exact','同题镜头'],['同题镜头']):
+            with self.subTest(query=query):
+                rows = self.cli('context','memory','--view','intake',*query)['results']
+                self.assertEqual([row['file'] for row in rows],[original])
+                self.assertEqual(rows[0]['heading'],'现场')
+                self.assertEqual(rows[0]['excerpt'],'同题镜头的来源。')
+        self.assertEqual(len(self.cli('context','memory','--exact','同题镜头')['results']),2)
+        (root/'Intake/深读.md').unlink()
+        self.assertEqual(self.cli('context','memory','--view','intake','同题镜头')['results'],[])
+
     def test_separate_install_and_original_note_survive_reopening(self):
         selected = self.cli("install", "detect", "--use", "opencode", "dsh")
         self.assertEqual(set(selected["hosts"]), {"opencode", "dsh"})

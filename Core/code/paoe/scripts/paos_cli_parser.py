@@ -24,40 +24,32 @@ def _program(*, help_enabled: bool = True) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         add_help=help_enabled,
         prog="paos",
-        description=(
-            "PAOE 常用入口：task 管任务，agent 发信，cat 讨论，mint 预约回看，context 读原件，wake 提醒，install 安装。"
-            "旧流程保留 team-plan、stage、data、inbox、mail claim。"
-            "文本可直接输入，或用 @FILE 读文件、- 读 UTF-8 标准输入。字面量 @ 开头写成 @@。"
-        ),
+        description="从本人任务继续，用 paos task resume 工号。用 paos task log 工号 --body - 从标准输入记录处理。",
     )
     p.add_argument(
         "--installation-file",
-        help="Override the installation descriptor path (default ~/.paos/installation.json)",
+        help="指定安装描述，默认读取 ~/.paos/installation.json",
     )
     p.add_argument(
         "--library-roots-config",
-        help="Pin the Library roots registry for this CLI invocation, overriding PAOS_LIBRARY_ROOTS_CONFIG",
+        help="本次使用指定的方法库登记文件",
     )
     p.add_argument(
         "--agent-numbers-file",
-        help=(
-            "Override the unique staff-number registry path (default: AgentNumBers locator from installation descriptor)"
-        ),
+        help="本次使用指定的工号表",
     )
     p.add_argument(
         "--json",
         dest="json_output",
         action="store_true",
-        help="Emit machine-readable JSON, including structured errors",
+        help="用 JSON 返回结果和错误",
     )
     p.add_argument(
         "--full-result",
         dest="full_result",
         action="store_true",
         default=None,
-        help=(
-            "Show the full Mail/CAT result instead of the compact default."
-        ),
+        help="显示来信或 CAT 的完整回执",
     )
     return p
 
@@ -70,6 +62,21 @@ def parse_command(argv: list[str]) -> argparse.Namespace:
     # Root help and diagnostics show the full tree. The selected parser still
     # processes the original arguments once, including all required fields.
     selected = preview.tail[0] if preview.tail and not unknown else None
+    if not selected and any(arg in ("-h", "--help") for arg in argv):
+        # Top-level help is a map. Only a specific verb needs its argument tree.
+        guide = _program()
+        guide.add_argument("command", metavar="COMMAND", nargs="?", help="用 paos COMMAND -h 查看参数")
+        guide.formatter_class = argparse.RawDescriptionHelpFormatter
+        guide.epilog = (
+            "任务  task new 新建 · task lines 查分工 · task accept 验收 · work check 核原稿\n"
+            "协作  agent send 交接 · inbox 查收 · mail read 读信 · cat 讨论 · mint 提醒\n"
+            "查找  context memory 查经历 · search 检索原件 · library 查方法\n"
+            "工位  orient · status · team · peers · wake · attention · workstation\n"
+            "维护  health · install · project · content · input-cleanup\n"
+            "计划与交付  team-plan · stage\n"
+            "预估可释放空间  data prune-versions --keep-stages --dry-run"
+        )
+        return guide.parse_args(argv)
     return build_parser(selected).parse_args(argv)
 
 
@@ -80,10 +87,16 @@ def build_parser(selected: str | None = None) -> argparse.ArgumentParser:
     if selected in (None, "search", "context", "stage", "content"):
         from paos_phase_cli import add_phase_parsers
         add_phase_parsers(sub)
+    if selected in (None, "work"):
+        from paos_work_guard import add_parser as add_work_parser
+        add_work_parser(sub)
     if selected in (None, "data"):
         from paos_data_cli import add_data_parsers
         add_data_parsers(sub)
-    if selected in (None, "task", "team-plan"):
+    if selected in (None, "task"):
+        from paos_cli_task import add_task_parser
+        add_task_parser(sub)
+    if selected in (None, "team-plan"):
         from paos_team_plan_cli import add_team_parsers
         add_team_parsers(sub)
     if selected in (None, "input-cleanup"):

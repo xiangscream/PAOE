@@ -95,6 +95,16 @@ class BoardSignals:
         self.path = self.directory / LOG_FILE
         self.state_path = self.directory / STATE_FILE
 
+    @staticmethod
+    def active_collaborators(path, roots, people, files) -> list[str]:
+        """Use already visible task references and current sessions. No extra Home reads."""
+        from paos_work_guard import references
+        return sorted({person['staff'] for who, person in people.items()
+                       if who in files and person.get('presence') == 'active'
+                       and any(references(path, person['pid'], roots, files[who].parent,
+                                          item['present'], item['intent']['links'])
+                               for item in person['tasks'])})
+
     # ----- reading -----------------------------------------------------
     def _iter_events(self):
         if not self.path.is_file():

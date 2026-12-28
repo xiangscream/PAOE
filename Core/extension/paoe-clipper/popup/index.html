@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>PAOE Clipper</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="../icons/icon-48.png" width="24" height="24" alt="">
+    <strong>PAOE <span>Clipper</span></strong>
+    <span id="workspace" hidden></span>
+    <button id="status" aria-controls="connection" aria-expanded="false">连接设置</button>
+  </header>
+  <section id="connection" hidden>
+    <p>从桌面「收藏与路由」里的「绑定浏览器插件」复制配对串。</p>
+    <form id="pairing">
+      <input id="pair-key" type="password" placeholder="粘贴完整配对串" aria-label="桌面配对串" required autocomplete="off">
+      <button class="solid">连接</button>
+    </form>
+    <button id="forget" hidden>忘记本机配对</button>
+  </section>
+  <p id="error" role="alert" hidden></p>
+  <div id="loading" role="status" aria-label="正在读取当前页"><i></i><i></i><i></i></div>
+  <main id="preview" hidden>
+    <div id="source"><a id="url" target="_blank" rel="noreferrer"></a><span id="time" hidden></span></div>
+    <h1 id="title"></h1>
+    <p id="byline" hidden></p>
+    <p id="missing" hidden></p>
+    <blockquote id="quote" hidden></blockquote>
+    <form id="editor">
+      <input id="note" type="text" aria-label="一句话备注" placeholder="给瓜皮的一句话（选填）" autocomplete="off">
+      <label class="route"><input type="checkbox" id="route" checked>交给瓜皮判断用途</label>
+      <select id="project" aria-label="直接关联项目" hidden>
+        <option value="">仅归档</option>
+      </select>
+      <button class="solid" id="send" disabled>保存并交给瓜皮</button>
+    </form>
+  </main>
+  <section id="receipt" aria-live="polite" hidden>
+    <h2 id="what"></h2>
+    <details>
+      <summary>查看素材和 EXM 的完整位置</summary>
+      <p id="where"></p>
+    </details>
+  </section>
+  <details id="previous" hidden>
+    <summary>上一次投递</summary>
+    <p></p>
+  </details>
+  <footer><span>直接交给瓜皮</span><kbd id="shortcut"></kbd></footer>
+</body>
+</html>

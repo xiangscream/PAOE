@@ -1,8 +1,23 @@
+(function(){
 // System keeps only view state. No reading action changes Current or sends a message.
-module.exports=function mount(root,api){
+function mount(root,api){
  const doc=root.ownerDocument,win=doc.defaultView
  function el(tag,cls='',text=''){
    const e=doc.createElement(tag);e.className=cls;e.textContent=text;return e
+ }
+ // Loading rows never hold real text or focus. Give each request its own
+ // placeholder so an out-of-order completion cannot clear newer results.
+ async function loading(target,request,rows=3){
+   const group=el('div','skeleton')
+   group.setAttribute('role','status')
+   group.setAttribute('aria-label','正在读取')
+   for(let n=0;n<rows;n++){
+     const line=el('div','skeleton-row')
+     line.append(el('span'),el('span'))
+     group.append(line)
+   }
+   target.replaceChildren(group)
+   try{return await request}finally{group.remove()}
  }
  function error(e){alert.textContent=e.message||String(e)}
  function button(text,fn,cls=''){
@@ -22,13 +37,42 @@ module.exports=function mount(root,api){
  top.append(brand,nav);panel.hidden=true;alert.onclick=()=>alert.textContent=''
  shell.append(top,stage,foot,panel,alert);root.append(shell)
  const cards=new Map(),open=new Set(),selected=new Set(),pinned=new Set()
- let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,tap,epoch=0,history=[],dead=false
+ let data,graph=[],people=[],scale=1,x=34,y=56,first=true,drag,tap,history=[],dead=false
  let signal={nodes:[],set:new Set(),note:''}
  let linked=null
  const zoom=button('100%',()=>magnify(1))
- nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('记忆',()=>api.memory()),button('旧版记录',legacy),button('刷新',async()=>api.refresh()),
+ nav.append(button('成员',team),button('协作',()=>contact([...selected])),button('CAT',rooms),button('记忆',()=>api.memory()),button('刷新',async()=>api.refresh()),
    button('−',()=>magnify(scale/1.16)),zoom,button('＋',()=>magnify(scale*1.16)),button('全览',fit))
- foot.append(count,el('span','hint','拖动留白平移　·　Ctrl 多选　·　F 全览'))
+ const modes=['focus','all','agents'],names=['聚焦','全部','隐藏细线']
+ const wireMode=button('',()=>lineMode((modes.indexOf(wire.dataset.mode)+1)%modes.length),'wire-mode')
+ function lineMode(index){
+   wire.dataset.mode=modes[index]
+   wireMode.textContent='连线：'+names[index]
+   wireMode.title='切换到'+names[(index+1)%names.length]+'　·　粗线表示分工或等待，细线指向分开放置的作品'
+ }
+ lineMode(0)
+ foot.append(count,el('span','hint','拖动留白平移　·　Ctrl 多选　·　F 全览'),wireMode)
+ let project='', navigation=0
+ const actions={members:team, contact:()=>contact([...selected].filter(id=>!id.startsWith('work:'))), cat:rooms, memory:()=>api.memory(),
+   refresh:()=>api.refresh(), fit, minus:()=>magnify(scale/1.16),plus:()=>magnify(scale*1.16)}
+ const icon=name=>api.icons(doc,name)
+ const ui=api.workspace?.({
+   root,shell,doc,win,el,button,icon,api,top,nav,stage,foot,count,wireMode,zoom,alert,panel,loading,
+   actions,error,close,overlay,showIntent,taskOpen,focusTarget,rooms,contact,
+   snapshot:()=>data,selectProject,project:()=>project,preview,
+ })
+ function selectProject(id){
+   if(project===id)return
+   project=id;selected.clear();linked=null;traced.clear();hovered=keyboard='';ui?.selection(0)
+   if(data){render();fit()}
+ }
+ function taskOpen(person,t,compare=false){
+   if(t.id==='ONBOARD'&&ui?.wake)return ui.wake(person)
+   const task=person.id+'/'+t.id
+   if(t.present)return preview(person.pid,t.present,'',{pid:person.pid,work:t.work,task},compare)
+   if(t.artifact_ref)return preview(person.pid,t.artifact_ref)
+   return showIntent({task},t.title)
+ }
  function transform(){
    scene.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')'
    stage.style.backgroundPosition=x+'px '+y+'px'
@@ -36,39 +80,69 @@ module.exports=function mount(root,api){
  }
  function magnify(next,cx=stage.clientWidth/2,cy=stage.clientHeight/2){
    next=Math.max(.08,Math.min(2,next))
+   scene.classList.add('zooming')
    x=cx-(cx-x)*next/scale;y=cy-(cy-y)*next/scale;scale=next;transform()
+ }
+ // Reserve the outermost wire track when framing the board. No camera
+ // action changes a saved coordinate, including on very large canvases.
+ function bounds(){
+   const rows=[...cards.values()],pad=34
+   return {
+     pad,left:Math.min(...rows.map(c=>c.x))-pad,
+     top:Math.min(...rows.map(c=>c.y))-pad,
+     right:Math.max(...rows.map(c=>c.x+c.node.offsetWidth))+pad,
+     bottom:Math.max(...rows.map(c=>c.y+c.node.offsetHeight))+pad,
+   }
  }
  function fit(){
    if(!cards.size)return
+   scene.classList.remove('zooming')
    stage.scrollTo(0,0)
-   const rows=[...cards.values()]
-   const left=Math.min(...rows.map(c=>c.x)),upper=Math.min(...rows.map(c=>c.y))
-   const w=Math.max(...rows.map(c=>c.x+c.node.offsetWidth))-left+60
-   const h=Math.max(...rows.map(c=>c.y+c.node.offsetHeight))-upper+60
+   const {left,top,right,bottom}=bounds()
+   const w=right-left,h=bottom-top
    scale=Math.min(1,stage.clientWidth/w,stage.clientHeight/h)
-   x=(stage.clientWidth-w*scale)/2+(30-left)*scale
-   y=(stage.clientHeight-h*scale)/2+(30-upper)*scale
+   x=(stage.clientWidth-w*scale)/2-left*scale
+   y=(stage.clientHeight-h*scale)/2-top*scale
    transform()
  }
  function locate(key,choose=true){
    const c=cards.get(key)
    if(!c)throw Error('节点暂不可读')
    // Tab navigation can scroll the clipping viewport as well as the scene.
+   scene.classList.remove('zooming')
    stage.scrollTo(0,0)
-   scale=Math.min(1,(stage.clientWidth-30)/400)
-   x=(stage.clientWidth-400*scale)/2-c.x*scale
+   const width=c.node.offsetWidth
+   scale=Math.min(1,(stage.clientWidth-30)/width)
+   x=(stage.clientWidth-width*scale)/2-c.x*scale
    y=Math.max(14,(stage.clientHeight-c.node.offsetHeight*scale)/2)-c.y*scale
+   // At an edge, keep the neighbouring work in view instead of centring
+   // an empty half-plane. A narrow pane still needs the whole target card.
+   const {pad,left,top,right,bottom}=bounds()
+   if((right-left)*scale>stage.clientWidth&&stage.clientWidth>=(c.node.offsetWidth+pad*2)*scale)
+     x=Math.max(stage.clientWidth-right*scale,Math.min(x,-left*scale))
+   if((bottom-top)*scale>stage.clientHeight&&stage.clientHeight>=(c.node.offsetHeight+pad*2)*scale)
+     y=Math.max(stage.clientHeight-bottom*scale,Math.min(y,-top*scale))
    transform()
    if(choose)select(key,false)
  }
  // A shared link navigates only. Recipients, Current and saved CLI highlights
  // belong to their original actions and must survive a jump.
  function focusTarget(target){
+   if(target.startsWith('work:')){
+     const author=people.find(p=>p.tasks.some(t=>t.work===target.slice(5)))
+     if(!author)throw Error('当前画板没有这件作品。')
+     ui?.reveal(author.pid)
+     if(!panel.hidden)close()
+     linked={id:target};applyHighlight()
+     locate(target,false)
+     return
+   }
    const [who,task,...extra]=target.split('/')
    const matches=people.filter(p=>p.id===who||p.staff===who)
    if(!who||matches.length!==1||matches[0].error)throw Error('无法定位成员 · '+who)
    const p=matches[0]
    if(extra.length||task!==undefined&&!p.tasks.some(t=>t.id===task))throw Error('未找到在办任务 · '+target)
+   ui?.reveal(p.pid)
    if(!panel.hidden)close()
    linked={id:p.id,task}
    if(task)open.add(p.id)
@@ -88,6 +162,8 @@ module.exports=function mount(root,api){
    if(!add)selected.clear()
    if(add&&remove)selected.delete(key);else selected.add(key)
    for(const [id,c] of cards)c.node.classList.toggle('selected',selected.has(id))
+   traced=new Set(selected);light()
+   ui?.selection([...selected].filter(id=>!id.startsWith('work:')).length)
  }
  function applyHighlight(){
    for(const [id,c] of cards){
@@ -96,6 +172,7 @@ module.exports=function mount(root,api){
    }
    highlightNote.textContent=signal.note
    highlightNote.hidden=!signal.note.trim()
+   light()
  }
  function showHighlight(value){
    const raw=value&&typeof value==='object'?value:{}
@@ -108,28 +185,44 @@ module.exports=function mount(root,api){
    if(linked){linked=null;applyHighlight();return}
    if(!signal.nodes.length&&!signal.note.trim())return
    showHighlight({nodes:[],note:''})
-   if(api.highlightClear)Promise.resolve().then(()=>api.highlightClear()).catch(error)
+   if(!api.readonly&&api.highlightClear)Promise.resolve().then(()=>api.highlightClear()).catch(error)
  }
- const mediaUrls=new Set()
+ let mediaUrls=new Set()
  function releaseMedia(){
    for(const url of mediaUrls)win.URL.revokeObjectURL(url)
    mediaUrls.clear()
  }
  function overlay(title,wide=false,remember=true){
-   const token=++epoch
-   if(remember&&!panel.hidden)history.push({nodes:[...panel.childNodes],wide:panel.classList.contains('wide')})
+   ++navigation
+   if(remember&&!panel.hidden){
+     history.push({nodes:[...panel.childNodes],wide:panel.classList.contains('wide'),
+       size:panel.style.getPropertyValue('--review-size'),mediaUrls})
+     mediaUrls=new Set()
+   }else releaseMedia()
+   panel.style.removeProperty('--review-size')
    panel.hidden=false;panel.classList.toggle('wide',wide)
    const bar=el('div'),body=el('article')
    if(history.length)bar.append(button('←',()=>{
-     ++epoch
-     releaseMedia();const last=history.pop();panel.replaceChildren(...last.nodes);panel.classList.toggle('wide',last.wide)
+     ++navigation
+     releaseMedia()
+     const last=history.pop()
+     mediaUrls=last.mediaUrls
+     panel.replaceChildren(...last.nodes)
+     panel.style.setProperty('--review-size',last.size)
+     panel.classList.toggle('wide',last.wide)
+     return panel.querySelector('.reading')?.review?.reconcile()
    }))
    const label=el('strong','clip',title);label.title=title
    bar.append(label,button('关闭',close))
    panel.replaceChildren(bar,body)
-   return {bar,body,valid:()=>token===epoch}
+   return {bar,body,valid:()=>panel.contains(bar)}
  }
- function close(){releaseMedia();++epoch;panel.hidden=true;panel.replaceChildren();history=[]}
+ function close(){
+   ++navigation
+   releaseMedia()
+   for(const prior of history)for(const url of prior.mediaUrls)win.URL.revokeObjectURL(url)
+   panel.hidden=true;panel.replaceChildren();history=[]
+ }
  function showDelivery(status,rows,repair){
    const words={delivered:'已入箱',deleted:'已清理',archived:'已归档',missing:'缺件',unknown:'投递待核，不能补发'}
    const alerts={registered:'提醒已登记',missing:'提醒未登记',unknown:'提醒待核',closed:'无需再提醒'}
@@ -137,10 +230,11 @@ module.exports=function mount(root,api){
      missing:'提醒已登记，尚未提交',binding_lost:'会话绑定失效',cancelled:'提醒已取消'}
    status.textContent=rows.map(r=>[r.home,words[r.state]||r.state,r.wake?(wakes[r.wake]||'提醒待核'):alerts[r.alert],
      ['claimed','resolved','transferred'].includes(r.handoff)?'已接手':''].filter(Boolean).join(' · ')).join('\n')
+   if(api.readonly)return
    if(rows.some(r=>r.state==='missing')&&rows.every(r=>['delivered','missing','deleted','archived'].includes(r.state)))
-     status.append(button('原号补缺',()=>repair(false)))
+     if(!api.readonly)status.append(button('原号补缺',()=>repair(false)))
    const missing=rows.filter(r=>r.alert==='missing'||r.wake==='missing').map(r=>r.home)
-   if(missing.length)status.append(button('只补提醒 '+missing.join('、'),()=>repair(true)))
+   if(!api.readonly&&missing.length)status.append(button('只补提醒 '+missing.join('、'),()=>repair(true)))
  }
  function references(body,ref){
    const box=el('details'),tabs=el('div','row'),items=el('div','list'),read=el('section')
@@ -178,6 +272,7 @@ module.exports=function mount(root,api){
    if(!members.length||members.length!==ids.length)throw Error('请只选中成员，按 Ctrl 可以多选')
    const kind=invite?'加入协作':members.length>1?'邀请协作':'留言'
    const {body}=overlay(kind)
+   if(api.readonly){body.textContent='只读预览中无法发送留言或邀请。';return}
    const lead=el('select'),pid=el('select'),input=el('textarea'),ref=el('input'),status=el('div','line')
    function option(select,value,title){
      const o=el('option','',title);o.value=value;select.append(o)
@@ -195,7 +290,7 @@ module.exports=function mount(root,api){
    const picks=el('div','audience')
    for(const [, ,label] of targets)picks.append(label)
    const draftKey='paoe.system.contact.'+JSON.stringify([ids,task])
-   const draft=JSON.parse(api.legacy.getItem(draftKey)||'{}')
+   const draft=JSON.parse(api.drafts.getItem(draftKey)||'{}')
    input.placeholder=invite?'补充分工与加入原因':'给选中成员写下原话'
    input.value=draft.text||'';ref.value=draft.ref||''
    ref.placeholder='附参考 · 工作流、技能或原件链接（选填）'
@@ -212,7 +307,7 @@ module.exports=function mount(root,api){
    function freeze(request){
      for(const control of [send,pid,lead,...targets.map(t=>t[1])])control.disabled=true
      input.readOnly=ref.readOnly=true
-     api.legacy.setItem(draftKey,JSON.stringify({...request,ref:ref.value}))
+     api.drafts.setItem(draftKey,JSON.stringify({...request,ref:ref.value}))
    }
    function lookup(request,message){
      status.textContent=message+' · '+request.id
@@ -227,16 +322,16 @@ module.exports=function mount(root,api){
      })
      status.append('\n'+request.id)
      if(rows.length&&rows.every(r=>['delivered','archived','deleted'].includes(r.state)&&!['unknown','missing'].includes(r.alert)&&r.wake!=='missing'))
-       api.legacy.removeItem(draftKey)
+       api.drafts.removeItem(draftKey)
    }
-   input.oninput=ref.oninput=()=>api.legacy.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value}))
+   input.oninput=ref.oninput=()=>api.drafts.setItem(draftKey,JSON.stringify({text:input.value,ref:ref.value}))
    if(draft.id){
      if(draft.lead)lead.value=draft.lead
      pid.value=draft.pid
      for(const [id,c] of targets)c.checked=draft.notify?.includes(id)||false
      freeze(draft)
      if(draft.kind)lookup(draft,'已有待核提交')
-     else status.textContent='旧版缺少完整名单，请按原号人工核对 '+draft.id
+     else status.textContent='缺少收件人信息，请按原号核对 '+draft.id
    }
    body.append(el('p','',members.map(m=>m.staff).join(' · ')),el('p','',task),pid)
    if(members.length>1)body.append(lead)
@@ -245,144 +340,85 @@ module.exports=function mount(root,api){
    body.append(picks,send,status)
  }
 
+ function personState(label,p){
+   label.textContent=status(p)
+   label.dataset.presence=p.error?'ended_error':p.presence
+ }
  function team(){
-   const {body}=overlay('团队 · '+people.length+' 人')
-   const q=el('input'),list=el('div','list')
+   const {body,bar}=overlay('成员')
+   body.className='members'
+   const field=el('label','member-filter'),q=el('input'),list=el('div','member-list')
+   const total=el('span','muted')
+   total.setAttribute('aria-live','polite')
+   bar.insertBefore(total,bar.lastChild)
+   q.type='search'
    q.placeholder='查工号、项目、职责或任务'
-   const draw=()=>{
-     list.replaceChildren()
+   q.setAttribute('aria-label',q.placeholder)
+   field.append(icon('search'),q)
+   // On a snapshot change keep the current filter, keyboard focus and scroll.
+   // Presence-only changes update just the label on the affected row.
+   function draw(){
+     const before=list.scrollTop,focused=root.activeElement?.dataset.member
+     const query=q.value.trim().toLowerCase()
+     const rows=[]
+     let count=0
      for(const p of people){
-       const caption=[p.staff,p.pid||'System',p.role].join(' · ')
-       if(![caption,...p.tasks.map(t=>t.title)].join(' ').toLowerCase().includes(q.value.trim().toLowerCase()))continue
-       const row=button(caption+'　'+p.tasks.length+' 项',()=>{
-         close();pinned.add(p.id);open.add(p.id);render();locate(p.id)
-       })
-       const state=el('span','',' · '+status(p))
+       if(project&&p.pid!==project)continue
+       count++
+       const group=ui?.projectName(p.pid)??(p.pid||'System')
+       const caption=[p.pid,group!==p.pid?group:''].filter(Boolean).join(' · ')
+       if(query&&![p.staff,p.role,caption,...p.tasks.map(t=>t.title)].join(' ').toLowerCase().includes(query))continue
+       const row=button('',()=>{
+         close();ui?.reveal(p.pid);pinned.add(p.id);open.add(p.id);render();locate(p.id)
+       },'member-row')
+       row.dataset.member=p.id
+       const face=el('span','art member-face')
+       face.setAttribute('aria-hidden','true')
+       paintCat(face,portraitKey(p))
+       const info=el('span','member-info'),head=el('span','member-head')
+       const role=el('span','member-role',p.role||'成员')
+       const state=el('small','member-state')
        state.dataset.personState=p.id
-       row.append(state)
-       list.append(row)
+       personState(state,p)
+       head.append(el('b','code',p.staff),state)
+       const projectLabel=el('small','clip muted',caption+'　·　'+p.tasks.length+' 项')
+       info.append(head,role,projectLabel)
+       row.title=[p.staff,role.textContent,caption,'查看待办'].join(' · ')
+       row.append(face,info)
+       rows.push(row)
      }
-     if(!list.children.length)list.textContent='未找到成员'
+     list.replaceChildren(...rows)
+     total.textContent=(query?rows.length+' / ':'')+count+' 人'
+     if(!rows.length)list.append(el('p','muted',query?'未找到成员':'项目暂无成员'))
+     if(focused)(rows.find(row=>row.dataset.member===focused)||q).focus({preventScroll:true})
+     list.scrollTop=before
    }
-   q.oninput=draw;body.append(q,list);draw();q.focus()
+   body.redraw=draw
+   q.oninput=()=>{draw();list.scrollTop=0}
+   q.onkeydown=e=>{
+     if(e.isComposing)return
+     if(e.key==='ArrowDown') {e.preventDefault();list.querySelector('button')?.focus()}
+     if(e.key==='Enter'&&list.querySelectorAll('button').length===1)list.firstChild.click()
+     if(e.key==='Escape'&&q.value){e.stopPropagation();e.preventDefault();q.value='';q.oninput()}
+   }
+   list.onkeydown=e=>{
+     if(!['ArrowUp','ArrowDown'].includes(e.key))return
+     e.preventDefault()
+     if(e.key==='ArrowUp')(e.target.previousElementSibling||q).focus()
+     else e.target.nextElementSibling?.focus()
+   }
+   body.append(field,list);draw();q.focus()
  }
- async function rooms(){
-   const view=overlay('CAT · 讨论房')
-   view.body.textContent='读取中…'
-   const list=await api.ask('cat','')
-   if(!view.valid())return
-   view.body.textContent=list.rooms.length?'':'暂无讨论'
-   for(const room of list.rooms)view.body.append(button(room.title+' · '+room.message_count,async()=>{
-     const thread=overlay(room.title)
-     const key='paoe.system.cat.'+room.id
-     const draft=JSON.parse(api.legacy.getItem(key)||'{}')
-     const body=el('textarea'),log=el('div'),status=el('div','line'),quote=el('div','row')
-     const notice=el('label','row cat-notice'),notify=el('input')
-     notify.type='checkbox'
-     notice.append(notify,'同时提醒房内参与者')
-     body.value=draft.body||'';body.placeholder='在当前房间继续讨论…'
-     let pending=draft.id||'',reply=draft.reply||''
-     function save(){
-       if(body.value||pending||reply)api.legacy.setItem(key,JSON.stringify({body:body.value,id:pending,reply}))
-       else api.legacy.removeItem(key)
-       body.readOnly=!!pending;send.disabled=!!pending||!body.value.trim()
-       notify.disabled=!!pending
-       send.textContent=notify.checked?'发送并提醒房内参与者':'发送到原房间 · 不提醒'
-       quote.replaceChildren()
-       if(reply){
-         quote.append('回复 '+reply)
-         if(!pending)quote.append(button('取消回复',()=>{reply='';save()}))
-       }
+ function rooms(page){
+   return api.rooms({el,icon,button,win,api,overlay,loading,openServices:()=>ui.navigate('services'),
+     portrait(face,sender){
+       const person=people.find(p=>p.id===sender||p.staff===sender)
+       if(!person)return false
+       face.classList.add('art')
+       paintCat(face,portraitKey(person))
+       return true
      }
-     async function read(){
-       const result=await api.ask('cat',room.id)
-       if(!thread.valid())return
-       log.replaceChildren()
-       for(const m of result.messages){
-         const block=el('section','entry')
-         block.append(el('b','',m.sender_id+' · '+m.seq),button('回复',()=>{
-           if(!pending){reply=m.id;save();body.focus()}
-         }),el('div','line',m.body))
-         log.append(block)
-       }
-       if(!result.messages.length)log.textContent='暂无消息'
-       if(pending){
-         const found=result.messages.find(m=>m.id===pending&&m.sender_id==='human')
-         status.textContent=found?'已在原房间读到第 '+found.seq+' 条':'请核对原号，未确认送达 · '+pending
-         if(found)pending=reply=body.value=''
-       }
-       save()
-     }
-     const send=button('',async()=>{
-       if(pending||!body.value.trim())return
-       // An offline draft has never been submitted. Do not freeze it as pending.
-       api.requireCat()
-       // Reminder consent applies to one send only, never to a restored draft.
-       const remind=notify.checked
-       notify.checked=false
-       pending='board-'+win.crypto.randomUUID().replaceAll('-','')
-       save()
-       status.textContent='核对原号 '+pending
-       await api.ask('cat_post',{id:pending,room:room.id,body:body.value,reply,notify:remind})
-       await read()
-     })
-     body.oninput=save
-     notify.onchange=save
-     thread.body.append(button('刷新原房',read),log,quote,body,notice,send,status)
-     save();await read()
-   }))
- }
- async function legacy(){
-   const {body}=overlay('旧版记录 · 只读')
-   for(const window of await api.ask('windows')){
-     const section=el('details')
-     section.append(el('summary','','旧窗口 · '+window.root+' · '+window.name))
-     for(const [key,value] of Object.entries(window.items)){
-       const entry=el('details')
-       const label=key.startsWith('poe.cat.draft.')?'CAT 草稿':key.startsWith('poe.collab.')?'协作草稿':
-         key.includes(':layout')?'布局':key.includes(':receipts:')?'回执':'展示'
-       entry.append(el('summary','',label+' · '+key),el('pre','',value))
-       section.append(entry)
-     }
-     body.append(section)
-   }
-   for(const key of Object.keys(api.legacy).filter(k=>k.startsWith('poe.cat.draft.'))){
-     const entry=el('details')
-     entry.append(el('summary','','CAT 草稿 · '+key.slice(14)),el('pre','',api.legacy.getItem(key)))
-     body.append(entry)
-   }
-   for(const pid of Object.keys(data.roots)){
-     const group=el('details');group.append(el('summary','',pid))
-     for(const key of Object.keys(api.legacy)){
-       if(!key.startsWith('paoe-board:'+pid+':')&&!key.startsWith('paoe-board-readonly:'+pid+':')&&key!=='poe.collab.'+pid)continue
-       const record=el('details')
-       const value=api.legacy.getItem(key)
-       record.append(el('summary','',key),el('pre','',value))
-       if(key.endsWith(':layout:v2')){
-         const old=JSON.parse(value)
-         for(const [staff,refs] of Object.entries(old.members||{})){
-           const p=people.find(a=>a.staff===staff&&a.pid===pid)
-           if(!p||!cards.has(p.id)||refs.length!==1||!old.points[refs[0]])continue
-           const point=old.points[refs[0]]
-           record.append(button('采用 '+staff+' 的旧坐标 ('+Math.round(point.x)+', '+Math.round(point.y)+')',async()=>{
-             position(await api.ask('place',{id:p.id,x:point.x,y:point.y}));close();locate(p.id)
-           }))
-         }
-       }
-       group.append(record)
-     }
-     group.append(button('查看历史展示',async()=>{
-       const view=overlay(pid+' · 旧版展示')
-       const items=await api.ask('legacy',pid)
-       if(!items.length)view.body.textContent='未配置或无旧展示'
-       for(const item of items){
-         view.body.append(el('h3','',item.label||item.home+' · '+item.task))
-         view.body.append(el('p','',[item.home,item.task,item.version,item.review?'原件有审阅请求':'展示'].filter(Boolean).join(' · ')))
-         for(const block of item.blocks)view.body.append(block.ref?button(block.text,()=>preview(pid,block.ref)):el('p','',block.text))
-       }
-     }))
-     body.append(group)
-   }
+   },page)
  }
  // Keep navigation and the author history on the same native renderer.
  const reading={el,button,preview,render:api.renderMarkdown}
@@ -394,14 +430,14 @@ module.exports=function mount(root,api){
    box.ontoggle=async()=>{
      if(!box.open)return
      const top=box.scrollTop
-     const part=el('div','', '正在读取…')
+     const part=el('div')
      content.replaceChildren(part)
      try{await load(part,top)}catch(e){part.textContent=e.message||String(e)}
    }
    return box
  }
  async function readDraft(host,doc){
-   const draft=await api.ask('preview',{pid:doc.pid,ref:doc.url})
+   const draft=await loading(host,api.ask('preview',{pid:doc.pid,ref:doc.url}))
    host.replaceChildren()
    if(draft.text==null){host.textContent='原稿已迁移，可在下方查交付时的原文。';return}
    await story(host,draft)
@@ -453,7 +489,7 @@ module.exports=function mount(root,api){
    return groups.values()
  }
  async function intent(body,source){
-   const authors=await api.ask('intent',source)
+   const authors=await loading(body,api.ask('intent',source))
    body.replaceChildren()
    if(!authors.length)body.append(el('p','',source.task?'这项任务已退出当前待办。':'当前没有任务关联这件作品。'))
    for(const contributors of manuscripts(authors)){
@@ -469,17 +505,16 @@ module.exports=function mount(root,api){
      if(missing.size)group.append(el('p','quiet','以下项目的批注暂时无法读取：'+[...missing].join('、')))
      const current=a.drafts.at(-1)
      if(current){
-       const main=el('div','story','正在读取原稿…')
+       const main=el('div','story')
        group.append(main)
        await readDraft(main,current).catch(e=>{main.textContent=e.message})
      }else{
-       if(a.body){
-         const body=el('div')
+       if(a.body?.trim()){
+         const body=el('div','story')
          group.append(body)
-         await story(body,{kind:'md',text:a.body,pid:contributors[0].drafts.at(-1)?.pid})
+         await story(body,{kind:'md',text:a.body})
        }
-       if(a.plan)group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
-       group.append(el('p','quiet','作者尚未关联独立稿。'))
+       if(a.plan?.trim())group.append(el('div','quiet','当前打算'),el('div','line',a.plan))
      }
      const comments=contributors.flatMap(c=>c.comments||[]).sort((l,r)=>l.at.localeCompare(r.at))
      placePrompts(group,{staff,comments})
@@ -503,11 +538,13 @@ module.exports=function mount(root,api){
          })
        }
      })
+     // The task body is a complete manuscript. Only a byline with no
+     // accompanying text, feedback, error or delivery needs an empty state.
+     if(group.children.length===1)group.append(el('p','quiet','暂无意图记录。'))
    }
  }
  function showIntent(source,name){
    const view=overlay('意图稿 · '+name,true)
-   view.body.textContent='正在读取…'
    return intent(view.body,source)
  }
  // Navigate within the selected manuscript in source order. Archived
@@ -527,6 +564,7 @@ module.exports=function mount(root,api){
      const firstDraft=part.querySelector('.intent:has(.story)')
      author.value=previous||firstDraft?.dataset.author||author.value
      if(author.selectedIndex<0&&author.length)author.selectedIndex=0
+     author.title=author.selectedOptions[0]?.textContent||''
      author.hidden=author.length<2
      controls.hidden=!author.length
      if(initial&&author.length)jump(true)
@@ -535,7 +573,7 @@ module.exports=function mount(root,api){
    })
    const summary=box.querySelector('summary'),controls=el('span','jumps'),author=el('select')
    author.setAttribute('aria-label','选择作者和任务')
-   author.onchange=()=>jump(true)
+   author.onchange=()=>{author.title=author.selectedOptions[0].textContent;jump(true)}
    controls.hidden=true
    controls.append(author,button('最初',()=>jump(false)),button('最近',()=>jump(true)))
    summary.append(controls)
@@ -557,27 +595,46 @@ module.exports=function mount(root,api){
    }
    return box
  }
+ // Cards know the reference, not the local path. Resolve on click only.
+ function openActions(ref,resolve,compact=false){
+   const remote=/^https:/i.test(ref), actions=[]
+   const add=(mode,label)=>actions.push(button(label,async()=>api.open(await resolve(),{mode})))
+   if(!remote)add('folder',compact?'文件夹':'所在文件夹')
+   if(remote||/\.html?$/i.test(ref.split(/[?#]/)[0]))add('browser',compact?'浏览器':'浏览器打开')
+   return actions
+ }
  async function preview(pid,ref,base='',scope=null,compare=false){
    // These buttons are explicit user clicks. Vault navigation is not a Works file.
-   if(/^obsidian:/i.test(ref))return api.open({url:ref})
+   if(/^obsidian:/i.test(ref)){
+     if(api.readonly)throw Error('只读预览不打开其他应用。')
+     return api.open({url:ref})
+   }
+   const ticket=++navigation
    const d=await api.ask('preview',{pid,ref,base})
+   if(dead||ticket!==navigation)return
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
-   let onRecorded
+   let onRecorded,reader,draftBox
    if(scope){
      // Keep the original preview and comment form mounted while comparing.
      const reading=el('div',compare?'reading compare':'reading')
      const source=scope.task?{task:scope.task}:{work:scope.work}
      const draft=comparison(reading,source)
+     reader=reading;draftBox=draft
      view.body.replaceWith(reading)
      reading.append(view.body)
      draft.open=compare
      onRecorded=()=>{
        if(draft.open)draft.ontoggle()
+       reader.review?.recorded()
      }
+   }
+   if(!reader&&api.review){
+     reader=el('div','reading')
+     view.body.replaceWith(reader);reader.append(view.body)
    }
    const address=new URL(d.url)
    const positioned=address.protocol==='file:'&&(address.search||address.hash)
-   const launch=()=>api.open(d,!!positioned)
+   const launch=()=>api.open(d,{whole:!!positioned})
    if(positioned){
      const line=el('div','line','此链接带有参数或章节。复制到浏览器可保留定位。仅打开文件会从文件默认位置开始。 ')
      line.append(button('复制完整链接',async e=>{
@@ -587,6 +644,8 @@ module.exports=function mount(root,api){
      }))
      view.body.append(line)
    }
+   if(address.protocol==='https:'||(address.protocol==='file:'&&d.path))
+     view.bar.lastChild.before(...openActions(d.url,()=>d))
    view.bar.insertBefore(button(positioned?'仅打开文件 ↗':'外开 ↗',launch),view.bar.lastChild)
    if(d.kind==='relocated'){
      view.body.append(el('p','','原入口已迁移。请外开原版，保留配套文件的相对位置。'),el('p','line',decodeURI(d.url)))
@@ -594,16 +653,23 @@ module.exports=function mount(root,api){
    }
    if(d.kind==='md')await api.read(view.body,d,scope,reading)
    else if(d.kind==='txt')view.body.append(el('pre','',d.text))
-   else if(d.kind==='url')view.body.append(button('在浏览器打开 '+d.url,launch))
+   else if(d.kind==='url')view.body.append(api.readonly?el('p','line',d.url):button('在浏览器打开 '+d.url,launch))
    else if(d.kind==='pdf')view.body.append(el('p','line','请从上方打开 PDF'))
    else if(['html','htm'].includes(d.kind)){
      // Obsidian cannot frame file: URLs. Keep the page opaque, including its scripts.
      const frame=el('iframe')
      frame.title=d.name;frame.setAttribute('sandbox','allow-scripts')
-     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri \'none\'; form-action \'none\'">'
-     const loc=JSON.stringify(d.anchor).replaceAll('<','\\u003c')
-     const scroll=d.anchor?'<script>addEventListener("load",()=>document.getElementById('+loc+')?.scrollIntoView())</script>':''
-     frame.srcdoc='<!doctype html>'+policy+d.text.replace(/^\s*<!doctype[^>]*>/i,'')+scroll
+     // srcdoc inherits the desktop policy. Only the versioned response may
+     // run inline scripts. Both hosts keep an opaque, script-only frame.
+     if(api.desktop){
+       frame.referrerPolicy='no-referrer'
+       frame.src=api.desktop.previewHTML(d)
+     }else{
+       const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri \'none\'; form-action \'none\'">'
+       const loc=JSON.stringify(d.anchor).replaceAll('<','\\u003c')
+       const scroll=d.anchor?'<script>addEventListener("load",()=>document.getElementById('+loc+')?.scrollIntoView())</script>':''
+       frame.srcdoc='<!doctype html>'+policy+d.text.replace(/^\s*<!doctype[^>]*>/i,'')+scroll
+     }
      view.body.append(el('small','','单页预览 · 如需配套文件、网址参数或完整演示，请点外开'),frame)
    }else{
      const tag=['mp4','webm'].includes(d.kind)?'video':['mp3','wav'].includes(d.kind)?'audio':'img'
@@ -613,7 +679,7 @@ module.exports=function mount(root,api){
      const hint=el('p','line','正在读取媒体，亦可直接外开')
      view.body.append(hint)
      let bytes
-     try{bytes=await api.mediaBytes(d.path)}
+     try{bytes=await api.mediaBytes(d.path,d)}
      catch(e){hint.textContent='无法读取媒体，请核对原件或点外开';throw e}
      if(!view.valid())return
      const url=win.URL.createObjectURL(new win.Blob([bytes],{type}))
@@ -623,7 +689,11 @@ module.exports=function mount(root,api){
      media.onload=media.onloadeddata=()=>hint.remove()
      media.src=url;view.body.append(media)
    }
-   if(scope&&api.annotate)api.annotate({view,d,onRecorded,source:{pid,ref,base},scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
+   if(!view.valid())return
+   const source={pid,ref,base}
+   if(scope&&api.annotate&&!api.readonly)api.annotate({view,d,onRecorded,source,scope,people,projects:Object.keys(data.roots),api,el,button,error,showDelivery})
+   if(api.review)api.review({view,d,reader,draftBox,scope,source,api,compare,doc,win,icon,panel,
+     el,button,people,error,loading,reopen:mode=>preview(pid,ref,base,scope,mode),render:(body,note)=>api.read(body,note,scope,reading),showDelivery})
  }
  function taskIntent(p,t){
    return button('意图稿',()=>showIntent({task:p.id+'/'+t.id},t.title))
@@ -639,12 +709,13 @@ module.exports=function mount(root,api){
        const target=people.find(a=>a.id===link.home)
        section.append(button((link.kind==='wait'?'等待 ':'分工 ')+(target?.staff||link.home)+' ↗',()=>{
          if(!target?.tasks.some(t=>t.id===link.task))throw Error('原关联未读到 · '+link.task)
-         open.add(target.id);render();locate(target.id)
+         ui?.reveal(target.pid);open.add(target.id);render();locate(target.id)
        }))
      }
-     section.append(button('留言',()=>contact([p.id],p.id+'/'+task.id)))
-     section.append(button('邀请加入',()=>{
-       const ids=[...new Set([p.id,...selected])]
+     if(task.id==='ONBOARD'&&ui?.wake)section.append(button('查看接入',()=>ui.wake(p)))
+     if(!api.readonly)section.append(button('留言',()=>contact([p.id],p.id+'/'+task.id)))
+     if(!api.readonly)section.append(button('邀请加入',()=>{
+       const ids=[...new Set([p.id,...selected].filter(id=>!id.startsWith('work:')))]
        if(ids.length<2)throw Error('请按 Ctrl 选中要加入的成员')
        contact(ids,p.id+'/'+task.id,true)
      }))
@@ -681,27 +752,80 @@ module.exports=function mount(root,api){
      if(before!==onCanvas(p))membershipChanged=true
      const card=cards.get(p.id)
      if(card){
+       card.node.dataset.presence=p.presence
+       if(p.presence!=='active')endBurst(card.node)
        card.node.querySelector('.identity small').textContent=status(p)
+       card.node.querySelector('.identity').dataset.presence=p.presence
        card.signature=signature(p)
      }
    }
    for(const label of panel.querySelectorAll('[data-person-state]')){
      const person=people.find(p=>p.id===label.dataset.personState)
-     if(person)label.textContent=' · '+status(person)
+     if(person&&Object.hasOwn(changes,person.id))personState(label,person)
    }
    if(membershipChanged)render()
+   ui?.presence(changes)
+ }
+ function portraitKey(p){return p.id==='rooter-001'?p.id:p.staff}
+ function catalogNumber(staff){
+   if(staff==='rooter-001')return 35
+   const number=Number(/^S(\d{3})$/.exec(staff)?.[1])
+   if(number>0)return number
+   // Non-staff labels live outside the numbered roster.
+   let index=0
+   for(const char of staff)index=(Math.imul(31,index)+char.codePointAt(0))>>>0
+   return 1000+index%201
+ }
+ const keyboards=new WeakMap()
+ function paintCat(art,staff){
+   art.dataset.staff=staff
+   if(api.portrait){
+     const number=catalogNumber(staff)
+     art.style.backgroundImage=''
+     if(art.dataset.portrait===String(number))return
+     art.dataset.portrait=number
+     if(art.matches('.message-face,.member-face')){
+       art.style.setProperty('--paoe-lit','var(--paoe-emitter-'+number+',var(--paoe-muted))')
+       art.replaceChildren(api.portrait(number,art.matches('.member-face')?'head':'tiny'))
+     }else{
+       keyboards.set(art,api.keyboard(art,api.portrait(number,'card')))
+     }
+     return
+   }
+   keyboards.delete(art)
+   delete art.dataset.portrait
+   if(api.faces?.length){
+     const variant=Number(staff.replace(/\D/g,''))%api.faces.length
+     const face=api.faces[variant]
+     art.style.backgroundImage=typeof face==='string'?face:''
+     art.replaceChildren(...(typeof face==='string'?[]:[face.cloneNode(true)]))
+   }else{
+     art.style.backgroundImage=''
+     art.innerHTML=api.cat(staff)
+   }
  }
  function person(p){
    const node=el('section','node'),main=el('div','main'),art=el('div','art'),content=el('div')
-   art.innerHTML=api.cat(p.staff)
+   node.dataset.presence=p.presence
+   const staff=portraitKey(p)
+   paintCat(art,staff)
+   node.style.setProperty('--paoe-lit','var(--paoe-emitter-'+catalogNumber(staff)+',var(--paoe-muted))')
+   content.className='card-text'
    const identity=el('div','identity'),label=el('span')
    const role=[p.pid||'System',p.role].filter(Boolean).join(' · ')
    label.append(el('b','',p.staff),el('i','role',role));label.title=role
    identity.append(label,el('small','',status(p)))
+   identity.dataset.presence=p.presence
    const focus=p.tasks.find(t=>t.id===p.focus)
    const title=el('h2','',focus?.title.replace(/^claim: /,'')||(p.tasks.length===1?p.tasks[0].title.replace(/^claim: /,''):p.tasks.length?p.tasks.length+' 项未完 · 未指定焦点':'暂无未完事项'))
    title.title=title.textContent
-   const plan=el('p','summary',p.error||focus?.plan||focus?.waiting||(p.tasks.length===1?'未指定焦点 · '+(p.tasks[0].waiting||p.tasks[0].plan):p.tasks.map(t=>t.title).join(' · '))||p.role)
+   const plan=el('p','summary',p.error||focus?.plan||focus?.waiting||(p.tasks.length===1?
+     p.tasks[0].waiting||p.tasks[0].plan||'展开 TODO 查看任务内容':p.tasks.map(t=>t.title).join(' · '))||p.role)
+   const current=focus||(p.tasks.length===1?p.tasks[0]:null)
+   if(current?.id==='ONBOARD'&&ui?.wake){
+     title.textContent='接入 '+p.staff+' 的客户端'
+     plan.textContent=current.waiting||current.plan||'首次配置交给 Agent，之后由它维护。'
+   }
    plan.title=plan.textContent
    const ops=el('div','ops')
    const expand=button((open.has(p.id)?'收起':'展开')+' TODO ('+p.tasks.length+')',()=>{
@@ -709,8 +833,8 @@ module.exports=function mount(root,api){
      render()
    })
    expand.setAttribute('aria-expanded',open.has(p.id));expand.append(el('i','chev'));ops.append(expand)
-   const current=focus||(p.tasks.length===1?p.tasks[0]:null)
-   if(current)ops.append(taskIntent(p,current))
+   if(current?.id==='ONBOARD'&&ui?.wake)ops.append(button('查看接入',()=>ui.wake(p),'primary'))
+   else if(current)ops.append(taskIntent(p,current))
    if(current?.present)ops.append(button('成果 ↗',()=>preview(p.pid,current.present,'',
      {pid:p.pid,work:current.work,task:p.id+'/'+current.id})))
    else if(p.tasks.some(t=>t.waiting))ops.append(el('span','total','有等待'))
@@ -720,102 +844,134 @@ module.exports=function mount(root,api){
    if(open.has(p.id))detail(node,p)
    return node
  }
+ // Lighting is local to this view. Pointing never chooses a recipient,
+ // re-routes an edge, writes layout or clears a stored CLI highlight.
+ let drawn=[],geometry='',hovered='',keyboard='',traced=new Set(),docks=new Map()
+ let dockBoxes=[],settling
+ const landing=el('div','dock-preview')
+ landing.append(el('span'))
+ const nodeId=target=>target?.closest?.('[data-node]')?.dataset.node||''
+ function light(){
+   const over=hovered||keyboard||linked?.id
+   const focus=over&&cards.has(over)?new Set([over]):traced
+   wire.classList.toggle('tracking',focus.size>0)
+   const related=new Set()
+   for(const [id,{owners}] of docks){
+     if(focus.has(id))for(const owner of owners)related.add(owner)
+     if(owners.some(owner=>focus.has(owner)))related.add(id)
+   }
+   for(const [id,c] of cards)c.node.classList.toggle('related',related.has(id))
+   for(const {group,source,targets} of drawn)
+     group.classList.toggle('hot',focus.has(source)||targets.some(id=>focus.has(id)))
+ }
+ function point(id){
+   if(id===hovered)return
+   hovered=id;light()
+ }
+ scene.onpointerover=e=>point(nodeId(e.target))
+ scene.onpointerout=e=>point(nodeId(e.relatedTarget))
+ scene.addEventListener('focusin',e=>{
+   if(e.target.matches(':focus-visible')){keyboard=nodeId(e.target);light()}
+ })
+ scene.addEventListener('focusout',()=>{keyboard='';light()})
  function paths(){
-   wire.replaceChildren()
-   const width=400,groups=new Map(),used=[]
-   const boxes=Array.from(cards.values(),c=>({left:c.x,right:c.x+width,top:c.y,bottom:c.y+c.node.offsetHeight}))
-   const overlap=(a,b,lo,hi)=>Math.max(0,Math.min(Math.max(a,b),hi)-Math.max(Math.min(a,b),lo))
-
-   // Keep the existing right-angle shape. Compare bends by how much line a
-   // card would hide or another wire would cover. A single crossing costs zero.
-   function route(x,y,endX,endY,lane){
-     return [[x,y,lane,y],[lane,y,lane,endY],[lane,endY,endX,endY]]
+   const boxes=Array.from(cards,([id,c])=>({
+     id,left:c.x,top:c.y,right:c.x+c.node.offsetWidth,bottom:c.y+c.node.offsetHeight,pin:c.y+c.anchor
+   }))
+   // A docked work keeps all its author links for selection and the CLI.
+   const visible=graph.filter(([,to])=>!docks.has(to))
+   const next=JSON.stringify([boxes,visible])
+   if(next===geometry){light();return}
+   function svg(name){
+     return doc.createElementNS(wire.namespaceURI,name)
    }
-   function covered(segments){
-     let length=0
-     for(const [x,y,X,Y] of segments){
-       const horizontal=y===Y
-       for(const b of boxes){
-         if(horizontal&&b.top<=y&&y<=b.bottom)length+=overlap(x,X,b.left,b.right)
-         if(!horizontal&&b.left<=x&&x<=b.right)length+=overlap(y,Y,b.top,b.bottom)
-       }
-       for(const [u,v,U,V] of used){
-         if(horizontal&&v===V&&Math.abs(y-v)<3)length+=overlap(x,X,Math.min(u,U),Math.max(u,U))
-         if(!horizontal&&u===U&&Math.abs(x-u)<3)length+=overlap(y,Y,Math.min(v,V),Math.max(v,V))
-       }
-     }
-     return length
-   }
-   function draw(segments,weight,dashed){
-     const path=doc.createElementNS(wire.namespaceURI,'path')
-     const [x,y,lane]=segments[0],[,,endX,endY]=segments[2]
-     path.setAttribute('d',`M${x} ${y}H${lane}V${endY}H${endX}`)
-     path.setAttribute('stroke-width',weight)
+   const layer=doc.createDocumentFragment()
+   drawn=api.paths(boxes,visible).map(line=>{
+     const {source,targets,points,work,dashed}=line
+     const group=svg('g'),path=svg('path')
+     group.classList.add(work?'work-link':'agent-link')
+     group.dataset.source=source
+     group.style.setProperty('--paoe-lit',cards.get(source).node.style.getPropertyValue('--paoe-lit'))
+     path.setAttribute('d',line.d)
+     path.classList.add(work?'work-wire':'agent-wire')
      if(dashed)path.setAttribute('stroke-dasharray','5 4')
-     wire.append(path);used.push(...segments)
-   }
-   // Member links use the center pins. Work links always start at the author.
-   for(const [a,b,dashed] of graph){
-     const owner=cards.get(a),target=cards.get(b)
-     if(!owner||!target||a===b)continue
-     if(b.startsWith('work:')){
-       const dir=target.x>=owner.x?1:-1,key=a+'|'+dir
-       if(!groups.has(key))groups.set(key,{owner,dir,works:[]})
-       groups.get(key).works.push(target)
-       continue
+     group.append(path)
+     function mark([x,y]){
+       const dot=svg('circle')
+       dot.setAttribute('cx',x);dot.setAttribute('cy',y)
+       dot.setAttribute('r',work?4:5)
+       group.append(dot)
      }
-     const [l,r]=owner.x<target.x?[owner,target]:[target,owner]
-     const x=l.x+width,across=x<r.x
-     draw(route(x,l.y+l.anchor,across?r.x:r.x+width,r.y+r.anchor,
-       across?(x+r.x)/2:r.x+width+16),2.4,dashed)
-   }
-   // Spread ports in destination order, leaving the collaboration pin free.
-   // Candidate lanes depend on visible gaps, never on the canvas travel distance.
-   for(const {owner,dir,works} of groups.values()){
-     works.sort((a,b)=>a.y+a.anchor-b.y-b.anchor||a.x-b.x)
-     const x=owner.x+(dir>0?width:0),center=owner.y+owner.anchor
-     const half=Math.ceil(works.length/2),step=Math.min(14,84/half)
-     const above=Math.min(half,Math.max(works.length-half,works.filter(w=>w.y+w.anchor<center).length))
-     works.forEach((work,i)=>{
-       const y=center+(i-above+(i>=above?1:0))*step
-       const across=Math.abs(work.x-owner.x)>=width+16
-       // Face the author across a gap, or use the outer edge in the same column.
-       const useLeft=across?dir>0:dir<0
-       const endX=useLeft?work.x:work.x+width,endY=work.y+work.anchor
-       const lanes=[across?(x+endX)/2:endX+dir*16]
-       for(let k=0;k<=works.length;k++){
-         const inset=12+k*8
-         if(!across)lanes.push(endX+dir*inset)
-         else if(inset<Math.abs(endX-x)-5)lanes.push(x+dir*inset,endX-dir*inset)
-       }
-       let best,cost=Infinity
-       for(const lane of lanes){
-         const path=route(x,y,endX,endY,lane),hidden=covered(path)
-         if(hidden<cost){best=path;cost=hidden}
-         if(!cost)break
-       }
-       draw(best,1.1,false)
-     })
+     if(line.start)mark(points[0])
+     if(line.end)mark(points.at(-1))
+     layer.append(group)
+     return {source,targets,group,line}
+   })
+   wire.replaceChildren(layer)
+   geometry=next
+   light()
+ }
+ function stretch(key,dx,dy){
+   geometry=''
+   for(const {source,targets,group,line} of drawn){
+     const start=line.start&&source===key
+     if(!start&&!(line.end&&targets.includes(key)))continue
+     const dot=start?group.children[1]:group.lastChild
+     dot.setAttribute('transform','translate('+dx+' '+dy+')')
+     group.firstChild.setAttribute('d',api.paths.stretch(line.points,start,dx,dy))
    }
  }
  function position(rows){
+   settling?.cancel()
+   // A fresh layout may remove a coauthor or fill the slot. Never commit
+   // a cached destination after a redraw.
+   if(drag?.work)clearDrag()
    data.layout=rows
    const placed=[]
-   for(const [key,c] of [...cards].sort((a,b)=>a[1].baseY-b[1].baseY)){
+   for(const [key,c] of cards){
      const pos=rows[key]
-     if(pos){c.x=pos.x;c.baseY=pos.y}
-     c.y=c.baseY
+     if(pos){c.baseX=pos.x;c.baseY=pos.y}
+     c.x=c.baseX;c.y=c.baseY
+     c.node.style.width=''
+   }
+   // Make room for expanded TODOs before deciding which works fit. Use
+   // the original coordinates again on collapse or after a cancelled drag.
+   const boxes=[]
+   for(const [id,c] of [...cards].sort((a,b)=>a[1].baseY-b[1].baseY)){
+     // Expanded text can end on a fractional pixel. Measure the border
+     // box before the canvas transform so the two edges meet at any zoom.
+     const width=c.node.offsetWidth,height=parseFloat(win.getComputedStyle(c.node).height)
      for(const other of placed){
-       if((other.y!==other.baseY||other.node.querySelector('.detail'))&&Math.abs(c.x-other.x)<400&&c.y<other.y+other.node.offsetHeight+32)
-         c.y=other.y+other.node.offsetHeight+32
+       if(c.x<other.x+other.width&&other.x<c.x+width&&c.y<other.bottom+32)
+         c.y=other.bottom+32
      }
-     c.node.style.left=c.x+'px';c.node.style.top=c.y+'px'
-     placed.push(c)
+     if(c.y!==c.baseY||open.has(id))placed.push({x:c.x,width,bottom:c.y+height})
+     // Imported coordinates predate the automatic-placement flag. Keep
+     // them as specified unless the saved row explicitly says automatic.
+     boxes.push({id,x:c.x,y:c.y,width,height,fixed:!!rows[id]&&rows[id].fixed!==false})
+   }
+   dockBoxes=boxes
+   const {mounted,loose}=api.dock(boxes,graph)
+   docks=mounted
+   const seated=new Set()
+   for(const d of docks.values())for(const owner of d.owners)seated.add(owner)
+   for(const [id,c] of cards){
+     const d=docks.get(id),node=c.node
+     node.classList.toggle('seated',seated.has(id))
+     if(d){
+       c.x=d.x;c.y=d.y
+       node.dataset.owners=d.owners.join(' ')
+       node.style.width=d.width+'px'
+     }else{
+       delete node.dataset.owners
+       if(loose.has(id))c.y=loose.get(id).y
+     }
+     node.style.left=c.x+'px';node.style.top=c.y+'px'
    }
    paths()
  }
  function render(){
-   const docs=new Map(),active=people.filter(onCanvas)
+   const docs=new Map(),active=people.filter(p=>(!project||p.pid===project)&&onCanvas(p))
    const cols=Math.min(3,Math.max(1,Math.floor(stage.clientWidth/440)))
    const measure=[]
    graph=[]
@@ -825,93 +981,197 @@ module.exports=function mount(root,api){
          graph.push([p.id,edge.home,edge.kind==='wait'])
        if(!t.present)continue
        const key='work:'+t.work
-       if(!docs.has(key))docs.set(key,{pid:p.pid,ref:t.present,people:new Set()})
-       docs.get(key).people.add(p.staff)
+       if(!docs.has(key))docs.set(key,{pid:p.pid,ref:t.present,people:new Map()})
+       docs.get(key).people.set(p.id,p.staff)
        graph.push([p.id,key,false])
      }
    }
    graph=[...new Map(graph.map(e=>[JSON.stringify(e),e])).values()]
+   // Filtering removes seats, not authors. Keep the original work's
+   // byline even when the other contributor is in a different project.
+   if(project)for(const p of people)if(p.pid!==project)
+     for(const t of p.tasks)if(t.present)docs.get('work:'+t.work)?.people.set(p.id,p.staff)
    const old=cards.size?new Map(cards):null
    cards.clear()
-   const proposed=new Map(),byStaff=new Map(active.map(p=>[p.staff,p.id]))
+   const proposed=new Map()
    // Keep collaborators together in a row, with work below its first author.
    // Size the row for the viewport aspect ratio instead of stacking projects.
    // Only new cards use proposed coordinates. Existing positions win in put().
-   const pitch=475,aspect=stage.clientWidth/stage.clientHeight
-   const area=pitch*(active.length*255+docs.size*122)
-   const columns=Math.max(cols,Math.round(Math.sqrt(area*aspect)/pitch))
-   let line=0,bottom=0,column=0
-   function group(members){
-     if(column+members.length>columns){column=0;line=bottom+42}
-     for(const key of members){
-       const left=column++*pitch
-       let y=line
-       proposed.set(key,{left,y})
-       y+=255
-       for(const [k,d] of docs){
-         if(byStaff.get([...d.people][0])!==key)continue
-         proposed.set(k,{left,y});y+=122
-       }
-       bottom=Math.max(bottom,y)
-     }
+   const pitch=475, order=new Set(), works=new Map()
+   for(const [id,d] of docs){
+     const owner=d.people.keys().next().value
+     if(!works.has(owner))works.set(owner,[])
+     works.get(owner).push(id)
+   }
+   // Place coauthors together before allocating the remaining new seats.
+   // No assigned position changes when another member joins the work.
+   for(const d of docs.values()){
+     if(d.people.size>1)for(const id of d.people.keys())
+       if(!project||active.some(p=>p.id===id))order.add(id)
    }
    for(const p of active){
-     if(proposed.has(p.id))continue
-     const peers=active.filter(a=>a.id!==p.id&&!proposed.has(a.id)&&graph.some(e=>e[0]===p.id&&e[1]===a.id))
-     if(!peers.length)continue
-     group(peers.length>1&&columns>=3?[peers[0].id,p.id,peers[1].id]:[p.id,peers[0].id])
+     if(order.has(p.id))continue
+     const peers=active.filter(a=>a.id!==p.id&&!order.has(a.id)&&graph.some(e=>e[0]===p.id&&e[1]===a.id))
+     if(peers.length>1)order.add(peers.shift().id)
+     order.add(p.id)
+     for(const peer of peers)order.add(peer.id)
    }
-   for(const p of active)if(!proposed.has(p.id))group([p.id])
+   // Score complete rows, including their tallest stack of works. A pair
+   // wrapping around a row stays adjacent because the next row runs back.
+   const ids=[...order]
+   let best=0,columns=1
+   for(let n=1;n<=ids.length;n++){
+     const width=(n-1)*pitch+460
+     if(stage.clientWidth/width<best)break
+     let height=0
+     for(let i=0;i<ids.length;i+=n){
+       const max=Math.max(...ids.slice(i,i+n).map(id=>works.get(id)?.length||0))
+       height+=290+max*122
+     }
+     // fit() caps zoom at 100%. At that size prefer more columns so the
+     // authors have room underneath for work they publish after setup.
+     const score=Math.min(1,stage.clientWidth/width,stage.clientHeight/height)
+     if(score>=best){best=score;columns=n}
+   }
+   let line=0,bottom=0
+   ids.forEach((id,index)=>{
+     if(index&&index%columns===0)line=bottom+42
+     const col=index%columns
+     const left=(Math.floor(index/columns)%2?columns-col-1:col)*pitch
+     proposed.set(id,{left,y:line})
+     bottom=Math.max(bottom,line+255+122*(works.get(id)?.length||0))
+   })
+   // A new work follows its author's real position, even if they dragged
+   // the card. Find the closest free space in the same column or either
+   // adjacent column. Existing coordinates are never recalculated.
+   function placeWork(id,boxes){
+     const author=docs.get(id).people.keys().next().value
+     const owner=cards.get(author)
+     const height=88, pad=30
+     const center=owner.baseY+owner.node.offsetHeight/2
+     let best
+     for(const dx of [0,pitch,-pitch]){
+       const left=owner.x+dx
+       const neighbors=boxes.filter(b=>Math.abs(b.x-left)<400+pad)
+       const intervals=neighbors.map(b=>{
+         const top=b.baseY??b.y
+         const h=b.height||b.node?.offsetHeight||214
+         return [top-pad-height,top+h+pad]
+       }).sort((a,b)=>a[0]-b[0])
+       // Each occupied rectangle excludes a vertical interval of top
+       // coordinates. Its two outer endpoints delimit the nearest gap.
+       let below=center-height/2,above=below
+       for(const [a,b] of intervals)if(a<below&&below<b)below=b
+       for(const [a,b] of intervals.reverse())if(a<above&&above<b)above=a
+       for(const y of [below,above]){
+         const distance=Math.abs(dx)+Math.abs(y+height/2-center)
+         if(!best||distance<best.distance)best={left,y,distance}
+       }
+     }
+     return best
+   }
    function put(id,node,label,index){
      const pos=data.layout[id]||old?.get(id)
-     let left=pos?.x,upper=pos?.baseY??pos?.y
+     let left=pos?.baseX??pos?.x,upper=pos?.baseY??pos?.y
      if(left==null){
-       const nodeHeight=node.classList.contains('work')?84:214
-       const initial=proposed.get(id)
+       const occupied=[...Object.values(data.layout),...cards.values()]
+       const work=docs.has(id)
+       const initial=work?placeWork(id,occupied):proposed.get(id)
        left=initial.left;upper=initial.y
-       while([...Object.values(data.layout),...cards.values()].some(o=>
+       while(!work&&occupied.some(o=>
           Math.abs(o.x-left)<430&&upper<(o.baseY??o.y)+(o.height||o.node?.offsetHeight||214)+22&&
-          upper+nodeHeight+22>(o.baseY??o.y)))upper+=122
+          upper+214+22>(o.baseY??o.y)))upper+=122
      }
      node.dataset.node=id;node.classList.toggle('selected',selected.has(id))
      const prior=old?.get(id)
      if(prior&&prior.label===label&&prior.signature===index)node=prior.node
-     else if(prior)prior.node.replaceWith(node)
+     else if(prior){endBurst(prior.node);prior.node.replaceWith(node)}
      else scene.append(node)
-     cards.set(id,{node,x:left,y:upper,baseY:upper,label,signature:index,anchor:node.classList.contains('work')?node.offsetHeight/2:107})
+     cards.set(id,{node,x:left,y:upper,baseX:left,baseY:upper,label,signature:index,anchor:node.classList.contains('work')?node.offsetHeight/2:107})
    }
    for(const p of active)put(p.id,person(p),p.staff,signature(p))
    for(const [id,d] of docs){
      const node=el('section','node work')
-     const label=[...d.people].join(' · ')
-     const work=id.slice(5),name=d.ref.split('/').pop(),pid=d.pid||work.match(/^([0-9]+)\//)?.[1]||''
+     const label=[...d.people.values()].sort().join(' · ')
+     const work=id.slice(5),name=d.ref.split('/').pop()
+     const origin=work.match(/^([0-9]+)\//)?.[1],pid=d.pid||origin||''
+     const source=origin||pid
      const head=el('div','work-head')
-     head.append(el('small','clip',pid?label+'　／　'+pid:label),
+     const byline=el('small','clip',(d.people.size>1?'共写 · ':'')+label+(source?'　／　'+source:''))
+     byline.title=byline.textContent
+     head.append(byline,
        button('意图稿',()=>showIntent({work},name)),
-       button('对照',()=>preview(d.pid,d.ref,'',{pid,work},true)))
+       button('对照',()=>preview(d.pid,d.ref,'',{pid,work},true)),
+       ...openActions(work,()=>api.ask('preview',{pid:d.pid,ref:d.ref}),true))
      node.append(head,button(name+' ↗',()=>preview(d.pid,d.ref,'',{pid,work})),el('i','pin west'),el('i','pin east'))
      put(id,node,label,d.ref)
    }
-   if(old)for(const [id,c] of old)if(!cards.has(id))c.node.remove()
+   if(old)for(const [id,c] of old)if(!cards.has(id)){
+     endBurst(c.node)
+     c.node.remove()
+     selected.delete(id);traced.delete(id)
+     if(hovered===id)hovered=''
+   }
+   ui?.selection([...selected].filter(id=>!id.startsWith('work:')).length)
    applyHighlight()
    position(data.layout)
    for(const [id,c] of cards){
-     const row={id,x:c.x,y:c.baseY,width:c.node.offsetWidth,height:c.node.offsetHeight,label:c.label,
+     const row={id,x:c.baseX,y:c.baseY,width:c.node.offsetWidth,height:c.node.offsetHeight,label:c.label,
        links:[...new Set(graph.filter(e=>e[0]===id||e[1]===id).map(e=>e[0]===id?e[1]:e[0]))]}
      const prev=data.layout[id]
      if(!prev||['label','height','width','links'].some(k=>JSON.stringify(prev[k])!==JSON.stringify(row[k])))measure.push(row)
    }
-   if(measure.length)api.ask('measure',measure).then(rows=>{if(!dead)position(rows)}).catch(error)
-   const projects=Object.keys(data.roots)
+   if(!api.readonly&&!project&&measure.length)api.ask('measure',measure).then(rows=>{if(!dead)position(rows)}).catch(error)
+   const projects=project?[project]:Object.keys(data.roots)
    count.textContent=projects.length+' 个项目　／　'+active.length+' 位成员　／　'+docs.size+' 件成果'
    count.title=projects.join(' · ')
+   ui?.empty(!active.length)
+   if(first&&cards.size&&api.workspace){
+     first=false
+     fit()
+     // For a large saved graph, start at a readable card; F always fits all.
+     if(scale<.75)locate(cards.keys().next().value,false)
+   }
    if(first&&cards.size){first=false;scale=Math.min(1,(stage.clientWidth-30)/400);x=(stage.clientWidth-((cols-1)*475+400)*scale)/2;transform()}
  }
- function update(snapshot){
+ // A short accent marks an observed change. A shared file alone does
+ // not say which coauthor wrote it. Never guess who typed the change.
+ const bursts=new Map()
+ function endBurst(node){
+   if(!bursts.has(node))return
+   const {timer,keyboard}=bursts.get(node)
+   win.clearTimeout(timer)
+   keyboard.up('change')
+   bursts.delete(node)
+ }
+ function burst(id,code){
+   const node=cards.get(id)?.node
+   if(node?.dataset.presence!=='active'||!api.workspace||!ui?.isBoard()||doc.hidden||
+      win.matchMedia('(prefers-reduced-motion: reduce)').matches)return
+   const keyboard=keyboards.get(node.querySelector('.art'))
+   if(!keyboard)return
+   endBurst(node)
+   // A change has no physical key-up. Give it a single short accent.
+   keyboard.down('change',code)
+   bursts.set(node,{keyboard,timer:win.setTimeout(()=>endBurst(node),180)})
+ }
+ function fileChanged(change){
+   ui?.fileChanged(change)
+   if(!change.pid||!change.ref)return
+   const key=change.pid+'/'+decodeURIComponent(change.ref)
+   const owners=people.filter(p=>p.tasks.some(t=>t.work&&!t.work.startsWith('https:')&&
+     decodeURIComponent(t.work.split(/[?#]/)[0])===key))
+   if(owners.length===1)burst(owners[0].id,'ArrowUp')
+ }
+ function update(snapshot,changed){
    data=snapshot;people=data.people
+   if(project&&!Object.hasOwn(data.roots,project))project=''
    alert.textContent=Object.entries(data.errors).map(([id,v])=>id+' · '+v).join('　')
    showHighlight(data.highlight)
    render()
+   ui?.update(snapshot)
+   panel.querySelector('.members')?.redraw()
+   if(changed)for(const id of changed)burst(id,'KeyF')
  }
  // A drag over the file name selects text. Only a click opens the work.
  stage.addEventListener('click',e=>{
@@ -919,32 +1179,112 @@ module.exports=function mount(root,api){
    if(e.detail&&e.target.closest('.work>button')&&!selection.isCollapsed&&e.target.contains(selection.anchorNode))
      e.stopPropagation()
  },true)
+ // Moving the board past a title cannot begin a text selection. Starting
+ // on the title itself still allows normal selection and copying.
+ function clearDrag(){
+   landing.remove()
+   drag?.c?.node.classList.remove('undocked')
+   drag=null
+   tap=null
+ }
+ function startWorkMove(move){
+   const {key,c}=move
+   // Ask the same layout pass that will run on reopen. Only this work
+   // becomes automatic. Other people's positions and links are unchanged.
+   move.slot=docks.get(key) || api.dock(dockBoxes.map(b=>b.id===key?{...b,fixed:false}:b),graph).mounted.get(key)
+   c.node.classList.add('undocked')
+   if(docks.delete(key)){
+     for(const owner of move.slot.owners){
+       if(![...docks.values()].some(d=>d.owners.includes(owner)))cards.get(owner).node.classList.remove('seated')
+     }
+     // If a shared shelf shrinks, keep the same part under the pointer.
+     const width=c.node.offsetWidth
+     delete c.node.dataset.owners
+     c.node.style.width=''
+     move.x+=move.grip*(width-c.node.offsetWidth)
+     c.x=move.x
+     paths()
+   }
+   move.width=c.node.offsetWidth
+ }
+ function showLanding(move){
+   const {slot,c}=move
+   if(!slot)return
+   // Accept the card edge along a wide shelf or a corner held over its
+   // top strip. The strip stops halfway down to keep stacked works distinct.
+   const range=Math.min(36/scale,slot.height/2)
+   const dx=Math.max(slot.x-c.x,c.x+move.width-slot.x-slot.width,0)
+   const handX=c.x+move.grip*move.width,handY=c.y+move.gripY
+   const over=handX>=slot.x&&handX<=slot.x+slot.width&&handY>=slot.y&&handY<=slot.y+range
+   const near=over||Math.hypot(dx,c.y-slot.y)<=range
+   if(near===!!move.snap)return
+   move.snap=near?slot:null
+   if(!near){landing.remove();return}
+   Object.assign(landing.style,{left:slot.x+'px',top:slot.y+'px',width:slot.width+'px',height:slot.height+'px'})
+   landing.firstChild.textContent=slot.owners.length>1?'松开吸附到共用底座':'松开吸附'
+   scene.append(landing)
+ }
+ stage.addEventListener('selectstart',e=>{if(drag)e.preventDefault()})
  stage.onpointerdown=e=>{
-   if(e.button===0)tap={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false}
+   if(drag)return
+   settling?.cancel()
+   scene.classList.remove('zooming')
+   if(e.button===0)tap={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false,key:nodeId(e.target)}
    if(e.button!==0||e.target.closest('button,details,.detail'))return
    const n=e.target.closest('[data-node]'),key=n?.dataset.node,c=cards.get(key)
    if(c&&!e.ctrlKey&&!e.metaKey&&win.getComputedStyle(e.target).userSelect==='text')return
    if(c)select(key,e.ctrlKey||e.metaKey)
-   drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y,multi:e.ctrlKey||e.metaKey}
+   if(c&&api.readonly)return
+   drag={key,c,ox:e.clientX,oy:e.clientY,x:c?c.x:x,y:c?c.y:y,multi:e.ctrlKey||e.metaKey,pointer:e.pointerId}
+   if(key?.startsWith('work:')){
+     const rect=c.node.getBoundingClientRect()
+     drag.work=true
+     drag.grip=(e.clientX-rect.left)/rect.width
+     drag.gripY=(e.clientY-rect.top)/scale
+   }
+   drag.attached=[]
+   for(const [id,d] of docks){
+     if(d.owners.length===1&&d.owners[0]===key){
+       const child=cards.get(id)
+       drag.attached.push({child,x:child.x,y:child.y})
+     }
+   }
    stage.setPointerCapture(e.pointerId)
  }
  stage.onpointermove=e=>{
    if(tap&&tap.id===e.pointerId&&!tap.moved&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=4)tap.moved=true
-   if(!drag)return
+   if(!drag||drag.pointer!==e.pointerId)return
    const {c,ox,oy}=drag
    const dx=e.clientX-ox,dy=e.clientY-oy
-   if(!drag.moved&&Math.hypot(dx,dy)<4)return
+   if(!drag.moved){
+     if(Math.hypot(dx,dy)<(docks.has(drag.key)?12:4))return
+     if(drag.work)startWorkMove(drag)
+   }
    drag.moved=true
    if(c){
      c.x=drag.x+dx/scale;c.y=drag.y+dy/scale
-     c.node.style.left=c.x+'px';c.node.style.top=c.y+'px';paths()
+     c.node.style.left=c.x+'px';c.node.style.top=c.y+'px'
+     for(const item of drag.attached){
+       const child=item.child
+       child.x=item.x+dx/scale;child.y=item.y+dy/scale
+       child.node.style.left=child.x+'px';child.node.style.top=child.y+'px'
+     }
+     stretch(drag.key,dx/scale,dy/scale)
+     if(drag.work)showLanding(drag)
    }else{x=drag.x+dx;y=drag.y+dy;transform()}
  }
  stage.onpointerup=async e=>{
+   if(drag&&drag.pointer!==e.pointerId)return
    const press=tap;tap=null
    // A plain click on a card or free canvas dismisses the focus without changing selection or drag behavior.
-   if(press&&press.id===e.pointerId&&!press.moved)clearHighlight()
-   const move=drag;drag=null
+   if(press&&press.id===e.pointerId&&!press.moved){
+     clearHighlight()
+     if(!e.ctrlKey&&!e.metaKey){
+       traced=new Set(press.key?[press.key]:[]);light()
+     }
+   }
+   const move=drag
+   clearDrag()
    if(!move)return
    // Pointer capture also sends node drags here. Only a plain tap on free space dismisses the panel.
    if(!move.c){
@@ -952,20 +1292,51 @@ module.exports=function mount(root,api){
      return
    }
    if(!move.moved)return
-   try{position(await api.ask('place',{id:move.key,x:move.c.x,y:move.c.y}))}
+   const {key,c,snap}=move
+   const destination=snap||c
+   const from={x:c.x,y:c.y}
+   try{
+     const request={id:key,x:destination.x,y:destination.y}
+     if(snap)request.dock=true
+     position(await api.ask('place',request))
+     if(snap&&docks.has(key)&&!win.matchMedia('(prefers-reduced-motion: reduce)').matches){
+       settling=c.node.animate([
+         {translate:(from.x-c.x)+'px '+(from.y-c.y)+'px',width:move.width+'px'},
+         {translate:'0 0',width:c.node.style.width}
+       ],{duration:160,easing:'ease-out'})
+     }
+   }
    catch(e){position(data.layout);error(e)}
  }
- stage.onpointercancel=()=>{tap=null;drag=null;position(data.layout)}
+ stage.onpointercancel=()=>{clearDrag();position(data.layout)}
  stage.onwheel=e=>{
    if(e.target.closest('.detail')&&!e.ctrlKey)return
    e.preventDefault()
    const rect=stage.getBoundingClientRect()
-   if(e.ctrlKey||e.metaKey)magnify(scale*Math.exp(-e.deltaY*.004),e.clientX-rect.left,e.clientY-rect.top)
-   else{x-=e.deltaX;y-=e.deltaY;transform()}
+   if(e.ctrlKey||e.metaKey){
+     magnify(scale*Math.exp(-e.deltaY*.003),e.clientX-rect.left,e.clientY-rect.top)
+   }
+   else{scene.classList.remove('zooming');x-=e.deltaX;y-=e.deltaY;transform()}
  }
  stage.tabIndex=0;shell.onkeydown=e=>{
-   if(e.key==='Escape')close()
-   if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea')&&!e.ctrlKey&&!e.metaKey)fit()
+   if(e.key==='Escape'&&drag?.work){clearDrag();position(data.layout);return}
+   if(e.key==='Escape'&&!shell.querySelector('dialog[open]'))close()
+   if(e.key.toLowerCase()==='f'&&!e.target.closest('input,textarea,select,dialog')&&!e.ctrlKey&&!e.metaKey&&(!ui||ui.isBoard()))fit()
  }
- return {update,presence,focusTarget,highlight:showHighlight,error,position,dispose(){dead=true;close();shell.remove()}}
+ return {update,presence,focusTarget,highlight:showHighlight,error,position,
+   skinChanged(){
+     for(const art of shell.querySelectorAll('.art[data-staff]'))paintCat(art,art.dataset.staff)
+     if(cards.size)position(data.layout)
+     ui?.skinChanged()
+   },
+   fileChanged,
+   reconcile(){return panel.querySelector('.reading')?.review?.reconcile()},
+   configured(){ui?.configured()},
+   connected(value){ui?.connected(value)},
+   services(items){ui?.services(items)},
+   navigate(page){return ui?.navigate(page)},
+   dispose(){dead=true;for(const node of bursts.keys())endBurst(node);ui?.dispose();close();shell.remove()}}
 }
+if(typeof module==='object')module.exports=mount
+else window.Paoe.mount=mount
+})()

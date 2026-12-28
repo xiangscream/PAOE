@@ -129,15 +129,29 @@ def filter_pending_points(db, home, tasks):
         task['checkpoints'] = [p for p in task['checkpoints'] if timer_key(task, p) in keys]
 
 
-def reminder_status(installation, data, home):
-    """Read one Home's open appointments and queue identifiers without consuming them."""
-    from paos_presence import read_record, registered_target
-    from paos_sleep_mail import waiting_for
-    from paos_wake_delivery import deferred_ids
-    from paos_workstation import posix_windows_drive_locator
+def overdue_blocked_by_active(db, who, doc, tasks, presence, *, paused, stopped):
+    """A pending appointment that could be reviewed now except for a live turn."""
+    if paused or stopped or not presence or presence['state'] != 'active':
+        return False
+    now = datetime.now(timezone.utc)
+    available = {t['id'] for t in executable_tasks(doc)}
+    gates = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='mint_time_gates'").fetchone():
+        gates = dict(db.execute("SELECT task,earliest FROM mint_time_gates WHERE home=?", (who,)))
+    for task in tasks:
+        if task['id'] in gates and datetime.fromisoformat(gates[task['id']]) > now:
+            continue
+        if any(ref.startswith('wait-for:') for ref in task['source_refs']):
+            continue
+        for point in task['checkpoints']:
+            if point['armed'] and datetime.fromisoformat(point['at']) <= now:
+                if task['id'] in available or (task['state'] == 'waiting' and point['on'] == 'manual'):
+                    return True
+    return False
 
-    who = home['home_id']
-    doc = home_todo(home)
+
+def _open_appointments(doc):
+    """Copy fields used for the pending list; do not change the owner's TODO."""
     fields = ('id', 'title', 'state', 'waiting', 'checkpoints', 'notify_after')
     tasks = []
     for task in doc['tasks']:
@@ -150,49 +164,75 @@ def reminder_status(installation, data, home):
         tasks.append(item)
     ids = [ref[5:] for ref in doc['current']['context_refs'] if ref.startswith('task:')]
     focus = next((task['id'] for task in tasks if ids == [task['id']]), '')
-    target = registered_target(installation, home) or {}
+    return tasks, focus
+
+
+def reminder_status(installation, data, home, *, reminders):
+    """Read one generation and its pending timers in a single journal snapshot.
+
+    For a plain presence query only a running turn can be blocking a timer.
+    Leave both delivery queues alone unless the caller asks for them.
+    """
+    from paos_presence import read_record, registered_target, bound_target
+    from paos_sleep_mail import waiting_for
+    from paos_wake_delivery import deferred_ids
+    from paos_workstation import posix_windows_drive_locator
+
+    who = home['home_id']
+    target = (registered_target if reminders else bound_target)(installation, home) or {}
     session = target.get('session_id')
-    stop = target.get('stop_file')
-    stopped = bool(session and stop and Path(posix_windows_drive_locator(stop)).exists())
-    pause = data / 'mint-paused' / who
-    try:
-        reason = pause.read_text(encoding='utf-8')
-    except FileNotFoundError:
-        reason = None
-    # A single snapshot keeps the generation and both queues consistent.
     with read_changes_db(data) as db:
         if db is not None:
             db.execute('BEGIN')
+        presence = read_record(db, who, session) if session else None
+        if not reminders:
+            result = dict(ok=True, home=who, **_sleep_status(db, who, session, presence),
+                          overdue_blocked_by_active=False)
+            if not presence or presence['state'] != 'active':
+                return result
+
+        stop = target.get('stop_file')
+        stopped = bool(session and stop and Path(posix_windows_drive_locator(stop)).exists())
+        try:
+            reason = (data / 'mint-paused' / who).read_text(encoding='utf-8')
+        except FileNotFoundError:
+            reason = None
+        try:
+            doc = home_todo(home)
+        except (OSError, TodoProblem, ValueError) as exc:
+            if reminders:
+                raise
+            # Losing a readable task list does not erase a recorded native turn.
+            return dict(result, overdue_blocked_by_active=None, overdue_error=str(exc))
+        tasks, focus = _open_appointments(doc)
         filter_pending_points(db, who, tasks)
+        overdue = overdue_blocked_by_active(db, who, doc, tasks, presence,
+                                            paused=reason is not None, stopped=stopped)
+        if not reminders:
+            return dict(result, overdue_blocked_by_active=overdue)
         return dict(ok=True, home=who, focus=focus, tasks=tasks, bound=bool(session),
-                    presence=read_record(db, who, session) if session else None,
+                    presence=presence, overdue_blocked_by_active=overdue,
                     mint_paused=reason, stopped=stopped,
                     deferred=deferred_ids(db, who), sleep_mail_pending=waiting_for(db, who))
 
 
-def sleep_status(data, home, session):
-    from paos_presence import read_record
-
+def _sleep_status(db, home, session, presence):
     node = attempt = None
-    with read_changes_db(data) as db:
-        if db is not None:
-            db.execute('BEGIN')
-        presence = read_record(db, home, session)
-        if (presence and presence['state'] == 'sleeping'
-                and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_runs'").fetchone()):
-            turn = sleep_turn_key(session, presence['generation'])
-            claim = db.execute('SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
-                               (home, turn)).fetchone()
-            if claim:
-                reserved = json.loads(claim['receipt'])
-                key = reserved['node']
-                node = {'key': key, 'task_id': json.loads(key)[2], 'source': reserved.get('source', ''),
-                        'generation': presence['generation']}
-                row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
-                                 (home, key)).fetchone()
-                if row:
-                    attempt = dict(row)
-                    attempt['request_id'] = json.loads(row['receipt']).get('request_id')
+    if (presence and presence['state'] == 'sleeping'
+            and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mint_runs'").fetchone()):
+        turn = sleep_turn_key(session, presence['generation'])
+        claim = db.execute('SELECT receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                           (home, turn)).fetchone()
+        if claim:
+            reserved = json.loads(claim['receipt'])
+            key = reserved['node']
+            node = {'key': key, 'task_id': json.loads(key)[2], 'source': reserved.get('source', ''),
+                    'generation': presence['generation']}
+            row = db.execute('SELECT status,receipt FROM mint_runs WHERE target_home=? AND checkpoint_id=?',
+                             (home, key)).fetchone()
+            if row:
+                attempt = dict(row)
+                attempt['request_id'] = json.loads(row['receipt']).get('request_id')
     return {'presence': presence, 'node': node, 'attempt': attempt}
 
 
@@ -891,6 +931,18 @@ class MintRunner:
 def add_parser(sub):
     parser = sub.add_parser('mint', help='Explicit TODO/CAT checkpoints through the existing wake channel')
     commands = parser.add_subparsers(dest='mint_command', required=True)
+    frame = commands.add_parser('shared-turn', help='原生适配器在开工时读共用稿，核对请求后确认本次位置')
+    frame.add_argument('home')
+    frame.add_argument('--runtime', choices=('opencode', 'dsh'), required=True)
+    frame.add_argument('--session', required=True)
+    frame.add_argument('--shown', nargs=3, action='append',
+                       metavar=('TASK', 'PREVIOUS', 'ANCHOR'))
+    for name in ('shared-start', 'shared-status'):
+        cmd = commands.add_parser(name, help='核对共用意图稿起点或只读查看本人位置')
+        cmd.add_argument('home')
+        if name == 'shared-start':
+            cmd.add_argument('--task', required=True, help='本人未结任务号')
+            cmd.add_argument('--after', required=True, help='从原稿中这个块号之后开始，不替本人确认已读')
     for name in ('sleep-mail', 'sleep-mail-status', 'sleep-mail-cancel'):
         cmd = commands.add_parser(name, help='One silent Mail on the current bound turn, keyed by project and MID')
         cmd.add_argument('project')
@@ -962,6 +1014,12 @@ def add_parser(sub):
 
 def execute(args: Namespace, installation: Path) -> dict[str, Any]:
     """按工位执行登记或查询。check 会实际评估并可能投递，不能拿来只读查状态。"""
+    if args.mint_command == 'shared-turn':
+        from paos_mint_shared import adapter_turn
+        return adapter_turn(args, installation)
+    if args.mint_command in ('shared-start', 'shared-status'):
+        from paos_mint_shared import command
+        return command(args, installation)
     if args.mint_command.startswith('sleep-mail'):
         from paos_sleep_mail import command
         return command(args, installation)
@@ -997,14 +1055,9 @@ def execute(args: Namespace, installation: Path) -> dict[str, Any]:
         clear_earliest(data, home['home_id'], args.task)
         return {'ok': True, 'home': home['home_id'], 'task': args.task, 'earliest': None}
     if args.mint_command == 'presence-status':
-        from paos_presence import bound_target
         home = resolve_home_by_registry(args.home, installation_file=str(installation))
         data = effective_data_root(load_installation_descriptor(installation))
-        if args.reminders:
-            return reminder_status(installation, data, home)
-        target = bound_target(installation, home)
-        return {'ok': True, 'home': home['home_id'],
-                **sleep_status(data, home['home_id'], target['session_id'])}
+        return reminder_status(installation, data, home, reminders=args.reminders)
     if args.mint_command in {'reload-register', 'reload-read'}:
         from paos_presence import acknowledge_reload, bound_target, register_reload
         home = resolve_home_by_registry(args.home, installation_file=str(installation))

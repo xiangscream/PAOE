@@ -1,0 +1,3 @@
+html, body, #app {height:100%; margin:0; overflow:hidden}
+#startup {position:fixed; inset:0; display:grid; place-content:center; font:16px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif; padding:32px}
+#startup[hidden] {display:none}

@@ -24,28 +24,6 @@ def add_team_parsers(sub) -> None:
         "team-plan", help="Plan, review and activate a team's temporary roles"
     ).add_subparsers(dest="plan_command", required=True)
     add_team_actions(group)
-    group = sub.add_parser("task", help="Accept a finished goal with its evidence").add_subparsers(
-        dest="task_command", required=True
-    )
-    from paos_task_links import add_link_parsers
-    add_link_parsers(group)
-    accept = group.add_parser("accept")
-    accept.add_argument("home")
-    accept.add_argument("--task", required=True)
-    accept.add_argument("--artifact", required=True)
-    accept.add_argument("--basis", required=True, help="验收原件。普通自验也可引用 fact:事实、session:会话、stage:交付号或 HTTPS 链接")
-    accept.add_argument("--remaining", required=True)
-    accept.add_argument("--room")
-    accept.add_argument("--read-to", type=int)
-    accept.add_argument(
-        "--carry",
-        action="append",
-        default=[],
-        help="Existing waiting responsibility as HOME/TASK=continuation",
-    )
-    accept.add_argument("--cat-url", default="http://127.0.0.1:8870")
-    accept.add_argument("--cleanup-inputs", action="store_true", help="Explicit synonym: completed inputs are evaluated for cleanup by default")
-    accept.add_argument("--preserved-ref", help="Explicit preservation locator; overrides the verified artifact used by default")
 
 
 def add_team_actions(group) -> None:
@@ -235,10 +213,6 @@ def execute_team_actions(args: Namespace, installation: Path, identity: Callable
     def resolve(h):
         return resolve_home_by_registry(h, installation_file=str(installation))
 
-    if args.command == "task" and args.task_command != "accept":
-        from paos_task_links import change_link
-        return change_link(installation, args)
-    # Local task edits returned above; only team operations need the room protocol.
     from paos_phase_cli import _project_roots
     from paos_team import enroll, plan_view, propose, role_projection, team_path
 

@@ -84,6 +84,10 @@ REQUIRED = (
     "test_workspace.Workspace.test_separate_install_and_original_note_survive_reopening",
     "test_receiver_ready.Startup.test_parent_checks_ready_exactly_once_and_does_not_kill_a_late_child",
     "test_obsidian_setup.InstallTests.test_dynamic_runtime_update_private_preservation_and_rollback",
+    "test_desktop_bundle.ArchiveTests.test_repeatable_and_never_replaces_different_bytes",
+    "test_desktop_bundle.ArchiveTests.test_machine_files_never_belong_in_desktop",
+    "test_desktop_bundle.ArchiveTests.test_addons_are_companions_not_part_of_the_engine",
+    "test_desktop_bundle.ArchiveTests.test_browser_never_gets_a_port_that_passes_http_but_blocks_navigation",
 )
 
 
@@ -252,13 +256,44 @@ def check_plugins(path: Path, version: str):
         print('Five plugins verified, embedded CLI created and reopened workspace', version)
 
 
-def check(path, commit, plugins=None):
+def check_desktop(path: Path, plugins: Path, version: str, system: Path) -> None:
+    """Compare editions byte for byte before exercising the packaged Windows app."""
+    from desktop_release import ROOT, CLIPPER, source_folders
+
+    if path.name != f'PAOE-Desktop-{version}-windows-x64.zip':
+        raise ValueError('Wrong desktop bundle version')
+    if path.stat().st_size >= 25_000_000:
+        raise ValueError('Desktop ZIP exceeds the 25 MB budget')
+    expected = hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name
+    if path.with_suffix('.zip.sha256').read_text('ascii').strip() != expected:
+        raise ValueError('Desktop checksum mismatch')
+    extension = path.with_name(f'PAOE-Clipper-{version}.zip')
+    digest = hashlib.sha256(extension.read_bytes()).hexdigest() + '  ' + extension.name
+    if extension.with_suffix('.zip.sha256').read_text('ascii').strip() != digest:
+        raise ValueError('Clipper checksum mismatch')
+    with zipfile.ZipFile(system) as source, zipfile.ZipFile(plugins) as companion:
+        desktop, clipper = source_folders(source, system.stem + '/')
+        desktop.update({'app/' + name: companion.read(name) for name in companion.namelist()})
+    for bundle, prefix, originals in ((path, ROOT, desktop), (extension, CLIPPER, clipper)):
+        with zipfile.ZipFile(bundle) as archive:
+            if sorted(archive.namelist()) != sorted(prefix + name for name in originals):
+                raise ValueError('Shipment differs from the runtime list: ' + bundle.name)
+            for name, data in originals.items():
+                if archive.read(prefix + name) != data:
+                    raise ValueError('Different runtime bytes: ' + name)
+    test = Path(__file__).parent / 'tests/test_desktop_bundle.py'
+    subprocess.run([sys.executable, '-B', '-X', 'utf8', str(test), str(path.resolve())], check=True)
+
+
+def check(path, commit, plugins=None, desktop=None):
     info = release.verify(path)
     if info["system_commit"] != commit or path.stem != "PAOE-System-" + info["version"]:
         raise ValueError("Wrong commit or filename")
     expected = info["sha256"] + "  " + path.name
     if path.with_suffix(".zip.sha256").read_text("ascii").strip() != expected:
         raise ValueError("Checksum file mismatch")
+    if desktop and not plugins:
+        raise ValueError('--desktop requires the companion --plugins archive')
     if plugins:
         if plugins.name != f"PAOE-Obsidian-{info['version']}-windows-x64.zip":
             raise ValueError("Wrong plugin bundle version")
@@ -266,6 +301,8 @@ def check(path, commit, plugins=None):
         if plugins.with_suffix(".zip.sha256").read_text("ascii").strip() != checksum:
             raise ValueError("Plugin checksum mismatch")
         check_plugins(plugins, info["version"])
+        if desktop:
+            check_desktop(desktop, plugins, info['version'], path)
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch) / path.stem
         with zipfile.ZipFile(path) as archive:
@@ -307,5 +344,6 @@ if __name__ == "__main__":
         parser.add_argument("archive", type=Path)
         parser.add_argument("--commit", required=True)
         parser.add_argument("--plugins", type=Path)
+        parser.add_argument('--desktop', type=Path)
         args = parser.parse_args()
-        check(args.archive.resolve(), args.commit, args.plugins)
+        check(args.archive.resolve(), args.commit, args.plugins, args.desktop)

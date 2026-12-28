@@ -70,7 +70,7 @@ def _member(text, staff, agent, duty):
 
 def prepare_notes(root, project, agent, staff, role, template, links, experience):
     """同一项目串行补人。发布前重读 TEAM，发现编辑冲突则保留现场。"""
-    title = "项目 " + project["id"]
+    title = project.get("title") or "项目 " + project["id"]
     team = root / "TEAM.md"
     agents = root / "AGENTS.md"
     coordinator = project["organization"]["coordinator_session_id"]

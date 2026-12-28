@@ -16,7 +16,7 @@ from paos_home import (
     project_agent_home, rooter_home,
 )
 from paos_installation import load_installation_descriptor, resolve_installation_path
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 
 
 class AttentionServiceProblem(RuntimeError):

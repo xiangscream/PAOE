@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from http.client import HTTPException
 
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 from wakeup_native.diagnostics import exception_fields
 
 from . import base

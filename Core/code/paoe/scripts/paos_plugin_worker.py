@@ -21,6 +21,10 @@ import sys
 from threading import Event, Thread
 from typing import Iterator
 
+# A directly launched embedded python.exe has no script directory on sys.path.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from paos_content_watch_win32 import api, close_event, set_event, INFINITE
 from paos_installation import effective_data_root, load_installation_descriptor
 
@@ -61,7 +65,11 @@ class Worker:
         self.installation = installation.resolve()
         cfg = load_installation_descriptor(self.installation)
         self.data = effective_data_root(cfg)
-        plugins = Path(cfg["source_root"]).parents[3]
+        source = Path(cfg["source_root"])
+        # A source checkout keeps the same workers under Core/obsidian. Both
+        # shipped shells install them beside paoe-core instead.
+        plugins = (source.parents[3] if source.parents[2].name == "paoe-core"
+                   else source.parents[1] / "obsidian")
         self.entry = plugins / ("paoe-" + key) / "service.py"
         self.key = key
         self._process = None
@@ -86,8 +94,11 @@ class Worker:
             raise FileNotFoundError("未安装该插件 · " + str(self.entry))
         self.record.parent.mkdir(parents=True, exist_ok=True)
         log = self.record.with_suffix(".log")
+        executable = Path(sys.executable)
+        if executable.name.lower() == 'pythonw.exe':
+            executable = executable.with_name('python.exe')
         command = [
-            sys.executable,
+            str(executable),
             "-B",
             "-X",
             "utf8",
@@ -97,10 +108,12 @@ class Worker:
             "--installation-file",
             str(self.installation),
         ]
+        env = dict(os.environ, PAOS_INSTALLATION_FILE=str(self.installation))
+        env.pop("PAOS_LIBRARY_ROOTS_CONFIG", None)
         with log.open("wb") as diagnostics:
             proc = subprocess.Popen(
                 command,
-                cwd=self.record.parent,
+                cwd=self.record.parent, env=env,
                 stdout=subprocess.PIPE,
                 stderr=diagnostics,
                 stdin=subprocess.DEVNULL,

@@ -1,0 +1,48 @@
+.method-heading,.method-tools,.method-tabs,.status-totals,.method-row {display:flex;align-items:center;gap:14px}
+.method-heading {justify-content:space-between;flex-wrap:wrap}
+.method-tabs {margin:28px 0 20px;gap:26px;overflow:auto;border-bottom:var(--paoe-sheet-line)}
+.method-tabs button {padding:0 0 13px;flex:none;border-radius:0;min-height:38px;border-bottom:2px solid transparent;color:var(--paoe-muted)}
+.method-tabs button[aria-pressed=true] {border-color:var(--paoe-action);background:none;color:var(--paoe-ink)}
+.method-tabs .code {font:var(--paoe-small) var(--paoe-mono)}
+.method-tools {position:relative;gap:10px;margin:0 0 18px}
+.method-tools .icon {position:absolute;left:12px;color:var(--paoe-muted)}
+.method-tools input {flex:1;min-width:0;padding-left:40px}
+.method-tools select {max-width:40%;text-overflow:ellipsis}
+.status-totals {flex-wrap:wrap;gap:6px;margin:0 0 22px}
+.status-totals button {background:var(--paoe-soft);border:var(--paoe-sheet-line)}
+.status-totals button[aria-pressed=true] {border-color:var(--paoe-ink)}
+.method-list,.issues {border-top:var(--paoe-sheet-line)}
+.method-list .skeleton-row {min-height:82px}
+.method-row {justify-content:space-between;min-height:82px;width:100%;text-align:left;padding:17px 8px;border-radius:0;border-bottom:var(--paoe-sheet-line)}
+.method-row .icon {color:var(--paoe-muted);width:16px}
+.method-copy {display:grid;gap:5px;overflow-wrap:anywhere;min-width:0;flex:1}
+.method-copy strong {font-size:var(--paoe-body)}
+.method-copy .muted,.method-state {font-size:var(--paoe-small)}
+.method-state {max-width:24%;color:var(--paoe-muted)}
+.method-state[data-status=open] {color:var(--paoe-amber)}
+.issue-summary {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.65}
+.evolution {display:grid;grid-template-columns:min(22%,185px) minmax(0,1fr);gap:26px}
+.topics {display:grid;gap:5px;align-self:start}
+.topics button {justify-content:space-between;text-align:left;min-height:38px}
+.topics span {color:var(--paoe-muted)}
+.tool-fields {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:16px 22px;margin:22px 0}
+.tool-fields dd {margin:0}
+.tool-note pre,.tool-note p {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:1.7;padding:12px 0}
+.issue-form {padding:26px;width:min(92vw,510px)}
+.issue-form .field {margin:17px 0}
+.issue-form textarea {min-height:128px}
+.issue-form .row {justify-content:flex-end;margin-top:15px}
+@container pages (max-width:680px) {
+ .evolution {grid-template-columns:minmax(0,1fr);gap:10px}
+ .topics {display:flex;overflow:auto}
+ .topics button {flex:none}
+ .method-tabs {gap:15px}
+ .method-row {gap:8px}
+ .method-tools select {max-width:44%}
+ .issues .method-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:6px 12px}
+ .issues .method-copy {display:contents}
+ .issues .method-copy strong {grid-area:1/1;overflow-wrap:anywhere}
+ .issues .method-state {grid-area:1/2;max-width:none}
+ .issues .method-copy span {grid-column:1/-1;overflow-wrap:anywhere}
+ .issues .method-row .icon {display:none}
+}

@@ -65,7 +65,8 @@ class DshCorePair(unittest.TestCase):
                     objective="Review the guide",
                     next_action="Continue the original task",
                     context_refs=["task:T1"],
-                    tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END"),
+                    tasks=[dict(id="T1", state="doing", title="TASK-ORIGINAL-END",
+                                body="[意图稿](shared.md)"),
                            dict(id="T2", state="todo", title="TASK-SWITCHED-END",
                                 source_refs=["workflow:organization.md#Filing steps"])],
                 ),
@@ -106,6 +107,13 @@ class DshCorePair(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(bound.returncode, 0, bound.stdout + bound.stderr)
+            draft = project / "shared.md"
+            draft.write_text("## 2026-01-01T00:00:00 · 进度 · S842\n\n已知\n\n^base\n", encoding="utf8")
+            setup = subprocess.run([*cli, "mint", "shared-start", "S841", "--task", "T1", "--after", "base"],
+                                   capture_output=True, encoding="utf-8")
+            self.assertEqual(setup.returncode,0,setup.stdout + setup.stderr)
+            with draft.open("a", encoding="utf8") as writer:
+                writer.write("\n## 2026-01-01T00:01:00 · ZRX 原话 · S842\n\n> SYNTHETIC-SHARED-END\n\n^new\n")
             current_task = [*cli, "context", "current-task", "S841"]
             result = subprocess.run(current_task, capture_output=True, encoding="utf-8", check=True)
             self.assertEqual(json.loads(result.stdout), {"ok": True, "task_id": "T1"})
@@ -117,6 +125,9 @@ class DshCorePair(unittest.TestCase):
                 timeout=40,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            state = subprocess.run([*cli, "mint", "shared-status", "S841"], capture_output=True,
+                                   encoding="utf-8", check=True)
+            self.assertEqual(json.loads(state.stdout)['positions'][0]['anchor'],'new')
             trace_file = root / "Data/runtime/dsh-context/S841/events.jsonl"
             rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
             self.assertEqual([r["action"] for r in rows].count("request_checked"), 4)
@@ -125,3 +136,4 @@ class DshCorePair(unittest.TestCase):
                              ["resume", "compact"])
             self.assertEqual([r["task"] for r in rows if r["action"] == "turn_context_read"], ["T1", "T2", "T2"])
             self.assertNotIn("SYNTHETIC-BACKGROUND-END", trace_file.read_text(encoding="utf-8"))
+            self.assertNotIn("SYNTHETIC-SHARED-END", trace_file.read_text(encoding="utf-8"))

@@ -54,18 +54,18 @@
 
 ## 新项目和工位的创建
 
-新版本的发行是一套 Obsidian 桌面插件：PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。空库启用主体后，按主人实际使用的宿主接入；其他组件按需启用，CLI 与原画板共用同一安装。不要求预设账号、全部启用或私有服务。
+用 Windows 桌面版时，从「添加项目文件夹」选择目录和第一位同事，向导会补齐项目入口。已有项目可以继续使用原目录。也可以在 Obsidian 里用 PAOE 主体接入。需要用命令行时按下面做。
 
-1. **建立 Vault**：Human 明确授权建立或复用空的 Obsidian 库，使用母版初始化 AGENTS、WORK-LEAD、INDEX、TEAM、HISTORY。
+1. **选择目录**　使用刚建的空文件夹，或确认要接入的原项目目录。
 2. **登记项目与成员**：
    - 为新成员选定全局未使用的员工号（如 S070）。
    - 新项目执行 `paos project register`，加入已有项目执行 `paos project home-add`。
 3. **初始化工位**：
    使用已登记的机器入口执行 `workstation init`：
    ```powershell
-   paos workstation init '<project-id>' '<本人Sxxx>' --root '<项目根绝对路径>' --objective '<本人目标>'
+   paos workstation init '<project-id>' '<本人Sxxx>' --root '<项目根绝对路径>' --prepare-project --role '<本职工作>'
    ```
-   新工位只创建 `ENTRY.md`、`TODO.md`、`mailbox/` 与共享收件选择标记，不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有文件暂时沿用。从 0.3.40 起，初始化新工位时先在安装 Data 建好收件库，再开放收件。初始化失败时先排除原因并重试。已有工位重入不切换收件方式，旧工位按[升级说明](../UPGRADE.md#0337-收件记录迁移)检查和迁移。
+   `--prepare-project` 补齐项目首页、团队、历史和 AGENTS 入口，保留已有正文。不带这个选项时，只建立工位和基础目录。先从新工位的 ENTRY 打开项目 AGENTS，确认读得到公共约定，再接入本人原会话。
 4. **按需接入宿主提醒**　本人按实际使用的 Harness 沿[共享入职说明](Workstations/_workstation/notices/README.md#入职)接入；PAOE 主体 GUI 可登记工位、配置各端、查看 `wake status` 与触发消息，无需手写 JSON。未接入不影响 `task new/log/resume` 与普通消息直发，不要求 Rooter 代办或预设账号。已有工位重入保留原稿。
 5. **入职与首次验证**：
    本人从原会话用 `task resume <本人Sxxx>` 接回当前任务；新事用 `task new`，来信或原话用 `task log`（来信用 `--mail` 入稿并收原信），普通消息直接 `agent send`。真实入职与验收按[共享入职说明](Workstations/_workstation/notices/README.md#入职)保留原流程，不要求强制认领。

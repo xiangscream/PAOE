@@ -36,7 +36,15 @@ function harness() {
     } },
   }
   fixture.presence = []
+  fixture.sharedReads = 0
+  fixture.sharedChecks = 0
   const core = {
+    sharedTurn: async (target, id, runtime) => {
+      assert.equal(id, agent.session.id)
+      assert.equal(runtime, 'dsh')
+      fixture.sharedReads++
+      if (fixture.shared) return { text: fixture.shared, confirm: async () => { fixture.sharedChecks++ } }
+    },
     presence: async (target, id, state, turnId) => {
       assert.equal(id, agent.session.id)
       fixture.presence.push([state, turnId])
@@ -377,4 +385,43 @@ test('resume uses a legacy visible frame and detects a later persisted compact c
   resume()
   assert.deepEqual(await h.enter([], 4, 2), [])
   assert.equal(h.fixture.phaseReads, 3)
+})
+
+test('a shared update is checked once in the real loop request, never on a tool or compaction call', async () => {
+  const h = harness()
+  h.fixture.shared = 'Mint-original-A'
+  const first = await h.enter([h.direct])
+  assert.equal(h.fixture.sharedReads, 1)
+  assert.match(first.find(m => m.source?.kind === 'paoe-turn').content[0].text, /Mint-original-A/)
+  assert.equal(h.fixture.sharedChecks, 0)
+  await h.request({ messages: [], loop: false, purpose: 'compaction' })
+  await assert.rejects(h.request({ messages: [h.direct] }), /lacks current PAOE originals/)
+  assert.equal(h.fixture.sharedChecks, 0)
+  await h.request()
+  assert.equal(h.fixture.sharedChecks, 1)
+  h.fixture.shared = 'Mint-original-B'
+  h.fixture.version = '2:13'
+  const step = await h.enter([], 1, 2)
+  assert.doesNotMatch(JSON.stringify(step), /Mint-original/)
+  await h.request()
+  assert.deepEqual([h.fixture.sharedReads,h.fixture.sharedChecks], [1,1])
+  const second = await h.enter([h.direct], 2)
+  assert.match(JSON.stringify(second), /Mint-original-B/)
+  assert.doesNotMatch(JSON.stringify(second), /Mint-original-A/)
+  await h.request()
+  assert.deepEqual([h.fixture.sharedReads,h.fixture.sharedChecks], [2,2])
+  assert.doesNotMatch(JSON.stringify(h.observed), /Mint-original/)
+})
+
+test('a stopped or over-capacity DSH turn cannot confirm a shared update', async () => {
+  const h = harness()
+  h.fixture.shared = 'Mint-original-C'
+  h.fixture.stopFile = true
+  await h.enter([h.direct])
+  assert.equal(h.fixture.sharedReads, 0)
+  h.fixture.stopFile = false
+  await h.enter([h.direct], 2)
+  h.fixture.total = 150
+  await assert.rejects(h.request(), /exceeds capacity/)
+  assert.equal(h.fixture.sharedChecks, 0)
 })

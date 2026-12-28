@@ -4,6 +4,12 @@
 
 这是源码导读。操作时查[通信指南](../../../Guide/guide-paos-cat-operations.md)，日常协作原则从[公共入口](../../../Guide/AGENTS.md)进入。下文文件名相对 [scripts](scripts/)。
 
+## 从桌面窗口找到同一套代码
+
+Windows 双击入口把控制权交给[启动器](../../desktop/paoe_launcher.py)。首次打开时，[本机服务](scripts/paos_desktop_server.py) 向系统申请本机端口。第二次打开沿 Windows 事件通知原进程。端口记录只用于诊断，不保存登录票。
+
+独立窗口从[浏览器适配器](../../obsidian/system-board/host/standalone.js)发请求，Obsidian 从[插件适配器](../../obsidian/system-board/host/obsidian.js)调工作进程。两条路都沿 [reader.py](../../obsidian/system-board/reader.py) 读取登记和任务。想弄清一处批注落在哪儿，先找这两个入口发送的操作名，再追到原来的收件代码。
+
 ## 先跑一笔真实的 CLI 调用
 
 在仓库根目录运行。测试会临时创建项目、两个工位和一封信，结束后删除临时目录。无需安装 PAOE，也不会给真人发消息。
@@ -95,10 +101,18 @@ mail result 1001 S032 claim-source-001 --result "step done"
 
 ### 预约成功，为什么到点没有提醒
 
+**开工时接回共用意图稿**　写稿时不发信、不唤醒。开工时，[Mint 读稿](scripts/paos_mint_shared.py)只沿本人未结 TODO 正文中的意图稿链接读原件。同一份稿显示一次，列出各个任务号。首次接回从稿中已有的同事段落开始。没有关联稿或没有新增时，只显示一句。工具步骤和本人写稿都不推进位置。
+
+[段落读取](scripts/paos_shared_note.py)先放最新的用户原话，再放能装下的短句和一行同事动态。开工上下文上限 3000 字节，超出时给原稿和块号，普通唤醒的 1500 字节上限不变。两种提醒各自独立。
+
+用 `paos mint shared-status S010` 查本人上次带回的位置。只有宿主输出已刷新或实际请求核对通过，才记本次带到的最后一个块号。改句子保留块号即可。旧块号丢失或重复时先核原稿，无法修复时可用 `paos mint shared-start S010 --task T1 --after agreed-point` 选定起点。有效位置不被重置。见[四种入口的隔离测试](../../tests/test_mint_shared.py)。
+
+OpenCode 和 DSH 通过[同一个桥](adapters/dsh/paos-core.mjs)把新回合交给 Mint。OpenCode 只把增量放进当前请求，复用旧上下文也能读到新段。DSH 在回合第一步取稿，核对实际模型请求和容量后才确认位置。两个入口只传任务号和首尾位置。其间又有人追加时，下一回合仍能看到后写的段落。
+
 [安全复现实验](../../tests/test_mint.py)用临时工位和模拟接收器。它先把预约挂在仍等下游交付的主任务上，再把可独立做的复核分出来。按这三步追踪。
 
 1. [arrange 与 MintRunner.candidates](scripts/paos_mint.py) 把检查点记入任务，到点后选出候选。看到 `armed` 只能确认预约。
-2. [executable_tasks](scripts/paos_phase_stop.py) 检查任务和焦点的等待。主任务仍有真实等待时，定时复核得到 `suppressed / no_executable_task`。保留这项等待。若可以先查原件，把复核写成独立可执行项。只需等时间时，在该项用 `mint earliest` 限定最早执行时刻，用 `mint arm` 预约同一时刻。原预约失效时按原号取消。
+2. [executable_tasks](scripts/paos_phase_stop.py) 只返回能继续推进的任务。等待中的工作会停在原处。若你明确预约了单次回看，[Mint](scripts/paos_mint.py) 在约定时间核对等待条件，不会直接解除等待。等同事交付的任务沿原依赖接续。到期时如果会话仍在工作，先保留预约，等正常休眠。
 3. [MintRunner.step](scripts/paos_mint.py) 发现原会话自报活跃时推迟普通预约。本人报休眠后重新核对，同轮定时与休眠可以共用一次[原生投递](scripts/paos_wake_delivery.py)。`mint pause` 让自动提醒暂停，恢复后先查原回执。原生 STOP 在调用宿主前拦截发送。休眠不能解除暂停、STOP 或业务等待。
 
 在仓库根目录运行两个隔离用例。第一项检查两个来源共用一次请求，第二项确认有 STOP 时宿主调用为零。
@@ -172,7 +186,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_cli_parser.py`](scripts/paos_cli_parser.py), [`paos.py`](scripts/paos.py), [`paos_orient.py`](scripts/paos_orient.py) | 定义参数、选择入口、显示当前工作 | 命令行只调用登记和业务模块 |
 | [`paos_installation.py`](scripts/paos_installation.py), [`paos_registry.py`](scripts/paos_registry.py), [`paos_agent_numbers.py`](scripts/paos_agent_numbers.py) | 查安装位置、项目与成员 | 查询不能顺手创建目录 |
 | [`paos_home.py`](scripts/paos_home.py), [`paos_workstation.py`](scripts/paos_workstation.py) | 定位工位、初始化 ENTRY 和 TODO | 保留已有手写内容 |
-| [`paos_todo.py`](scripts/paos_todo.py), [`paos_write_owner.py`](scripts/paos_write_owner.py) | 读写本人待办，保护人工编辑 | 以工位任务原件为准 |
+| [`paos_todo.py`](scripts/paos_todo.py), [`paos_local_writer.py`](scripts/paos_local_writer.py) | 读写本人待办，保护人工编辑 | 以工位任务原件为准 |
 | [`paos_todo_groups.py`](scripts/paos_todo_groups.py) | 按标签或 CAT 讨论归组浏览任务 | 只读，分组不复制任务 |
 | [`paos_task_links.py`](scripts/paos_task_links.py) | 从 INDEX、任务号和引用解析分工、依赖与反向关系 | 只读投影与写入关系分开 |
 | [`paos_context.py`](scripts/paos_context.py), [`paos_team.py`](scripts/paos_team.py), [`paos_human_action.py`](scripts/paos_human_action.py) | 按角色读取原件、记录人的决定 | 认准被审阅的那一份，普通成员无需加载主导指南 |

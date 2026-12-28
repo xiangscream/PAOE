@@ -11,8 +11,8 @@
 
 | 内容 | 准确入口 |
 | --- | --- |
-| PAOE 主体与可选组件 | Obsidian 设置 → 第三方插件。命令入口可在 PAOE 主体设置复制。 |
-| 程序源码 | [同版公开仓库](https://github.com/xiangscream/PAOE/tree/system-v0.4.1/Core) |
+| PAOE 主体与可选组件 | Windows 桌面左栏打开「工作区设置」，在「插件管理」查看组件。Obsidian 用「设置 → 第三方插件」。 |
+| 程序源码 | 对照同版源代码包中的 `BUILD.json` 和 `Core/`。 |
 | 安装登记 | 用户目录下的 `.paos/installation.json`。自定位置读 `PAOS_INSTALLATION_FILE`。 |
 | 方法库登记 | 安装描述中的 `library_roots_config` |
 | 安装数据与 Registry | 安装描述中的 `data_root` |
@@ -27,6 +27,15 @@ $paos = "$HOME\.paos\bin\paos.cmd"
 & $paos install detect  # 登记项目、工位和客户端
 & $paos health          # 检查本机资料和运行入口
 ```
+
+## 评估本机变更库占用
+
+```powershell
+# 只估算可释放的旧稿空间。此命令不会修改数据库
+& $paos data prune-versions --keep-stages --dry-run
+```
+
+普通保存留下的旧正文和已交付的版本用途不同。先看估算结果和保留范围。需要清理时由维护人按实际授权处理，保留仍在使用的正文、交付记录和阅读位置。
 
 ## 遇到问题找谁
 

@@ -1,3 +1,4 @@
+(function(){
 function keyboardCat(id) {
  const variant=Number(id.replace(/\D/g,''))%3;
  const base='#171717', paper='#fdfdfd', silver='#b4b4b4', shadow='#747474';
@@ -56,4 +57,6 @@ function keyboardCat(id) {
  }
  return svg+'</svg>';
 }
-module.exports=keyboardCat
+if(typeof module==='object')module.exports=keyboardCat
+else window.Paoe.cat=keyboardCat
+})()

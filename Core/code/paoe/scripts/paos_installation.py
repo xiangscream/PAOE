@@ -6,6 +6,8 @@ contract rather than guessed from the current working directory.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import re
@@ -13,7 +15,37 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from paos_workstation import posix_windows_drive_locator
+# 显式 Windows 盘符绝对路径映射：仅在 POSIX/WSL 侧把带盘符的绝对路径
+# 转成 `/mnt/<drive>/...`，映射后仍按真实存在性检查。不做模糊搜索、
+# 按文件名猜测或静默忽略。
+_DRIVE_PARTS = re.compile(r"^([A-Za-z]):[/\\](.*)$", re.DOTALL)
+# wsl.localhost UNC：\\wsl.localhost\<distro>\... —— 仅当与本机 WSL_DISTRO_NAME
+# 相同时明确映射到其后的 WSL 路径；不同 distro/其他 UNC 原样返回（真实失败）。
+_WSL_UNC_RE = re.compile(
+    r"^(?:\\\\wsl\.localhost\\|//wsl\.localhost/)([^\\/]+)[/\\](.*)$", re.IGNORECASE
+)
+
+def posix_windows_drive_locator(locator: str) -> str:
+    """POSIX/WSL 下的显式路径映射：Windows 盘符 → /mnt/<drive>；
+    wsl.localhost UNC 同 distro → 其后 WSL 路径；Windows 原生 UNC 原样；
+    不同 distro/其他 UNC 原样返回（真实失败，不猜）。"""
+    if os.name == "nt":
+        return locator
+    text = locator.strip()
+    unc = _WSL_UNC_RE.match(text)
+    if unc:
+        distro = unc.group(1)
+        if os.environ.get("WSL_DISTRO_NAME") == distro:
+            rest = unc.group(2).replace("\\", "/")
+            return "/" + rest
+        return locator
+    match = _DRIVE_PARTS.match(text)
+    if not match:
+        return locator
+    drive = match.group(1).lower()
+    rest = match.group(2).replace("\\", "/")
+    rest = re.sub(r"/{2,}", "/", rest).lstrip("/")
+    return f"/mnt/{drive}/{rest}"
 
 INSTALLATION_SCHEMA = "paos-installation/v1"
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -31,8 +63,25 @@ class InstallationProblem(RuntimeError):
         self.details = dict(details or {})
 
 
+_request_profile = ContextVar("paos_request_profile", default=None)
+
+
+@contextmanager
+def selected_installation(path: Path):
+    """Scope nested helpers to one HTTP request without mutating os.environ.
+
+    The same Python process can host both a trial workspace and a read-only
+    view. Old CLI callers outside this scope keep their explicit/env priority.
+    """
+    token = _request_profile.set(path)
+    try:
+        yield
+    finally:
+        _request_profile.reset(token)
+
+
 def resolve_installation_path(explicit: str | None = None) -> Path:
-    raw = explicit or os.environ.get("PAOS_INSTALLATION_FILE")
+    raw = explicit or _request_profile.get() or os.environ.get("PAOS_INSTALLATION_FILE")
     if not raw:
         return Path.home() / ".paos" / "installation.json"
     return Path(posix_windows_drive_locator(str(raw))).expanduser()
@@ -43,6 +92,11 @@ def resolve_library_roots_path(
     installation: dict[str, Any] | None = None,
     explicit: str | None = None,
 ) -> Path:
+    if not explicit and (profile := _request_profile.get()):
+        descriptor = installation or load_installation_descriptor(profile)
+        explicit = descriptor.get("library_roots_config")
+        if not explicit:
+            raise InstallationProblem("library_roots_not_registered", "该工作区尚未登记方法库")
     raw = (
         explicit
         or os.environ.get("PAOS_LIBRARY_ROOTS_CONFIG")

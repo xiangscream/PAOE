@@ -87,6 +87,31 @@ class SystemReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.scan_machine_paths('PROJECTS.md',b'1999-s001')
 
+        # The real portrait contains a random drive prefix inside compressed pixels.
+        portrait = 'Core/obsidian/system-board/host/portraits/CAT-024.webp'
+        image = (ROOT/portrait).read_bytes()
+        release.scan_machine_paths(portrait, image)
+        path = b'Z:' + b'/private/note.txt'
+        metadata = b'XMP ' + len(path).to_bytes(4, 'little') + path + b'\0' * (len(path) % 2)
+        body = image[8:] + metadata
+        with self.assertRaises(ValueError):
+            release.scan_machine_paths(portrait, b'RIFF' + len(body).to_bytes(4, 'little') + body)
+        with self.assertRaises(ValueError):
+            release.scan_machine_paths(portrait, path)
+
+        # The keyboard background reproduces the same failure in PNG IDAT.
+        # A path in text after the pixels must still be reported.
+        import zlib
+        keyboard = 'Core/obsidian/system-board/host/bongo/background.png'
+        png = (ROOT/keyboard).read_bytes()
+        release.scan_machine_paths(keyboard, png)
+        comment = b'tEXtSource\0' + path
+        chunk = (len(comment) - 4).to_bytes(4, 'big') + comment + zlib.crc32(comment).to_bytes(4, 'big')
+        with self.assertRaises(ValueError):
+            release.scan_machine_paths(keyboard, png[:-12] + chunk + png[-12:])
+        with self.assertRaises(ValueError):
+            release.scan_machine_paths(keyboard, path)
+
     def test_output_inside_checkout_is_rejected(self):
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'build','--ref','HEAD',
                       '--output',str(ROOT/'must-not-be-created')],ok=False)

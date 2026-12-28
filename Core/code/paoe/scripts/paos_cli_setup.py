@@ -94,6 +94,8 @@ def execute_workstation(
                 error_code="workstation_protocols_root_retired",
             )
         prepare = getattr(args, "prepare_project", False)
+        if getattr(args, "project_title", ""):
+            project["title"] = args.project_title
         role = getattr(args, "role", None)
         if role is not None and not prepare:
             raise CliError("--role 需与 --prepare-project 一起使用", error_code="role_requires_project")

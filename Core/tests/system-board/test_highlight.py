@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from vault_fixture import board_assets, canvas_host
 
 CORE = Path(__file__).resolve().parents[2]
 BOARD = Path(os.environ.get('BOARD_PLUGIN',CORE / 'obsidian/system-board'))
@@ -88,7 +89,7 @@ class HighlightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             host = Path(tmp) / 'highlight.html'
             host.write_text('<!doctype html><body style="margin:0"><div id="root" style="height:100vh"></div></body>', encoding='utf8')
-            files = {f.name: f.read_text(encoding='utf8') for f in BOARD.iterdir() if f.suffix in ('.js', '.css')}
+            files = board_assets(BOARD)
             # Parse the host-side watcher/reader source even though Obsidian supplies its runtime.
             main_script = files['main.js']
             layout_state = {k: dict(v) for k, v in SNAP['layout'].items()}
@@ -123,17 +124,16 @@ class HighlightTests(unittest.TestCase):
                     parsed = page.evaluate("src=>{try{new Function('require','module','exports',src);return true}catch(e){return e.message}}", main_script)
                     self.assertIs(parsed, True, parsed)
                     page.expose_function('ask', ask)
-                    page.evaluate("""({files,snap})=>{
-                       const load=name=>{const mod={};Function('module',files[name])(mod);return mod.exports}
+                    canvas_host(page,files)
+                    page.evaluate("""async snap=>{
                        const shadow=document.querySelector('#root').attachShadow({mode:'open'})
-                       const style=document.createElement('style');style.textContent=files['style.css']+files['card.css'];shadow.append(style)
                        window.shadow=shadow;window.cleared=0
                        const cat=()=>'<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#ddd"/></svg>'
-                       window.board=load('canvas.js')(shadow,{cat,annotate:null,ask:window.ask,legacy:localStorage,
+                       window.board=await mountForTest(shadow,{ask:window.ask,drafts:localStorage,
                          methods:()=>({methods:async()=>[]}),refresh:()=>{},
-                         highlightClear:()=>{window.cleared++}})
+                         highlightClear:()=>{window.cleared++}},{cat})
                        board.update(snap)
-                    }""", {'files': files, 'snap': SNAP})
+                    }""", SNAP)
                     page.wait_for_timeout(350)
 
                     def signal_state():
@@ -259,8 +259,7 @@ class HighlightTests(unittest.TestCase):
                     browser.close()
 
     def test_main_reads_highlight_from_directory_events(self):
-        main_script = (BOARD / 'main.js').read_text(encoding='utf8')
-        worker_script = (BOARD / 'worker.js').read_text(encoding='utf8')
+        assets = board_assets(BOARD)
         with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             host = Path(tmp) / 'main.html'
             host.write_text('<!doctype html><body></body>', encoding='utf8')
@@ -268,7 +267,9 @@ class HighlightTests(unittest.TestCase):
             try:
                 page = browser.new_page()
                 page.goto(host.as_uri())
-                result = page.evaluate("""async ([mainScript,workerScript])=>{
+                result = page.evaluate("""async assets=>{
+                  const packageRoot='/vault/.obsidian/plugins/system-board/'
+                  const mainScript=assets['main.js'], workerScript=assets['worker.js']
                   const files={},pending={}
                   const highlightFile='/B/data/runtime/system-board/highlight.json'
                   let highlight=JSON.stringify({nodes:['S901'],note:'初次打开'})
@@ -286,7 +287,16 @@ class HighlightTests(unittest.TestCase):
                       return {on(){},close(){w.closed=true}}
                     },
                     existsSync(dir){return dir!=='/B/data/contact'||hasContactDir},
+                    readdirSync(dir){
+                      if(dir!==packageRoot+'skins')throw Error(dir)
+                      return [{name:'swiss-light',isDirectory:()=>true}]
+                    },
                     readFileSync(file){
+                      if(file.startsWith(packageRoot)){
+                        const key=file.slice(packageRoot.length)
+                        if(!(key in assets))throw Error('missing asset '+key)
+                        return assets[key]
+                      }
                       if(file===highlightFile){
                         if(highlight===null)throw Object.assign(Error('ENOENT'),{code:'ENOENT'})
                         return highlight
@@ -305,6 +315,7 @@ class HighlightTests(unittest.TestCase):
                   const path={
                     resolve:value=>value,
                     join:(...parts)=>parts.join('/').replace(/\\/+/g,'/'),
+                    extname:file=>file.slice(file.lastIndexOf('.')),
                     basename:file=>file.split('/').pop(),
                     dirname:file=>file.slice(0,file.lastIndexOf('/'))||'.'
                   }
@@ -373,6 +384,13 @@ class HighlightTests(unittest.TestCase):
                     if(base==='opinion.js')return ()=>{}
                     if(base==='open.js')return ()=>({})
                     if(name==='/vault/.obsidian/plugins/system-board/methods.mjs')return {registeredTools:install=>install}
+                    if(name.startsWith(packageRoot)){
+                      const key=name.slice(packageRoot.length)
+                      if(!(key in assets))throw Error('missing module '+key)
+                      const module={exports:{}}
+                      new Function('require','module','exports',assets[key])(fakeRequire,module,module.exports)
+                      return module.exports
+                    }
                     throw Error('unexpected require '+name)
                   }
                   window.process={pid:4242}
@@ -385,15 +403,16 @@ class HighlightTests(unittest.TestCase):
                   new Function('require','module','exports',mainScript)(fakeRequire,mod,mod.exports)
                   const PluginClass=mod.exports
                   const plugin=new PluginClass()
+                  const app={vault:{adapter:{getBasePath:()=>'/vault'},configDir:'.obsidian'}}
+                  plugin.app=app
+                  plugin.manifest={dir:'.obsidian/plugins/system-board'}
                   plugin.onload()
                   const contentEl=document.createElement('div')
                   contentEl.style.width='800px';contentEl.style.height='600px'
                   contentEl.createDiv=()=>{const d=document.createElement('div');contentEl.append(d);return d}
                   document.body.append(contentEl)
-                  const app={vault:{adapter:{getBasePath:()=>'/vault'},configDir:'.obsidian'}}
                   const view=plugin.factory({app,contentEl})
                   const boardLeaf={view},notes=[],active=[]
-                  plugin.app=app
                   app.workspace={
                     on(name,fn){if(name==='paoe:core')connect=fn},
                     trigger(name,fn){if(name==='paoe:request'&&connect)fn({...core,vault:'/other'})},
@@ -468,7 +487,7 @@ class HighlightTests(unittest.TestCase):
                   report.closedWatchers=watchers.every(w=>w.closed)
                   contentEl.remove()
                   return report
-                }""", [main_script, worker_script])
+                }""", assets)
                 self.assertEqual(result['initialUpdates'], 1, result)
                 self.assertEqual(result['localMethods'], ['/B/install.json']*2)
                 self.assertIn('未启用',result['offline'])

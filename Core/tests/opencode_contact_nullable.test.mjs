@@ -45,3 +45,54 @@ test('native execution pairs survive fast endings, interruption and model failur
     assert.deepEqual(calls[i + 1], [target, 'ses_ok', i === 0 ? 'sleeping' : 'ended_error', calls[i][3], 'opencode'])
   }
 })
+
+test('a fresh OpenCode input polls Mint independently of the cached frame, tools do not', async t => {
+  const { default: plugin } = await import('../code/paoe/adapters/opencode/index.mjs')
+  const { PaosCore } = await import('../code/paoe/adapters/dsh/paos-core.mjs')
+  const { mkdtemp, rm, readFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const data = await mkdtemp(join(tmpdir(),'paoe-oc-original-'))
+  t.after(() => rm(data,{recursive:true,force:true}))
+  const hooks = new Map(), calls = []
+  const ctx = {
+    options: { installation: join(data,'installation.json'), sessions: { ses_ok: target } },
+    storage: { get: async () => null },
+    session: { hook: async (type,fn) => { hooks.set(type,fn); return { dispose() {} } } },
+    event: { async *subscribe() {} },
+  }
+  t.mock.method(PaosCore.prototype, 'descriptor', async () => ({data_root:data}))
+  t.mock.method(PaosCore.prototype, 'currentVersion', async () => 'same')
+  let count=0, stopped=false
+  t.mock.method(PaosCore.prototype, 'cli', async args => {
+    calls.push(args)
+    if (args[0] === 'wake') return {...base, stop_file: join(data,'STOP'), stop_present:stopped}
+    if (args[0] === 'context') return {schema:'paoe-context/v1',home_id:target.home,task_id:'T1',
+      documents:[{kind:'current',path:'TODO.md',body:'same TODO',version:'same'}]}
+    assert.deepEqual(args.slice(0,7), ['mint','shared-turn',target.home,'--runtime','opencode','--session','ses_ok'])
+    if (args.includes('--shown')) return {ok:true}
+    count++
+    return {home:target.home,text:'MARKER_'+count,points:[['T1','previous','to'+count]]}
+  })
+  t.mock.method(PaosCore.prototype,'stopped',async () => stopped)
+  const dispose = await plugin.setup(ctx)
+  t.after(dispose)
+  const check = async (id,system=[]) => {
+    await hooks.get('context')({sessionID:'ses_ok',system,messages:[{role:'user',id}]})
+    return system[0]?.text
+  }
+  assert.match(await check('first'), /MARKER_1/)
+  assert.doesNotMatch(await check('first'), /MARKER_/)
+  assert.equal(count,1)
+  assert.match(await check('second'), /MARKER_2/)
+  assert.equal(calls.filter(a=>a[0]==='context').length,1)
+  assert.equal(calls.filter(a=>a.includes('--shown')).length,2)
+  await assert.rejects(check('third',{push(){},includes(){return false}}),/missing/)
+  assert.equal(calls.filter(a=>a.includes('--shown')).length,2)
+  assert.match(await check('third'), /MARKER_4/)
+  stopped=true
+  assert.equal(await check('fourth'), undefined)
+  assert.equal(count,4)
+  const log=await readFile(join(data,'runtime/opencode-context',target.home,'events.jsonl'),'utf8')
+  assert.doesNotMatch(log,/MARKER_/)
+})

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import json
 import os
 
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 from wakeup_native.codex_app_tools import CodexCallerOutOfProcessTree, CodexDesktop, CodexTargetPipeRuntime
 from wakeup_native.diagnostics import exception_fields, transport_fields
 from wakeup_native.process_identity import valid_identity

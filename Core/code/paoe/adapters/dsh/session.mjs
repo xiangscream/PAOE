@@ -115,15 +115,17 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     if (sameFrame(last, s.frame)) s.framePending = false
   }
 
-  async function readTurn(s, signal) {
+  async function readTurn(s, signal, newTurn) {
     const phase = await core.phase(s.target, 'turn', signal)
     const current = phase.documents.find(doc => doc.kind === 'current')
     if (!current) throw new Error('PAOE did not return the current Home TODO')
     const guidance = phase.documents.filter(doc => doc.kind === 'work_guidance')
     const facts = phase.documents.filter(doc => doc.kind !== 'work_guidance')
-    s.work = { full: s.frame, path: current.path, version: current.version, task: phase.task_id, frames: [
+    const shared = newTurn ? await core.sharedTurn(s.target, s.agent.session.id, 'dsh', signal) : undefined
+    s.work = { full: s.frame, path: current.path, version: current.version, task: phase.task_id, shared, frames: [
       turnFrame(facts, 'paoe-turn', s.target, createUserMessage, {
-        authority: [phase.authority, 'DSH 已自动登记本轮活跃，正常结束时自动登记休眠。请勿重复手动登记。'].filter(Boolean).join('\n'),
+        authority: [phase.authority, 'DSH 已自动登记本轮活跃，正常结束时自动登记休眠。请勿重复手动登记。',
+          shared?.text].filter(Boolean).join('\n'),
       }),
       ...guidance.map(doc => turnFrame([doc], 'paoe-guidance', s.target, createUserMessage, {
         locator: doc.section ? doc.path + '#' + doc.section : doc.path,
@@ -192,7 +194,7 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     await prepareFrame(s, history, signal)
     if (newTurn || s.work?.full !== s.frame || await core.currentVersion(s.work.path) !== s.work.version) {
       s.blocked = true
-      await readTurn(s, signal)
+      await readTurn(s, signal, newTurn)
     }
     signal.throwIfAborted()
     const additions = []
@@ -229,7 +231,8 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     // DSH deep-freezes this exact loop request before dispatch. Read it without rewriting it.
     const frame = request.messages.findLast(message => message.source?.kind === 'paoe-context' && message.source.home === s.target.home)
     const missing = s.inputs.filter(message => !hasInput(request.messages, message)).map(message => message.id)
-    const missingTurn = s.work.frames.filter(part => !sameFrame(latestFrame(request.messages, part), part))
+    const checked = s.work
+    const missingTurn = checked.frames.filter(part => !sameFrame(latestFrame(request.messages, part), part))
     if (!sameFrame(frame, s.frame) || missing.length || missingTurn.length) {
       s.blocked = true
       await observe(s, 'request_missing_originals', { checkpoint: 'DSH llm/stream', missingInputIds: missing,
@@ -263,6 +266,13 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
     }
     s.blocked = false
     await observe(s, 'request_checked', basis)
+    // Do not acknowledge a newer frame if the session changed during model
+    // or capacity checks for this one.
+    if (checked.shared) {
+      request.signal?.throwIfAborted()
+      await checked.shared.confirm(request.signal)
+      checked.shared = undefined
+    }
     yield* next()
   })
 

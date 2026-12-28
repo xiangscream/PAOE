@@ -1,0 +1,28 @@
+{
+  "schema": "paoe-skin/v1",
+  "id": "swiss-light",
+  "name": "极简纸白",
+  "order": 1,
+  "mode": "light",
+  "tokens": "tokens.css",
+  "surfaces": {
+    "canvasPattern": "assets/dot-grid.svg",
+    "cardTexture": null,
+    "panelTexture": null,
+    "nodeBorder": null,
+    "statusIcon": null
+  },
+  "avatars": {
+    "strategy": "staff-catalog",
+    "variants": [],
+    "samples": [
+      "assets/avatar-0.svg",
+      "assets/avatar-1.svg",
+      "assets/avatar-2.svg"
+    ]
+  },
+  "wires": {
+    "agentWidth": 2.5,
+    "workWidth": 1.25
+  }
+}

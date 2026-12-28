@@ -123,6 +123,59 @@ class GlobalInstallTests(unittest.TestCase):
         self.assertEqual(candidate['hooks']['Stop'], current['hooks']['Stop'])
         install.apply(self.packet)
 
+    def test_nested_legacy_packet_with_unquoted_receiver_and_removed_stop(self):
+        # Model the retained pre-python-field packet chain and today's live
+        # configuration without touching a real installation or its trust state.
+        first = self.base.packet
+        plan = json.loads((first / 'plan.json').read_bytes())
+        plan.pop('python', None)
+        original = json.loads((first / 'original.json').read_bytes())
+        prior = json.loads((first / 'candidate.json').read_bytes())
+        for event in ('SessionStart', 'UserPromptSubmit'):
+            command = original['hooks'][event][0]['hooks'][0]['command']
+            unquoted = command.replace('"', '')
+            if ' ' in str(sys.executable) or ' ' in str(install.ROUTER.parent):
+                self.skipTest('Unquoted legacy contract requires paths without spaces')
+            original['hooks'][event][0]['hooks'][0]['command'] = unquoted
+            prior['hooks'][event][0]['hooks'][0]['command'] = unquoted
+        (first / 'plan.json').write_bytes(install.encode(plan))
+        (first / 'original.json').write_bytes(install.encode(original))
+        (first / 'candidate.json').write_bytes(install.encode(prior))
+
+        thirteen = self.sessions + ['historical-13']
+        nested = self.root / 'nested-legacy'
+        nested.mkdir()
+        nested_candidate = install.build(prior, thirteen, self.fixture.install,
+                                         upgrade_from=first, legacy_stop=True)
+        nested_plan = dict(plan, sessions=thirteen, upgrade_from=str(first))
+        (nested / 'original.json').write_bytes(install.encode(prior))
+        (nested / 'candidate.json').write_bytes(install.encode(nested_candidate))
+        (nested / 'plan.json').write_bytes(install.encode(nested_plan))
+
+        live = copy.deepcopy(nested_candidate)
+        live['hooks']['Stop'].pop(plan['managed_slots']['Stop'])
+        before = install.encode(live)
+        self.base.hooks.write_bytes(before)
+        fifteen = thirteen + ['added-s064', 'added-s077']
+        install.prepare(self.base.hooks, self.packet, fifteen, self.fixture.install,
+                        upgrade_from=nested)
+        candidate = json.loads((self.packet / 'candidate.json').read_bytes())
+        for event in ('SessionStart', 'UserPromptSubmit'):
+            self.assertEqual(candidate['hooks'][event][0], live['hooks'][event][0])
+            self.assertEqual(len(candidate['hooks'][event]), 2)
+            self.assertEqual(candidate['hooks'][event][1]['hooks'][0]['command'].count('--session '), 15)
+        self.assertEqual(candidate['hooks']['Stop'], live['hooks']['Stop'])
+        self.assertEqual(self.base.hooks.read_bytes(), before)
+        install.apply(self.packet)
+        install.apply(self.packet, restore=True)
+        self.assertEqual(self.base.hooks.read_bytes(), before)
+
+        # A tampered saved selected command remains a conflict, not a fallback.
+        nested_candidate['hooks']['SessionStart'][1]['hooks'][0]['timeout'] = 99
+        (nested / 'candidate.json').write_bytes(install.encode(nested_candidate))
+        with self.assertRaisesRegex(ValueError, 'Previous candidate'):
+            install.previous_slots(nested)
+
     def test_public_cli_accepts_twelve_sessions_and_retained_packet(self):
         command = [sys.executable, '-X', 'utf8', str(install.ROUTER.with_name('paos_codex_hook_install.py')),
                    'prepare', '--hooks-file', str(self.base.hooks), '--packet', str(self.packet),

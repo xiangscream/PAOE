@@ -18,7 +18,7 @@ class BusyWriter(TimeoutError):
 
 @contextlib.contextmanager
 def edit_file(path: Path, *, timeout: float = 10.0) -> Iterator[None]:
-    """同一原件只让并发的读改写等待，普通读取和追加不走这里。"""
+    """同一原件的替换与参与保护的追加共用这把锁，普通读取不等待。"""
     parent = Path(path).parent
     parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":

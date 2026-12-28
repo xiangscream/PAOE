@@ -8,7 +8,7 @@ from markdown_it import MarkdownIt
 
 core=Path(__file__).resolve().parents[2]
 board=Path(os.environ.get('BOARD_PLUGIN',core/'obsidian/system-board')).resolve()
-from vault_fixture import fixture,member as write_member,save
+from vault_fixture import board_assets,canvas_host,fixture,member as write_member,save
 sys.path.insert(0,str(board))
 
 def capture(page,name):
@@ -85,21 +85,20 @@ def run(root,browser):
     # plain CommonMark. The shipped plugin uses the desktop renderer.
     parser = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable('table')
     p.expose_function('markup', parser.render)
-    files={f.name:f.read_text(encoding='utf8') for f in board.iterdir() if f.suffix in ('.js','.css')}
+    files=board_assets(board)
     snap=reader.snapshot()
-    p.evaluate("""({files,snap})=>{
-       const load=name=>{const mod={};Function('module',files[name])(mod);return mod.exports}
+    canvas_host(p,files)
+    p.evaluate("""async snap=>{
        const shadow=document.querySelector('#root').attachShadow({mode:'open'})
-       const style=document.createElement('style');style.textContent=files['style.css']+files['card.css'];shadow.append(style)
        window.opened=[]
        const open=load('open.js')({openExternal:async url=>opened.push(url)})
-       window.board=load('canvas.js')(shadow,{open,read:load('reading.js'),
+       window.board=await mountForTest(shadow,{open,ask:window.ask,
          renderMarkdown:async(text,el)=>{el.innerHTML=await window.markup(text)},
-         cat:load('cat.js'),annotate:load('opinion.js'),ask:window.ask,
          requireCat:()=>{if(window.offline)throw Error('CAT 未启用')},
-         legacy:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})})
+         drafts:localStorage,methods:()=>({methods:async()=>[{title:"示例技能",path:"example.md",original:async()=>"参考内容"}]})},
+         {cat:load('cat.js'),opinion:load('opinion.js'),read:load('reading.js')})
        board.update(snap)
-    }""",dict(files=files,snap=snap))
+    }""",snap)
     card=p.locator('[data-node="work:2101/Works/topic.md"]')
     expect(card).to_have_count(1)
     expect(card).to_contain_text('S901 · S902 · S911')
@@ -382,6 +381,11 @@ def run(root,browser):
     expect(selection).to_have_count(1)
     assert scene.evaluate('s=>s.style.transform')==view
     member.click(position=dict(x=16,y=20),modifiers=['Control'])
+    # The pan above intentionally centered one member. The work can now be
+    # beyond the clipped edge of the stage. Reframe before testing the title.
+    stage.focus()
+    p.keyboard.press('f')
+    view=scene.evaluate('s=>s.style.transform')
     card.get_by_text('topic.md ↗',exact=True).click()
     expect(box).to_have_value('保留一段草稿')
     p.get_by_text('System 画板',exact=True).click()
@@ -453,26 +457,19 @@ def run(root,browser):
     expect(p.locator('.panel')).to_contain_text('已在原房间读到第 4 条')
     assert reminders==[False,True,False]
     p.get_by_text('关闭',exact=True).click()
-    # Legacy items are still readable with no project UI installed.
-    p.evaluate("""()=>{
-        localStorage.setItem('poe.cat.draft.old-room','未发的讨论')
-        localStorage.setItem('poe.collab.2101','原协作草稿')
-        localStorage.setItem('paoe-board-readonly:2101:receipts:old','旧单回执')
-    }""")
-    save(root/'项目 2101/.obsidian/plugins/paoe-board-readonly/data.json',{'publications':'Works/show'})
-    p.get_by_text('旧版记录',exact=True).click()
-    p.get_by_text('CAT 草稿 · old-room',exact=True).click()
-    expect(p.get_by_text('未发的讨论',exact=True)).to_be_visible()
-    p.get_by_text('2101',exact=True).click()
-    for key,body in [('poe.collab.2101','原协作草稿'),('paoe-board-readonly:2101:receipts:old','旧单回执')]:
-        p.get_by_text(key,exact=True).click()
-        expect(p.get_by_text(body,exact=True)).to_be_visible()
-    p.get_by_text('查看历史展示',exact=True).first.click()
-    expect(p.locator('.panel')).to_contain_text('范围待核')
-    assert len(messages)==4
-    print('PASS CAT opt-in only, legacy draft, collaboration, receipt and historical publication')
-    # The author's two results used to share the center of the teammate link.
+    # Retiring the old reader must not import or erase its original records.
+    records={'poe.cat.draft.old-room':'未发的讨论','poe.collab.2101':'原协作草稿',
+             'paoe-board-readonly:2101:receipts:old':'旧单回执'}
+    p.evaluate('rows=>Object.entries(rows).forEach(([k,v])=>localStorage.setItem(k,v))',records)
+    expect(p.get_by_text('旧版记录',exact=True)).to_have_count(0)
+    p.get_by_text('成员',exact=True).click()
+    expect(p.locator('.member-row').first).to_be_visible()
     p.get_by_text('关闭',exact=True).click()
+    for key,value in records.items():
+        assert p.evaluate('k=>localStorage.getItem(k)',key)==value
+    assert len(messages)==4
+    print('PASS CAT opt-in only, retired control absent, previous records unchanged')
+    # The author's two results used to share the center of the teammate link.
     person.locator('button[aria-expanded=true]').click()
     by_id={a['id']:a for a in snap['people']}
     lead,peer=by_id['S901'],by_id['S902']
@@ -527,10 +524,10 @@ def run(root,browser):
       const view={body:document.createElement('div')};host.append(view.body)
       const el=(tag,cls='',text='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e}
       const button=(text,fn,cls='')=>{const e=el('button',cls,text);e.onclick=async ev=>{ev.stopPropagation();await fn(ev)};return e}
-      const store={},legacy={getItem:k=>store[k]??null,setItem:(k,v)=>store[k]=String(v),removeItem:k=>delete store[k]}
+      const store={},drafts={getItem:k=>store[k]??null,setItem:(k,v)=>store[k]=String(v),removeItem:k=>delete store[k]}
       let recorded=0;const requests=[]
       const api={
-        legacy,
+        drafts,
         ask:async(op,value)=>{
           if(op==='history')return []
           if(op==='feedback'){requests.push(value);return {id:value.id,deliveries:[]}}

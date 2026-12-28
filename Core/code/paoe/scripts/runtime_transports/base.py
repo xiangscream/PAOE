@@ -12,14 +12,14 @@ import hashlib
 import json
 import os
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 from wakeup_native.diagnostics import transport_fields
 
 Target = dict[str, Any]
@@ -77,22 +77,39 @@ def check_stop(target: Mapping[str, Any]) -> None:
 
 @contextmanager
 def native_lock(target: Mapping[str, Any]) -> Iterator[None]:
-    # OS locks release on process exit. The empty file is not an attempt record.
+    """Serialize one native target without creating per-session files on Windows.
+
+    The last handle disappears on process exit. Existing Windows receivers
+    may still hold the earlier byte lock; honor that file without creating
+    it, appending a byte, changing its timestamp or removing it.
+    """
     origin = "" if target["runtime"] == "codex" else target.get("base_url", "")
     key = json.dumps([target["runtime"], origin, target["session_id"]])
-    path = Path.home() / ".paos" / "runtime-injection" / "locks" / hashlib.sha256(key.encode()).hexdigest()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as stream:
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    path = Path.home() / ".paos" / "runtime-injection" / "locks" / digest
+    with ExitStack() as held:
         if os.name == "nt":
+            import ctypes
             import msvcrt
-            if path.stat().st_size == 0:
-                stream.write(b"\0")
-                stream.flush()
-            stream.seek(0)
+            from paos_content_watch_win32 import api
+            kernel = api()
+            handle = kernel.CreateEventW(None, True, False, "Local\\PAOE.native." + digest)
+            error = ctypes.get_last_error()
+            if not handle:
+                raise ctypes.WinError(error)
+            held.callback(kernel.CloseHandle, handle)
+            if error == 183:  # ERROR_ALREADY_EXISTS, including same-thread reentry
+                raise InjectionError("Another native injection is in progress")
+            if not path.exists():
+                yield
+                return
+            stream = held.enter_context(path.open("rb"))
             acquire = lambda: msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
             release = lambda: msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
+            path.parent.mkdir(parents=True, exist_ok=True)
+            stream = held.enter_context(path.open("a+b"))
             acquire = lambda: fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             release = lambda: fcntl.flock(stream, fcntl.LOCK_UN)
         try:

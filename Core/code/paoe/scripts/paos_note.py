@@ -33,7 +33,10 @@ def _open_append(name: str, flags: int) -> int:
 def append(path: Path, block: str) -> None:
     """不同作者只追加自己的段落，正文连同锚点一次写出，不回写整篇。"""
     data = ("\n" + block.rstrip("\n") + "\n").encode("utf-8")
-    with open(path, "ab", buffering=0, opener=_open_append) as stream:
+    # A desktop replacement and this append must agree on the same pathname.
+    # Otherwise the append can land on the old handle after the rename.
+    from paos_local_writer import edit_file
+    with edit_file(path), open(path, "ab", buffering=0, opener=_open_append) as stream:
         if stream.write(data) != len(data):
             raise OSError(f"段落未写完整，请检查原件 · {path}")
 

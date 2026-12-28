@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from paos_workstation import posix_windows_drive_locator
+from paos_installation import posix_windows_drive_locator
 
 
 HOME_REF_SCHEMA = "paos-home-ref/v1"

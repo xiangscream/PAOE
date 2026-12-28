@@ -338,7 +338,7 @@ def execute_wake(
         from wakeup_native.codex_receiver import ReceiverError
 
         try:
-            message = prepare_current()
+            message = prepare_current(installation_path=installation_path)
         except (ReceiverError, InjectionError, KeyError) as problem:
             raise CliError(
                 str(problem),
