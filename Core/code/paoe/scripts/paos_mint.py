@@ -129,27 +129,6 @@ def filter_pending_points(db, home, tasks):
         task['checkpoints'] = [p for p in task['checkpoints'] if timer_key(task, p) in keys]
 
 
-def overdue_blocked_by_active(db, who, doc, tasks, presence, *, paused, stopped):
-    """A pending appointment that could be reviewed now except for a live turn."""
-    if paused or stopped or not presence or presence['state'] != 'active':
-        return False
-    now = datetime.now(timezone.utc)
-    available = {t['id'] for t in executable_tasks(doc)}
-    gates = {}
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='mint_time_gates'").fetchone():
-        gates = dict(db.execute("SELECT task,earliest FROM mint_time_gates WHERE home=?", (who,)))
-    for task in tasks:
-        if task['id'] in gates and datetime.fromisoformat(gates[task['id']]) > now:
-            continue
-        if any(ref.startswith('wait-for:') for ref in task['source_refs']):
-            continue
-        for point in task['checkpoints']:
-            if point['armed'] and datetime.fromisoformat(point['at']) <= now:
-                if task['id'] in available or (task['state'] == 'waiting' and point['on'] == 'manual'):
-                    return True
-    return False
-
-
 def _open_appointments(doc):
     """Copy fields used for the pending list; do not change the owner's TODO."""
     fields = ('id', 'title', 'state', 'waiting', 'checkpoints', 'notify_after')
@@ -170,7 +149,7 @@ def _open_appointments(doc):
 def reminder_status(installation, data, home, *, reminders):
     """Read one generation and its pending timers in a single journal snapshot.
 
-    For a plain presence query only a running turn can be blocking a timer.
+    Presence no longer blocks an appointment. Keep the status field for readers.
     Leave both delivery queues alone unless the caller asks for them.
     """
     from paos_presence import read_record, registered_target, bound_target
@@ -186,10 +165,8 @@ def reminder_status(installation, data, home, *, reminders):
             db.execute('BEGIN')
         presence = read_record(db, who, session) if session else None
         if not reminders:
-            result = dict(ok=True, home=who, **_sleep_status(db, who, session, presence),
-                          overdue_blocked_by_active=False)
-            if not presence or presence['state'] != 'active':
-                return result
+            return dict(ok=True, home=who, **_sleep_status(db, who, session, presence),
+                        overdue_blocked_by_active=False)
 
         stop = target.get('stop_file')
         stopped = bool(session and stop and Path(posix_windows_drive_locator(stop)).exists())
@@ -197,21 +174,11 @@ def reminder_status(installation, data, home, *, reminders):
             reason = (data / 'mint-paused' / who).read_text(encoding='utf-8')
         except FileNotFoundError:
             reason = None
-        try:
-            doc = home_todo(home)
-        except (OSError, TodoProblem, ValueError) as exc:
-            if reminders:
-                raise
-            # Losing a readable task list does not erase a recorded native turn.
-            return dict(result, overdue_blocked_by_active=None, overdue_error=str(exc))
+        doc = home_todo(home)
         tasks, focus = _open_appointments(doc)
         filter_pending_points(db, who, tasks)
-        overdue = overdue_blocked_by_active(db, who, doc, tasks, presence,
-                                            paused=reason is not None, stopped=stopped)
-        if not reminders:
-            return dict(result, overdue_blocked_by_active=overdue)
         return dict(ok=True, home=who, focus=focus, tasks=tasks, bound=bool(session),
-                    presence=presence, overdue_blocked_by_active=overdue,
+                    presence=presence, overdue_blocked_by_active=False,
                     mint_paused=reason, stopped=stopped,
                     deferred=deferred_ids(db, who), sleep_mail_pending=waiting_for(db, who))
 
@@ -638,7 +605,7 @@ class MintRunner:
         todos: dict[str, tuple[dict[str, Any] | None, Exception | None]] = {}
         presences: dict[str, tuple[dict[str, Any] | None, dict[str, Any] | None]] = {}
         paused: dict[str, bool] = {}
-        active_homes: set[str] = set()
+        failed_homes: set[str] = set()
         for target, key, source, task_id, cancelled, request_source in self.candidates(now):
             if only_home is not None and target != only_home:
                 continue
@@ -667,9 +634,9 @@ class MintRunner:
                 home = resolve_home_by_registry(target, installation_file=str(self.installation))
                 homes[target] = home
             is_paused = self._is_paused(target, paused)
-            # 活跃或异常结束时保留检查点，等后续正常休眠。宿主实际拒绝 busy 才会留下拒绝回执。
+            # 异常结束时保留检查点。宿主实际拒绝 busy 才会留下拒绝回执。
             if not (is_paused or cancelled):
-                if target in active_homes:
+                if target in failed_homes:
                     continue
                 if target not in presences:
                     try:
@@ -679,8 +646,8 @@ class MintRunner:
                     presence = read_presence(self.data, target, binding['session_id']) if binding else None
                     presences[target] = (binding, presence)
                 _, presence = presences[target]
-                if presence and presence['state'] in {'active', 'ended_error'}:
-                    active_homes.add(target)
+                if presence and presence['state'] == 'ended_error':
+                    failed_homes.add(target)
                     continue
             targets[target] = home
             fresh, error = self._todo_snapshot(home, todos)
@@ -838,15 +805,15 @@ class MintRunner:
 
         for target, points in groups.items():
             home = targets[target]
-            # Recheck after collection. Even a timer grouped with a sleep
-            # reminder must wait if a new turn has started or failed.
+            # Recheck after collection. A failed turn still holds automation.
+            # A new active turn invalidates only the sleep node below.
             try:
                 binding = bound_target(self.installation, home)
             except (ValueError, OSError, HomeProblem, AttentionServiceProblem, RegistryProblem):
                 binding = None  # Delivery reports a missing binding as before.
             if binding:
                 presence = read_presence(self.data, target, binding['session_id'])
-                if presence and presence['state'] in {'active', 'ended_error'}:
+                if presence and presence['state'] == 'ended_error':
                     defer_batch(self.data, target, points, sleep_nodes.get(target), self.observed)
                     continue
             if target in sleep_nodes:
@@ -899,7 +866,7 @@ class MintRunner:
              request_id: str = '', only_home: str | None = None) -> list[dict]:
         """检查最新责任和会话状态，按收件工位合并提醒，返回本次处理的回执。
 
-        活跃时正常预约留待后续扫描。暂停或任务不可执行时记录抑制原因。
+        到点直接提交，不等活跃标记变化。暂停或任务不可执行时记录抑制原因。
         投递前先占用本次尝试，中断后不能把结果未知当成未发送。
         """
         now = now or datetime.now(timezone.utc)

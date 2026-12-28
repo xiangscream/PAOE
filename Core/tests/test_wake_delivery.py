@@ -20,6 +20,12 @@ from runtime_injection import InjectionError, InjectionUncertain
 import test_history_archive as fixtures
 
 
+def old_queue(**extra):
+    """Seed a pre-upgrade ledger entry without contacting a real receiver."""
+    return patch("paos_wake_delivery._submit", return_value=dict(
+        state="deferred", reason="active", accepted=False, **extra))
+
+
 class WakeDeliveryTests(TestCase):
     def setUp(self):
         self.f = fixtures.HistoryArchiveTests()
@@ -73,7 +79,8 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         args = (self.f.data, self.home, self.session, self.session)
         report_native(*args, "active", "one")
-        held = self.send("held")["reminders"][0]
+        with old_queue():
+            held = self.send("held")["reminders"][0]
         self.assertEqual(held["state"], "deferred")
         report_native(*args, "ended_error", "one")
         view = self.f.call("mint", "presence-status", self.home, "--reminders")[1]
@@ -92,29 +99,28 @@ class WakeDeliveryTests(TestCase):
         report(self.f.data, self.home, self.session, self.session, "active")
         args = ("agent", "pointer", "--to", self.home, "--source-id", "room-one:m1",
                 "--seq", "1")
-        with patch("paos_wake_delivery.inject") as native:
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as native:
             first = self.f.call(*args)[1]
-            self.assertEqual(first["state"], "deferred")
+            self.assertEqual(first["state"], "submitted")
             self.assertEqual(self.f.call(*args)[1]["request_id"], first["request_id"])
-            native.assert_not_called()
+            native.assert_called_once()
         send = ("agent", "send", "3002", "--to", self.home, "--subject", "test", "--body", "input")
         with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as native:
-            silent = self.f.call(*send, "--message-id", "silent", "--silent")[1]
-            self.assertEqual(silent["reminders"], [])
-            default = self.f.call(*send, "--message-id", "targeted")[1]
-            self.assertEqual(default["reminders"][0]["state"], "deferred")
-            self.assertEqual(self.send("later")["reminders"][0]["state"], "deferred")
+            self.assertFalse(self.f.call(*send, "--message-id", "silent", "--silent")[1]["reminders"])
             native.assert_not_called()
-            for _ in range(2):
-                self.f.call(*send, "--message-id", "direct", "--remind-now")
-            native.assert_called_once()
+            for count, mode in enumerate(([], ["--remind"], ["--remind-now"]), 1):
+                args = (*send, "--message-id", f"letter-{count}", *mode)
+                self.assertEqual(self.f.call(*args)[1]["reminders"][0]["state"], "submitted")
+                self.f.call(*args)
+                self.assertEqual(native.call_count, count)
 
     def test_cat_reader_only_updates_its_queue_without_querying_mailboxes(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
-        for room in ("one", "other"):
-            self.f.call("agent", "pointer", "--to", self.home, "--source-id", room + ":m1", "--seq", "1")
-        self.send("ordinary")
+        with old_queue():
+            for room in ("one", "other"):
+                self.f.call("agent", "pointer", "--to", self.home, "--source-id", room + ":m1", "--seq", "1")
+            self.send("ordinary")
         view = {"ok": True, "messages": [{"id": "m1", "seq": 1, "recipients": [self.home]}]}
         with patch.object(paos.RestClient, "request", return_value=view), \
              patch("paos_inbox.exists", side_effect=AssertionError("CAT must not scan old mail")), \
@@ -138,9 +144,10 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         report(self.f.data, self.home, self.session, self.session, "active")
         (self.f.root / "numbers.json").write_text(json.dumps({self.home: "S902"}), encoding="utf8")
-        for mid in ("first", "second", "other"):
-            self.f.call("agent", "pointer", "--to", self.home, "--source-id", "room:" + mid,
-                        "--seq", "1")
+        with old_queue():
+            for mid in ("first", "second", "other"):
+                self.f.call("agent", "pointer", "--to", self.home, "--source-id", "room:" + mid,
+                            "--seq", "1")
         response = {"ok": True, "messages": [
             {"id": "first", "recipients": ["S902"]},
             {"id": "second", "recipients": [self.home]},
@@ -163,8 +170,9 @@ class WakeDeliveryTests(TestCase):
             return self.f.call("agent", "pointer", "--to", self.home, "--source-id", "room:" + mid,
                                "--seq", str(seq))[1]
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as wake:
-            self.assertEqual(point("one", 1)["state"], "deferred")
-            pending = point("three", 3)
+            with old_queue():
+                self.assertEqual(point("one", 1)["state"], "deferred")
+                pending = point("three", 3)
             with patch.object(paos.RestClient, "request", return_value={
                     "ok": True, "member": {"last_read_seq": 2, "read_mentions": ["one", "two"]}}):
                 self.f.call("cat", "progress", "room", "--home", self.home, "--read-to", "2")
@@ -198,12 +206,14 @@ class WakeDeliveryTests(TestCase):
         read(7, 30)
         self.assertEqual(read_deliveries(self.f.data, self.home), [])
         self.assertEqual(point(9)["reason"], "source_read")
-        self.assertEqual(point(6)["state"], "deferred")
+        with old_queue():
+            self.assertEqual(point(6)["state"], "deferred")
         read(5, 6)
         self.assertEqual(point(6)["reason"], "source_read")
         with changes_db(self.f.data) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM delivery_ledger").fetchone()[0], 2)
-        self.assertEqual(point(31)["state"], "deferred")
+        with old_queue():
+            self.assertEqual(point(31)["state"], "deferred")
         with patch.object(paos.RestClient, "request", return_value={
                 "ok": True, "member": {"last_read_seq": 31}}):
             result = self.f.call("cat", "progress", "room", "--home", self.home, "--read-to", "31")[1]
@@ -226,7 +236,8 @@ class WakeDeliveryTests(TestCase):
             return self.f.call("agent", "pointer", "--to", self.home, "--source-id", source,
                                "--location", address, *mode)[1]
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as native:
-            first = send("example", location)
+            with old_queue(location=location):
+                first = send("example", location)
             self.assertEqual(first["state"], "deferred")
             self.assertEqual(send("example", location)["request_id"], first["request_id"])
             native.assert_not_called()
@@ -466,7 +477,7 @@ class WakeDeliveryTests(TestCase):
             self.assertEqual(before, read_deliveries(self.f.data, self.home))
             send.assert_called_once()
 
-    def test_generic_retry_defers_during_active_turn(self):
+    def test_generic_retry_submits_during_active_turn(self):
         self.bind()
         mid = "normal-notice"
         self.bridge_mail(mid, sender="3002-s001")
@@ -474,11 +485,13 @@ class WakeDeliveryTests(TestCase):
             first = self.trigger_bridge(mid)
             self.assertEqual(first["state"], "not_submitted")
             report(self.f.data, self.home, self.session, self.session, "active")
+            send.side_effect = None
+            send.return_value = {"accepted": True}
             retry = self.trigger_bridge(mid)
-            self.assertEqual(retry["state"], "deferred")
+            self.assertEqual(retry["state"], "submitted")
             self.assertTrue(retry["retry"])
             self.assertEqual(self.trigger_bridge(mid)["request_id"], retry["request_id"])
-            send.assert_called_once()
+            self.assertEqual(send.call_count, 2)
 
     def test_bridge_changed_binding_stop_and_uncertain_do_not_retry(self):
         self.bind()
@@ -589,7 +602,7 @@ class WakeDeliveryTests(TestCase):
         todo = seat / "TODO.md"
         active = report(self.f.data, self.home, self.session, self.session, "active")
         todo.rename(seat / "previous.md")
-        with patch("paos_cli_wake.native_inject", side_effect=AssertionError("must not interrupt")):
+        with old_queue():
             self.send("new-message")
             self.send("new-message")
             self.send("already-read")
@@ -607,41 +620,38 @@ class WakeDeliveryTests(TestCase):
             "mail", "read", "3002", self.home, "new-message")[1]["markdown"])
         self.assertEqual(todo.read_text(encoding="utf-8"), "# Draft without task schema")
 
-    def test_active_mail_waits_for_sleep_and_resumes_once_without_copying_body(self):
+    def test_active_mail_submits_once_without_copying_body(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
-        with patch("paos_cli_wake.native_inject", side_effect=AssertionError("must not interrupt")):
-            self.send("deferred-note")
+        with patch("paos_cli_wake.native_inject", return_value={"accepted": True}) as sender:
+            self.send("active-note")
+            self.send("active-note")
+            sender.assert_called_once()
+            msg = sender.call_args.kwargs["message"]
+            self.assertIn("（原信：active-note）", msg.splitlines())
+            self.assertNotIn("Original business input", msg)
         pending, = read_deliveries(self.f.data, self.home)
-        self.assertEqual(pending["state"], "deferred")
+        self.assertEqual(pending["state"], "submitted")
         self.assertNotIn("Original business input", str(pending))
-        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as sender:
-            MintRunner(self.f.install).step()
-            sender.assert_not_called()
+        with patch("paos_wake_delivery.inject") as wake:
             report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
             MintRunner(self.f.install).step()
-            MintRunner(self.f.install).step()
-            calls = [c for c in sender.call_args_list if "deferred-note" in c.kwargs["message"]]
-            self.assertEqual(len(calls), 1)
-            self.assertIn("（原信：deferred-note）", calls[0].kwargs["message"].splitlines())
-            self.assertEqual(calls[0].kwargs["request_id"], pending["request_id"])
-            self.assertEqual(read_deliveries(self.f.data, self.home, request_id=pending["request_id"])[0]["state"],
-                             "submitted")
+            wake.assert_not_called()
 
-    def test_native_turn_releases_the_original_mail_once(self):
+    def test_legacy_queue_drains_during_active_turn_once(self):
         self.bind()
         def edge(state, key):
             self.f.call("mint", "presence", self.home, "--runtime", "opencode",
                         "--session", self.session, "--state", state, "--turn-id", key)
         edge("active", "work")
-        with patch("paos_cli_wake.native_inject", side_effect=AssertionError("must not interrupt")):
+        with old_queue():
             self.send("native-note")
         pending, = read_deliveries(self.f.data, self.home)
         self.assertEqual(pending["state"], "deferred")
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as sender:
             runner = MintRunner(self.f.install)
             runner.step()
-            sender.assert_not_called()
+            sender.assert_called_once()
             edge("sleeping", "work")
             runner.step()
             runner.step()
@@ -651,7 +661,8 @@ class WakeDeliveryTests(TestCase):
     def test_claimed_deferred_mail_is_not_replayed_on_sleep(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
-        self.send("already-read")
+        with old_queue():
+            self.send("already-read")
         self.f.call("mail", "claim", "3002", self.home, "already-read")
         report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
         with patch("paos_wake_delivery.inject", return_value={"accepted":True}) as sender:
@@ -664,7 +675,8 @@ class WakeDeliveryTests(TestCase):
         self.bind()
         for i,mid in enumerate(("deferred-unknown","deferred-retired")):
             active = report(self.f.data, self.home, self.session, self.session, "active")
-            self.send(mid)
+            with old_queue():
+                self.send(mid)
             if i:
                 self.bind("different-session")
             report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
@@ -676,7 +688,7 @@ class WakeDeliveryTests(TestCase):
             row = next(r for r in read_deliveries(self.f.data, self.home) if r["reminder_key"]=="mail:"+mid)
             self.assertEqual(row["reason"], "binding_changed" if i else "missing_acceptance")
 
-    def test_active_timer_survives_restart_and_does_not_interrupt(self):
+    def test_active_timer_submits_once_across_restart(self):
         self.bind()
         active = report(self.f.data, self.home, self.session, self.session, "active")
         path = self.f.vault / "Workstations" / self.home / "TODO.md"
@@ -688,13 +700,15 @@ class WakeDeliveryTests(TestCase):
         self.f.call("mint","arm",self.home,"--task","ONE","--id","point","--at",due.isoformat(),
                     "--source-ref","chapter.md")
         sender = Mock(return_value={"accepted":True})
-        self.assertEqual(MintRunner(self.f.install,wake=sender).step(due), [])
-        sender.assert_not_called()
+        MintRunner(self.f.install,wake=sender).step(due)
+        sender.assert_called_once()
         report(self.f.data, self.home, self.session, self.session, "sleeping", generation=active["generation"])
         MintRunner(self.f.install,wake=sender).step(due)
         MintRunner(self.f.install,wake=sender).step(due)
-        sender.assert_called_once()
-        self.assertIn("point",sender.call_args.args[2])
+        self.assertEqual(sender.call_count, 2)
+        self.assertIn("检查点 point。", sender.call_args_list[0].args[2])
+        self.assertNotIn("检查点 point。", sender.call_args.args[2])
+        self.assertIn("，休眠接续。", sender.call_args.args[2])
 
     def test_mint_merges_due_points_into_one_busy_attempt_and_preserves_todo(self):
         self.bind()

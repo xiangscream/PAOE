@@ -835,7 +835,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(before, {k: p.read_bytes() for k,p in self.paths.items()})
         self.view(ROOT,ok=False)
 
-    def test_active_target_gets_stage_once_after_sleep_not_on_another_session(self):
+    def test_active_target_gets_stage_once_before_sleep(self):
         from paos_task_links import lookup
         from paos_presence import report
         session = "active-chapter-review"
@@ -850,8 +850,8 @@ class LinkTests(unittest.TestCase):
                 artifacts=["proof.md"],intents=["proof.md"],result="ready",next_action="next",
                 waiting="",current=False)
         runner.changed(self.paths[B])
-        self.assertEqual(runner.step(), [])
-        self.wake.assert_not_called()
+        runner.step()
+        self.wake.assert_called_once()
         report(self.f.data, A, session, session, "sleeping", generation=active["generation"])
         runner.step()
         self.wake.assert_called_once()

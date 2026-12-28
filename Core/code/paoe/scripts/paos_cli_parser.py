@@ -359,7 +359,7 @@ def _add_project_attention(attention_sub: argparse._SubParsersAction) -> None:
     x.add_argument(
         "--activate",
         action="store_true",
-        help="登记提醒并请求原生投递，活跃时延后",
+        help="登记提醒并直接请求原生投递",
     )
     x.add_argument("--root")
 
@@ -549,7 +549,7 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
     x = agents.add_parser(
         "send",
         help=(
-            "定向信默认提醒，活跃时等休眠。广播默认静默，可用 --remind 提醒。"
+            "定向信入箱后默认直接提醒。广播默认静默，可用 --remind 提醒。"
         ),
         epilog=("Example: paos agent send 3002 --to S035 --sender-kind agent "
                 "--sender-id S032 --subject '安装协助' --body @request.md "
@@ -574,7 +574,7 @@ def _add_agent(sub: argparse._SubParsersAction) -> None:
     x.add_argument("--task", help="Link this Agent assignment to the sender's existing task")
     mode = x.add_mutually_exclusive_group()
     mode.add_argument("--silent", action="store_true", help="只入箱，不提醒。")
-    mode.add_argument("--remind", action="store_true", help="提醒一次，活跃时等本人休眠。")
+    mode.add_argument("--remind", action="store_true", help="直接提醒一次，不等休眠。")
     mode.add_argument("--remind-now", action="store_true", help="立即请求原生提醒，保留原号去重和 STOP。")
     x.add_argument("--root")
 
