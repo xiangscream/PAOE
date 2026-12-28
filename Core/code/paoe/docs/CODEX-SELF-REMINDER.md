@@ -160,3 +160,11 @@ An installed hook must be checked on its own host; source files and prior adopti
 Receiver behavior is exercised by the current source tests; historic Dashboard tests are not part of this checkout.
 
 准备Hook只核已知管道的OS宿主、作用域与已鉴权receiver的实际能力，不反向调用Desktop工具或读取线程状态；宿主正在等待Hook完成时，准备路径不能再等待同一宿主。原生线程可用性仍由正常一次提醒在发送阶段判断。
+
+## Windows 登录后首次开工
+
+安装负责人把已核的工位对象表放在安装数据根的 runtime-injection/codex-desktop/recovery.json 后启用。移走此文件即可停止后续批次。每一项以 Home ID 为键，固定 session、project、runtime、stop，分别取本人 Contact 的线程、项目号、接收器登记路径和 STOP 路径。安装级 rooter-001 的 project 为空串。名单由负责人审核，交接时撤下原工位。命令 python -B scripts/codex_login_check.py --roster <名单文件> 只核本机状态。应用连接未确认或有工位未就绪时退出码为 1。
+
+本人全局 UserPromptSubmit 准备成功后，每次 Windows 启动编号与登录 SID 组合只启动一个后台批次。首次输入可能来自正常提醒。批次只用本次事件的真实发起者，以固定维护消息联系名单内其他离线的空闲或未加载会话。消息会进入聊天并可能消耗额度。程序不复制输入、不覆盖模型、不打开窗口，不向自己发送。人工 prepare、SessionStart、上下文 Hook 不启动批次。没有真实输入时等待。
+
+同目录 recovery-启动编号-登录SID.jsonl 记录本次操作。创建子进程明确失败才撤销占位。已启动后不自动补发。reserved_before_submit 后无结果或 uncertain 须按原号核查。submitted 只表示宿主受理，batch_finished 只表示本次检查结束。用 wake status 原工位核接收器，后续正常信另核原会话实读。停用或改名单不能撤回已提交的消息。

@@ -26,8 +26,8 @@ def inspect_owner(descriptor, owner, expected):
         team = read_directory(Path(home["project_root"]) / "TEAM.md", {owner}, None)
         row = team.get(owner)
         if (not row or not row["harness"].startswith("Codex")
-                or row["status"] != expected["status"]
-                or row["status"].startswith(("已交接", "暂停", "退役", "备用"))):
+                or row["status"].startswith(("已交接", "暂停", "退役", "已退役", "备用", "未启用", "已停用"))
+                or "人工联系" in row["status"]):
             return "membership_changed"
     return _codex_receiver_view(target)["state"]
 

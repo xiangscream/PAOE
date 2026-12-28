@@ -244,6 +244,10 @@ def main():
                     HomeProblem, WorkstationProblem) as exc:
                 print(f"receiver_hook_observation_unavailable: {type(exc).__name__}", file=sys.stderr)
             message = prepare(event)
+            if (home and event.get("hook_event_name") == "UserPromptSubmit"
+                    and message.startswith(("receiver_prepare_ready:", "receiver_prepare_reused:"))):
+                from codex_login_recovery import launch_once
+                launch_once(home["home_id"], event["session_id"])
             if (home and event.get("hook_event_name") == "SessionStart"
                     and message == "receiver_prepare_skipped: original_desktop_environment_missing"):
                 command = ("attention rooter-show --resume" if home["home_kind"] == "rooter"
