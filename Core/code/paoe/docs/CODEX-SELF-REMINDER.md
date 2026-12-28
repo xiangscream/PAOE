@@ -177,8 +177,8 @@ Receiver behavior is exercised by the current source tests; historic Dashboard t
     "session": "00000000-0000-4000-8000-000000000001",
     "project": "3001",
     "status": "在队。",
-    "runtime": "D:/Example/S001/runtime.json",
-    "stop": "D:/Example/S001/STOP"
+    "runtime": "<Contact 中的 receiver_runtime_file 绝对路径>",
+    "stop": "<Contact 中的 stop_file 绝对路径>"
   }
 }
 ```
