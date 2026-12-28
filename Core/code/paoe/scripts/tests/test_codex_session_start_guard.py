@@ -274,6 +274,44 @@ class SessionStartGuardTests(unittest.TestCase):
         self.assertTrue(all("receiver_prepare_started" in result for result in results))
         self.assertEqual(contact.read_bytes(), original)
 
+    @unittest.skipUnless(os.name == "nt", "Windows receiver preparation")
+    def test_two_resume_hooks_share_one_cold_start(self):
+        runtime = Path(self.target["extension"]["receiver_runtime_file"])
+        both = threading.Barrier(2)
+        duplicate = threading.Event()
+
+        def publish(*args):
+            both.wait(timeout=5)
+            return self.transport
+
+        def launch(*args, **kwargs):
+            if launch_mock.call_count > 1:
+                duplicate.set()
+            return SimpleNamespace(pid=123)
+
+        def ready(process, handle, path, stop, env, owner):
+            # Hold publication open so an unguarded second Hook can launch.
+            duplicate.wait(0.5)
+            path.write_text("published", encoding="utf-8")
+            return "receiver_prepare_ready: fixture PID 123"
+
+        with (
+            patch.object(hook, "os", SimpleNamespace(name="nt", environ=self.environment)),
+            patch.object(hook, "load_installation_descriptor", return_value=self.descriptor),
+            patch.object(hook, "publish_current", side_effect=publish),
+            patch.object(hook, "startup_event"),
+            patch.object(hook, "_automatic_start", side_effect=ready),
+            patch.object(hook, "reusable_owned_runtime", return_value=123) as reuse,
+            patch.object(hook.subprocess, "Popen", side_effect=launch) as launch_mock,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            results = list(pool.map(hook.prepare, (self.event, self.event)))
+        launch_mock.assert_called_once()
+        reuse.assert_called_once()
+        self.assertEqual(runtime.read_text(encoding="utf-8"), "published")
+        self.assertCountEqual([r.split(":")[0] for r in results],
+                              ["receiver_prepare_ready", "receiver_prepare_reused"])
+
     def test_non_windows_bind_without_receiver_config_rejects_without_writing(self):
         contact = self.source / "private-data/contact/native-targets.json"
         original = contact.read_bytes()
