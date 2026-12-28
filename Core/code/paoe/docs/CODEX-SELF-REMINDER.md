@@ -168,3 +168,17 @@ Receiver behavior is exercised by the current source tests; historic Dashboard t
 本人全局 UserPromptSubmit 准备成功后，每次 Windows 启动编号与登录 SID 组合只启动一个后台批次。首次输入可能来自正常提醒。批次只用本次事件的真实发起者，以固定维护消息联系名单内其他离线的空闲或未加载会话。消息会进入聊天并可能消耗额度。程序不复制输入、不覆盖模型、不打开窗口，不向自己发送。人工 prepare、SessionStart、上下文 Hook 不启动批次。没有真实输入时等待。
 
 同目录 recovery-启动编号-登录SID.jsonl 记录本次操作。创建子进程明确失败才撤销占位。已启动后不自动补发。reserved_before_submit 后无结果或 uncertain 须按原号核查。submitted 只表示宿主受理，batch_finished 只表示本次检查结束。用 wake status 原工位核接收器，后续正常信另核原会话实读。停用或改名单不能撤回已提交的消息。
+
+名单示例（虚构工位，实际值从本人登记读取）
+
+```json
+{
+  "S001": {
+    "session": "00000000-0000-4000-8000-000000000001",
+    "project": "3001",
+    "status": "在队。",
+    "runtime": "D:/Example/S001/runtime.json",
+    "stop": "D:/Example/S001/STOP"
+  }
+}
+```
