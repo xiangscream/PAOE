@@ -60,13 +60,16 @@ def notes(root: Path, groups: tuple[str, ...] = GROUPS) -> Iterator[tuple[Path, 
     """跟随现有经历库收录约定。项目的当前任务仍由 INDEX、TEAM 和本人 TODO 负责。"""
     if not root.is_dir():
         raise ValueError(f"无法打开登记的经历库 · {root}")
+    # Windows can spell a parent as RUNNER~1. Compare each child to its
+    # canonical parent, but keep the caller's spelling for relative paths.
+    canonical = root.resolve()
     for group in groups:
         folder = root / group
-        if folder.is_dir() and folder.resolve() == folder.absolute():
+        if folder.is_dir() and folder.resolve() == canonical / group:
             yield from _walk(folder)
     if groups == GROUPS:
         history = root / "HISTORY.md"
-        if history.is_file() and history.resolve() == history.absolute():
+        if history.is_file() and history.resolve() == canonical / history.name:
             yield history, history.stat()
 
 

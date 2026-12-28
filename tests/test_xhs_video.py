@@ -160,7 +160,8 @@ class Repair(unittest.TestCase):
     def test_literal_cli_and_login_failure(self):
         from importlib import import_module
         from io import StringIO
-        module = import_module('paoe-intake.cli')
+        with patch.object(sys, 'path', [str(intake.ROOT), *sys.path]):
+            module = import_module('paoe-intake.cli')
         self.reader.side_effect = self.backend.sync.NeedsLogin('请完成登录')
         argv = ['cli.py','--installation-file',str(self.ctx.installation),'refresh-video','--asset-id',KEY]
         with patch.object(sys,'argv',argv), patch('sys.stdout',new_callable=StringIO) as log:
