@@ -190,6 +190,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_todo_groups.py`](scripts/paos_todo_groups.py) | 按标签或 CAT 讨论归组浏览任务 | 只读，分组不复制任务 |
 | [`paos_task_links.py`](scripts/paos_task_links.py) | 从 INDEX、任务号和引用解析分工、依赖与反向关系 | 只读投影与写入关系分开 |
 | [`paos_context.py`](scripts/paos_context.py), [`paos_team.py`](scripts/paos_team.py), [`paos_human_action.py`](scripts/paos_human_action.py) | 按角色读取原件、记录人的决定 | 认准被审阅的那一份，普通成员无需加载主导指南 |
+| [`ContentWatcher`](scripts/paos_content_watch.py) 与 [`MintRunner`](scripts/paos_mint.py) | 文件登记遇忙时只复核独立的手工预约，恢复后重读交付与 CAT | [占锁用例](../../tests/test_watch_journal.py)检查每次发送前的持久登记，不能因等待就跳过去重 |
 | [`paos_content.py`](scripts/paos_content.py), [`paos_content_watch.py`](scripts/paos_content_watch.py), [`paos_stage.py`](scripts/paos_stage.py) | 记录原件变化、保留内容、推进阶段游标 | 缺失的旧文字不能补猜，跨项目引用不转移任务 |
 | [`paos_rules_sync.py`](scripts/paos_rules_sync.py), [`paos_agents_common.py`](scripts/paos_agents_common.py) | 在观察器中同步公共规则区 | 保留每个工位自己的说明 |
 | [`paos_agents_common.py`](scripts/paos_agents_common.py) | 显式分发标记过的公共区 | 只改指定工位，保留标记外正文 |

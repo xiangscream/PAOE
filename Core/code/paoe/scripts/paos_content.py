@@ -112,10 +112,11 @@ def read_changes_db(data: Path):
 
 
 @contextmanager
-def changes_db(data: Path, *, notify: bool = True):
+def changes_db(data: Path, *, notify: bool = True, timeout: float = 5):
+    """Open a journal transaction. Only a replayable watcher scan opts out of waiting."""
     path = db_path(data)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=5, factory=_JournalConnection)) as db:
+    with closing(sqlite3.connect(path, timeout=timeout, factory=_JournalConnection)) as db:
         db.row_factory = sqlite3.Row
         db.initialize("""
         CREATE TABLE IF NOT EXISTS changes (

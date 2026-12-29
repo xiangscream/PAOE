@@ -160,7 +160,10 @@ class ContentWatcher:
         self.settle_seconds = settle_seconds
         self.streams, self.parents, self.pending, self.retry_at = {}, {}, {}, {}
         self.read_delays = {}
-        self.journal_due = 0.0
+        # A scan can be replayed from the file. A submitted reminder cannot.
+        # Keep the two retry deadlines independent, including the native wait.
+        self.deferred_writes = set()
+        self.mint_retry = 0.0
         self.stop = None
         self._stop_proxy = None
         self.identities = {}
@@ -196,7 +199,7 @@ class ContentWatcher:
                    "winerror": winerror, "retry_seconds": delay})
         return True
 
-    def reconcile(self, paths):
+    def reconcile(self, paths, *, final=False):
         seen = set()
         remaining = iter(paths)
         for selected in remaining:
@@ -228,16 +231,19 @@ class ContentWatcher:
                         self.pending[file] = time.monotonic() + self.settle_seconds
                         continue
                     try:
-                        with changes_db(self.scope.data, notify=False) as db:
+                        # A busy writer must not consume the timer's five-second
+                        # budget first. Preserve the normal budget on final flush.
+                        timeout = 0 if self.mint is not None and not final else 5
+                        with changes_db(self.scope.data, notify=False, timeout=timeout) as db:
                             record_version(db, str(file), version, "original", "watcher")
                     except sqlite3.OperationalError as error:
                         if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
                             raise
                         # A failed directory scan also owns its unvisited children.
                         # Replay the original selection, never the stale bytes.
-                        self.journal_due = time.monotonic() + 1
-                        self.pending[selected] = self.journal_due
-                        self.pending.update(dict.fromkeys(remaining, self.journal_due))
+                        retry = dict.fromkeys([selected, *remaining], time.monotonic() + 1)
+                        self.pending.update(retry)
+                        self.deferred_writes.update(retry)
                         self.emit({"event": "journal_deferred", "path": str(file),
                                    "error": str(error), "retry_seconds": 1})
                         return
@@ -318,26 +324,44 @@ class ContentWatcher:
         for error in errors:
             self.emit({"event": "parent_close_error", "error": error})
 
-    def wait_for_journal(self, error):
-        self.emit({"event": "mint_deferred", "error": str(error), "retry_seconds": 1})
-        return self.stop is not None and not self.stop.wait(1)
+    def content_deadline(self):
+        # An editor may reschedule an item while we wait. Use its current
+        # deadline, then re-open the original instead of replaying old bytes.
+        return min((self.pending[p] for p in self.deferred_writes if p in self.pending), default=0)
 
     def poll_mint(self, now, *, refresh=False):
-        if now < self.journal_due:
+        if now < self.mint_retry:
             return False
+        timers_only = bool(self.deferred_writes) and not refresh
+        earliest_retry = time.monotonic() + 1
+
+        def wait_for_journal(error):
+            nonlocal earliest_retry
+            # An independent timer must still reserve before sending. Count
+            # SQLite's own busy wait toward the one-second retry interval.
+            # The connection retries only the blocked statement, never send().
+            delay = max(0, earliest_retry - time.monotonic()) if timers_only and self.stop is not None else 1
+            self.emit({"event": "mint_deferred", "error": str(error), "retry_seconds": delay})
+            if self.stop is None or self.stop.wait(delay):
+                return False
+            earliest_retry = time.monotonic() + 1
+            return True
+
         try:
-            with mint_journal_wait(self.wait_for_journal):
+            with mint_journal_wait(wait_for_journal):
                 if refresh:
                     self.mint.refresh()
+                elif timers_only:
+                    self.mint.step(monotonic=now, timers_only=True)
                 else:
                     self.mint.step(monotonic=now)
         except JournalBusy:
             # Stop or a single nonresident step. Preserve existing reservations.
             self.mint.invalidate()
-            self.journal_due = time.monotonic() + 1
+            self.mint_retry = time.monotonic() + 1
             return False
         else:
-            self.journal_due = 0
+            self.mint_retry = 0
             return True
 
     def refresh_rules(self, now):
@@ -601,14 +625,21 @@ class ContentWatcher:
             self.sync_rules(now)
             if self.mint is not None:
                 self.mint_event = True
-        due = [p for p, deadline in self.pending.items() if deadline <= now and now >= self.journal_due]
+        can_scan = now >= self.content_deadline()
+        due = [p for p, deadline in self.pending.items() if can_scan and deadline <= now]
         for path in due:
             del self.pending[path]
         self.reconcile(due)
+        if self.deferred_writes:
+            self.deferred_writes.intersection_update(self.pending)
+            if not self.deferred_writes:
+                # A timer-only pass may have consumed the notification. Re-read
+                # CAT, stages and dependent work exactly once after recovery.
+                self.mint_event = True
         for path in due:
             if path not in self.pending:
                 self.read_delays.pop(path, None)
-        if self.mint is not None and now >= self.journal_due:
+        if self.mint is not None and now >= self.mint_retry:
             tick = getattr(self.mint, "next_tick", None)
             due_mint = self.mint_event or getattr(self.mint, "dirty", False) or bool(getattr(self.mint, "changed_homes", None))
             if isinstance(tick, (int, float)):
@@ -635,11 +666,12 @@ class ContentWatcher:
     def next_wait(self):
         """Seconds to the nearest real deadline, or None to wait for an event."""
         now = time.monotonic()
-        journal_gate = self.journal_due if self.journal_due > now else 0
+        mint_gate = self.mint_retry if self.mint_retry > now else 0
         deadlines = []
         if math.isfinite(self.next_health):
             deadlines.append(self.next_health)
-        deadlines.extend(max(deadline, journal_gate) for deadline in self.pending.values())
+        content_gate = self.content_deadline()
+        deadlines.extend(max(deadline, content_gate) for deadline in self.pending.values())
         deadlines.extend(self.retry_at.values())
         if self.rules_due is not None:
             deadlines.append(self.rules_due)
@@ -649,12 +681,12 @@ class ContentWatcher:
             deadlines.append(self.scope_retry_at)
         if self.subscriptions_due is not None:
             deadlines.append(self.subscriptions_due)
-        if journal_gate:
-            deadlines.append(journal_gate)
+        if mint_gate:
+            deadlines.append(mint_gate)
         if self.mint is not None:
             mint_tick = getattr(self.mint, "next_tick", None)
             if isinstance(mint_tick, (int, float)) and math.isfinite(mint_tick):
-                deadlines.append(max(mint_tick, journal_gate))
+                deadlines.append(max(mint_tick, mint_gate))
         return max(0.0, min(deadlines) - now) if deadlines else None
 
     def wait(self, timeout):
@@ -701,7 +733,7 @@ class ContentWatcher:
             if self.rules is not None:
                 self.rules.refresh()
                 self.sync_rules(time.monotonic())
-            self.reconcile(final_roots)
+            self.reconcile(final_roots, final=True)
             result = {"ok": not self.retry_at and not self.pending and self.rules_ok,
                       "event": "stopped", "disconnected": [str(r) for r in self.retry_at],
                       "unsettled": [str(p) for p in self.pending]}
