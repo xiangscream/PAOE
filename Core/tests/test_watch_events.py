@@ -76,7 +76,8 @@ class WatchEventTests(ContentWatchTests):
         self.assertGreater(watcher.next_wait(), 4.0)
         # Conversely a file backing off cannot mask an earlier timer.
         path = self.write("Works/another.md", "pending")
-        watcher.pending[path] = now + 5
+        watcher.file_retry = now + 5
+        watcher.pending[path] = 0
         watcher.deferred_writes.add(path)
         watcher.mint.next_tick = now
         self.assertEqual(watcher.next_wait(), 0)

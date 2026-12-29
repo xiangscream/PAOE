@@ -163,6 +163,7 @@ class ContentWatcher:
         # A scan can be replayed from the file. A submitted reminder cannot.
         # Keep the two retry deadlines independent, including the native wait.
         self.deferred_writes = set()
+        self.file_retry = 0.0
         self.mint_retry = 0.0
         self.stop = None
         self._stop_proxy = None
@@ -241,9 +242,10 @@ class ContentWatcher:
                             raise
                         # A failed directory scan also owns its unvisited children.
                         # Replay the original selection, never the stale bytes.
-                        retry = dict.fromkeys([selected, *remaining], time.monotonic() + 1)
-                        self.pending.update(retry)
-                        self.deferred_writes.update(retry)
+                        self.file_retry = time.monotonic() + 1
+                        for path in (selected, *remaining):
+                            self.pending.setdefault(path, 0)
+                            self.deferred_writes.add(path)
                         self.emit({"event": "journal_deferred", "path": str(file),
                                    "error": str(error), "retry_seconds": 1})
                         return
@@ -324,11 +326,6 @@ class ContentWatcher:
         for error in errors:
             self.emit({"event": "parent_close_error", "error": error})
 
-    def content_deadline(self):
-        # An editor may reschedule an item while we wait. Use its current
-        # deadline, then re-open the original instead of replaying old bytes.
-        return min((self.pending[p] for p in self.deferred_writes if p in self.pending), default=0)
-
     def poll_mint(self, now, *, refresh=False):
         if now < self.mint_retry:
             return False
@@ -352,7 +349,11 @@ class ContentWatcher:
                 if refresh:
                     self.mint.refresh()
                 elif timers_only:
-                    self.mint.step(monotonic=now, timers_only=True)
+                    # Each returned row is a committed receipt in the same
+                    # database. Retry the scan on the next pass, respecting
+                    # any newer editor settle or per-file read deadlines.
+                    if self.mint.step(monotonic=now, timers_only=True):
+                        self.file_retry = 0
                 else:
                     self.mint.step(monotonic=now)
         except JournalBusy:
@@ -625,7 +626,7 @@ class ContentWatcher:
             self.sync_rules(now)
             if self.mint is not None:
                 self.mint_event = True
-        can_scan = now >= self.content_deadline()
+        can_scan = now >= self.file_retry
         due = [p for p, deadline in self.pending.items() if can_scan and deadline <= now]
         for path in due:
             del self.pending[path]
@@ -670,8 +671,7 @@ class ContentWatcher:
         deadlines = []
         if math.isfinite(self.next_health):
             deadlines.append(self.next_health)
-        content_gate = self.content_deadline()
-        deadlines.extend(max(deadline, content_gate) for deadline in self.pending.values())
+        deadlines.extend(max(deadline, self.file_retry) for deadline in self.pending.values())
         deadlines.extend(self.retry_at.values())
         if self.rules_due is not None:
             deadlines.append(self.rules_due)

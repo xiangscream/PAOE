@@ -44,7 +44,7 @@ class WatchJournalTests(TestCase):
                 yield holder
 
     def resume(self):
-        self.w.mint_retry = self.runner.next_tick = 0
+        self.w.file_retry = self.w.mint_retry = self.runner.next_tick = 0
         for p in self.w.pending:
             self.w.pending[p] = 0
         self.w.step()
@@ -121,10 +121,12 @@ class WatchJournalTests(TestCase):
         self.assertIs(self.runner.stages, previous)
         self.assertNotIn('room-one', f.wake.call_args.args[2])
         self.assertIn('P1', f.wake.call_args.args[2])
-        self.assertGreater(self.w.next_wait(), 0)
+        # A committed timer receipt means the writer slot was released.
+        # Do not charge the original a second SQLite backoff.
+        self.assertEqual(self.w.next_wait(), 0)
         self.assertIn(self.a, self.w.pending)
         self.a.write_text('after the contention', encoding='utf8')
-        self.resume()
+        self.w.step()
         self.assertFalse(self.w.deferred_writes)
         self.assertIn('room-one', f.wake.call_args.args[2])
         self.assertEqual(f.runner().step(f.now), [])
@@ -132,6 +134,18 @@ class WatchJournalTests(TestCase):
         versions = [v['version'] for v in list_changes(f.f.data, 0, 500)['changes']
                     if v['locator'] == str(self.a)]
         self.assertEqual(versions, [original_version(self.a)])
+
+    def test_receipt_does_not_override_an_editor_settle_deadline(self):
+        import time
+        self.f.point(at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+        self.defer_only_file()
+        # Another save superseded the failed observation. It still needs to settle.
+        due = time.monotonic() + 10
+        self.w.pending[self.a] = due
+        self.w.step()
+        self.f.wake.assert_called_once()
+        self.assertEqual(self.w.pending[self.a], due)
+        self.assertGreater(self.w.next_wait(), 5)
 
     def test_stage_only_replays_after_recovery_even_if_original_event_was_consumed(self):
         f = self.f
@@ -145,7 +159,8 @@ class WatchJournalTests(TestCase):
         self.w.step()
         f.wake.assert_not_called()
         self.assertFalse(self.w.mint_event)
-        self.w.pending[self.a] = 0
+        self.assertGreater(self.w.next_wait(), 0)  # No receipt to signal recovery.
+        self.w.file_retry = 0
         self.w.step()
         f.wake.assert_called_once()
         self.assertIn('READY', f.wake.call_args.args[2])
