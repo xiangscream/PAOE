@@ -97,10 +97,11 @@ module.exports.watch=function watch(snapshot,dir,refresh,updatePresence,issue){
   // First input may create runtime, the adapter directory and a Home at once.
   // Walk down from the nearest existing parent. Never poll a missing file.
   function follow(folder,files){
-    let ready=folder
+    let ready=folder, child
     while(!fs.existsSync(ready)){
       const parent=path.dirname(ready)
       if(parent===ready){issue('无法订阅目录 '+folder);return}
+      child=ready
       ready=parent
     }
     if(ready===folder){
@@ -110,9 +111,8 @@ module.exports.watch=function watch(snapshot,dir,refresh,updatePresence,issue){
       })
       return
     }
-    const child=path.relative(ready,folder).split(path.sep)[0]
     const attach=name=>{
-      if(!parent||(name&&name!==child)||!fs.existsSync(path.join(ready,child)))return
+      if(!parent||(name&&name!==path.basename(child))||!fs.existsSync(child))return
       parent.close()
       parent=null
       follow(folder,files)
