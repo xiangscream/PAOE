@@ -248,12 +248,25 @@ class Activity(unittest.TestCase):
                 self.assertIsNone(original['task'])
                 self.assertIsNone(activity.focus_ticket(self.install))  # two different host markers
                 del os.environ['CODEX_THREAD_ID']
+                # A previous execution may still be writing its own TODO.
+                log=self.root/'data/runtime'/(rt+'-context')/'S901/events.jsonl'
+                self.assertIsNone(activity.focus_ticket(self.install))
+                def checked(mid):
+                    fields={'input':mid} if rt=='opencode' else {'inputIds':[mid]}
+                    activity._append(log,'request_checked',session=event['session'],**fields)
+                checked('earlier')
+                self.assertIsNone(activity.focus_ticket(self.install))
+                checked(event['input'])
                 self.cli('update','S901','copy','--focus','--plan','writing '+rt)
                 self.assertEqual(self.member()['task'],'copy')
                 view=self.cli('activity','--summary','--project','2101')['members'][0]
                 self.assertEqual((view['confirmed_task'],view['last_input_at'],view['state']),
                                  ('copy',original['at'],'unknown'))
                 self.assertTrue(activity.context_input(self.install,dict(event,input='second')))
+                self.cli('update','S901','copy','--focus','--plan','still previous')
+                self.assertIsNone(self.member()['task'])
+                checked('second')
+                self.assertIsNotNone(activity.focus_ticket(self.install))
                 self.assertIsNone(self.member()['task'])
                 self.stop.touch()
                 self.assertFalse(activity.context_input(self.install,dict(event,input='third')))
@@ -263,7 +276,8 @@ class Activity(unittest.TestCase):
                      session_id='rebound',stop_file=str(self.stop))})
                 self.assertIsNone(self.member())
                 self.assertFalse(activity.context_input(self.install,event))
-                raw=(self.root/'data/runtime'/(rt+'-context')/'S901/events.jsonl').read_text('utf8')
+                raw=''.join(line for line in log.read_text('utf8').splitlines()
+                            if json.loads(line)['action'].startswith('work_'))
                 for secret in ('fixture-host','input-one','writing '+rt):
                     self.assertNotIn(secret,raw)
                 self.assertFalse(list(self.root.rglob('*.sqlite3')))

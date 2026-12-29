@@ -115,6 +115,9 @@ def run(browser, folder, count, hold):
             var='DSH_SESSION_ID' if seat=='S912' else 'OPENCODE_SESSION_ID'
             backend.env.pop('CODEX_THREAD_ID',None)
             backend.env[var]=event['session']
+            journal=root/'data/runtime'/(profile['runtime']+'-context')/seat/'events.jsonl'
+            ids={'inputIds':['demo']} if seat=='S912' else {'input':'demo'}
+            activity._append(journal,'request_checked',session=event['session'],**ids)
             backend.cli('task','update',seat,'copy','--focus','--plan','核对本项')
             del backend.env[var]
             expect(row(seat)).to_contain_text('copy')

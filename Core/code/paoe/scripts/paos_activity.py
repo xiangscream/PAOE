@@ -53,7 +53,7 @@ def _tag(*fields):
     return hashlib.blake2s(json.dumps(fields).encode(), digest_size=12).hexdigest()
 
 
-def _recent(log):
+def _recent(log, *, requests=False):
     """Read a bounded suffix. Discard a partial first line and an unflushed tail."""
     try:
         with log.open('rb') as stream:
@@ -65,7 +65,7 @@ def _recent(log):
     except FileNotFoundError:
         return
     for line in reversed(lines):
-        if b'work_input' not in line and b'work_focus' not in line:
+        if b'work_input' not in line and b'work_focus' not in line and not (requests and b'request_checked' in line):
             continue
         try:
             row = json.loads(line)
@@ -109,8 +109,22 @@ def _log_input(files, owner, session, turn):
     return True
 
 
-def latest(owner, target, project_root, data=None):
-    """Return only a timestamp and a candidate focus; the TODO must confirm it."""
+def _checked_turn(rows, binding, target):
+    """Only the current model request can confirm a queued input's task.
+    The plugin already records its verified input IDs. Read them locally,
+    including when an async input callback finished after the model check.
+    """
+    request = next((r for r in rows if r.get('event') == 'request_checked'), None)
+    if not request or request.get('session') != target['session_id']:
+        return set()
+    ids = [request.get('input')] if target['runtime'] == 'opencode' else request.get('inputIds')
+    if not isinstance(ids, list):
+        return set()
+    return {_tag(binding, mid) for mid in ids if isinstance(mid, str) and mid}
+
+
+def latest(owner, target, project_root, data=None, *, for_write=False):
+    """Show admission immediately, but gate a new focus on the executing input."""
     files = paths(target, owner, data)
     if not files or not eligible(owner, project_root, target['runtime']):
         return None
@@ -120,12 +134,19 @@ def latest(owner, target, project_root, data=None):
     binding = _tag(owner, target['session_id'])
     focuses = {}
     try:
-        for row in _recent(log):
+        check = for_write and target['runtime'] in ('opencode', 'dsh')
+        rows = _recent(log, requests=check)
+        if check:
+            rows = list(rows)
+            turns = _checked_turn(rows, binding, target)
+        for row in rows:
             if row.get('event') == 'work_focus':
                 focuses.setdefault(row.get('input_at'), row.get('task'))
             elif row.get('event') == 'work_input':
                 if row.get('binding') != binding:
                     break
+                if check and row.get('turn') not in turns:
+                    return None
                 at = row.get('at')
                 if not isinstance(at, str) or not datetime.fromisoformat(at).tzinfo:
                     break
@@ -206,7 +227,7 @@ def focus_ticket(installation):
                 return None
             home, target = pair
         owner = home['home_id']
-        item = latest(owner, target, home.get('project_root'), data)
+        item = latest(owner, target, home.get('project_root'), data, for_write=True)
         if item and item['at']:
             return owner, paths(target, owner, data), item['at']
     except (OSError, ValueError, RuntimeError, KeyError, WorkstationProblem) as exc:

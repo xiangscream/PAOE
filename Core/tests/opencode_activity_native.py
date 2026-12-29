@@ -47,6 +47,13 @@ def check(executable, root, provider):
         return [json.loads(line) for line in journal.read_text('utf8').splitlines()
                 if '"work_input"' in line]
 
+    def checked(mid):
+        return any(row.get('action')=='request_checked' and row.get('input')==mid
+                   for row in map(json.loads,journal.read_text('utf8').splitlines()))
+
+    def focus():
+        return cli('activity','--summary','--project','3002')['members'][0]
+
     with host.serve():
         host.submit(other,'OUTSIDE_FIXTURE')
         assert not read()
@@ -58,19 +65,38 @@ def check(executable, root, provider):
         wait_for(lambda:host.transcript(sid),lambda rows:rows[0]['type']=='idle','model completed')
         assert cli('activity','--project','3002')['members'][0]['activity']=={'at':record['at'],'task':None}
         assert cli('update','S001','T-002','--focus','--plan','write back')['ok']
-        seat = cli('activity','--summary','--project','3002')['members'][0]
+        seat = focus()
         assert seat['confirmed_task']=='T-002' and seat['last_input_at']==record['at'],seat
         host.call('POST',f'/api/session/{sid}/prompt',{'id':mid,'text':'SELECTED_FIXTURE'})
         assert len(read())==1
-        host.submit(sid,'SECOND_FIXTURE')
-        assert len(read())==2
-        assert cli('activity','--summary','--project','3002')['members'][0]['confirmed_task'] is None
+        # Hold a real V2 execution at the loopback provider. The next prompt
+        # is admitted independently. The old turn must not claim its task.
+        entered, release = threading.Event(), threading.Event()
+        provider.model_pause = entered, release
+        try:
+            current = host.admit(sid,'NEW_ACTIVE_TURN_FIXTURE')
+            assert entered.wait(8) and checked(current)
+            wait_for(read,lambda rows:len(rows)==2,'second input')
+            assert focus()['confirmed_task'] is None
+            queued = host.admit(sid,'QUEUED_FIXTURE')
+            latest = wait_for(read,lambda rows:len(rows)==3,'busy admission')[-1]
+            assert not checked(queued)
+            assert cli('update','S001','T-002','--focus','--plan','prior turn')['ok']
+            before = focus()
+            assert before['confirmed_task'] is None and before['last_input_at']==latest['at']
+        finally:
+            release.set()
+        wait_for(lambda:checked(queued),bool,'model request from queued input')
+        wait_for(lambda:host.transcript(sid),lambda rows:rows[0]['type']=='idle','queue drained')
+        assert cli('update','S001','T-002','--focus','--plan','new turn')['ok']
+        assert focus()['confirmed_task']=='T-002'
         stop.touch()
         host.submit(sid,'STOP_FIXTURE')
-        assert len(read())==2
+        assert len(read())==3
         assert cli('activity','--project','3002')['members'][0]['activity'] is None
-    assert len(read())==2
-    print(json.dumps(dict(version=version,admitted=2,seen=2,unselected=0,duplicates=0,
+    assert len(read())==3
+    print(json.dumps(dict(version=version,admitted=3,seen=3,unselected=0,duplicates=0,
+                           queued_old_claim=before['confirmed_task'],
                            stopped=0,focus='T-002',next_input_cleared=True,first_observed_ms=elapsed)))
 
 

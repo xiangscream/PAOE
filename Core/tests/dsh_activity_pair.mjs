@@ -13,7 +13,7 @@ const host=createRequire(join(process.env.DSH_INSTALL_DIR,'package.json'))
 const sdk=name=>import(pathToFileURL(host.resolve('@deepseek-ai/'+name)).href)
 const {SessionStore}=await sdk('dsh-session')
 const {Context}=await sdk('cordis')
-const {createUserMessage}=await sdk('dsh-llm')
+const {createUserMessage,markAgentLoopRequest}=await sdk('dsh-llm')
 const live=new Context()
 await live.plugin(SessionStore)
 try {
@@ -31,6 +31,8 @@ try {
     effect(fn){return fn()},
     logger:{warn(...args){throw Error(args.join(' '))}},
     compaction:{},
+    llm:{resolveModelInfo:async()=>({context:{contextWindow:32000}})},
+    tokenMeter:{measure:()=>({totalTokens:100})},
   }
   const options={installation,python,sessions:{[session.id]:{project:'3997',home:'S841'}}}
   const core=new PaosCore(options)
@@ -61,6 +63,12 @@ try {
   delete process.env.CODEX_THREAD_ID
   delete process.env.OPENCODE_SESSION_ID
   process.env.DSH_SESSION_ID=session.id
+  await core.cli(['task','update','S841','T2','--focus','--plan','previous execution'])
+  assert.equal((await summary()).confirmed_task,null)
+  const request=markAgentLoopRequest(Object.freeze({sessionId:session.id,
+    messages:Object.freeze([...event.messages]),signal,provider:'fixture',model:'fixture'}))
+  const stream=hooks.get('llm/stream')(request,async function*(){yield 'verified'})
+  assert.deepEqual(await Array.fromAsync(stream),['verified'])
   await core.cli(['task','update','S841','T2','--focus','--plan','current operation'])
   assert.equal((await summary()).confirmed_task,'T2')
   await append(session,message())
