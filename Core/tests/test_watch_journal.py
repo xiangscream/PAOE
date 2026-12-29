@@ -99,6 +99,26 @@ class WatchJournalTests(TestCase):
             self.assertEqual([r["version"] for r in changes if r["locator"] == str(path)],
                              [original_version(path)])
 
+    def test_file_budget_uses_time_remaining_until_the_next_check(self):
+        # Without a due appointment a short unrelated writer must not turn
+        # an ordinary save into a full one-second observation retry.
+        import time
+        import paos_content_watch as watch
+        with patch.object(watch, 'changes_db', wraps=watch.changes_db) as opened:
+            def budget():
+                self.w.reconcile([self.a])
+                return opened.call_args.kwargs['timeout']
+            self.runner.next_tick = None
+            self.assertEqual(budget(), 5)
+            self.runner.next_tick = time.monotonic() + 1
+            self.assertGreater(budget(), 0)
+            self.assertLessEqual(budget(), 1)
+            self.runner.next_tick = 0
+            self.assertEqual(budget(), 0)
+            self.runner.next_tick = None
+            self.runner.invalidate()
+            self.assertEqual(budget(), 0)
+
     def defer_only_file(self):
         # The observation loses the writer slot. Release the slot before
         # Mint runs, with the file still queued for a later re-read.

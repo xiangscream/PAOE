@@ -200,6 +200,17 @@ class ContentWatcher:
                    "winerror": winerror, "retry_seconds": delay})
         return True
 
+    def scan_timeout(self):
+        """Let SQLite absorb short contention only until the next known appointment."""
+        # A changed TODO can contain an immediately due timer. Evaluate it
+        # before spending the normal write budget on a replayable scan.
+        if getattr(self.mint, 'dirty', False):
+            return 0
+        tick = getattr(self.mint, 'next_tick', None)
+        if tick is None:
+            return 5
+        return min(5, max(0, tick - time.monotonic()))
+
     def reconcile(self, paths, *, final=False):
         seen = set()
         remaining = iter(paths)
@@ -232,9 +243,7 @@ class ContentWatcher:
                         self.pending[file] = time.monotonic() + self.settle_seconds
                         continue
                     try:
-                        # A busy writer must not consume the timer's five-second
-                        # budget first. Preserve the normal budget on final flush.
-                        timeout = 0 if self.mint is not None and not final else 5
+                        timeout = 5 if final else self.scan_timeout()
                         with changes_db(self.scope.data, notify=False, timeout=timeout) as db:
                             record_version(db, str(file), version, "original", "watcher")
                     except sqlite3.OperationalError as error:

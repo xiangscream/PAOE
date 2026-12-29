@@ -113,7 +113,7 @@ def read_changes_db(data: Path):
 
 @contextmanager
 def changes_db(data: Path, *, notify: bool = True, timeout: float = 5):
-    """Open a journal transaction. Only a replayable watcher scan opts out of waiting."""
+    """Open a journal transaction. Only replayable scans may shorten the wait."""
     path = db_path(data)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=timeout, factory=_JournalConnection)) as db:
