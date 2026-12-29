@@ -38,12 +38,12 @@ class WatchEventTests(ContentWatchTests):
         watcher.mint = None
         self.assertGreater(watcher.next_wait(), 0.5)
 
-    def test_blocked_journal_waits_for_actual_execution_time(self):
+    def test_mint_and_content_have_independent_retry_deadlines(self):
         watcher = ContentWatcher(self.scope)
         now = time.monotonic()
         watcher.next_health = now + 10
         watcher.pending[self.write("Works/wait.md", "wait")] = now - 1
-        watcher.journal_due = now + 5
+        watcher.mint_retry = now + 5
         watcher.mint = SimpleNamespace(next_tick=now - 1)
 
         class FakeMint:
@@ -66,12 +66,21 @@ class WatchEventTests(ContentWatchTests):
                 return []
 
         watcher.mint = FakeMint()
-        self.assertGreaterEqual(watcher.next_wait(), 4.0)
-        watcher.journal_due = now - 1
+        # Mint is waiting. A due file can still be processed.
+        self.assertEqual(watcher.next_wait(), 0)
         watcher.pending.clear()
+        self.assertGreaterEqual(watcher.next_wait(), 4.0)
+        watcher.mint_retry = now - 1
         watcher.poll_mint(now)
-        self.assertEqual(watcher.journal_due, 0)
+        self.assertEqual(watcher.mint_retry, 0)
         self.assertGreater(watcher.next_wait(), 4.0)
+        # Conversely a file backing off cannot mask an earlier timer.
+        path = self.write("Works/another.md", "pending")
+        watcher.file_retry = now + 5
+        watcher.pending[path] = 0
+        watcher.deferred_writes.add(path)
+        watcher.mint.next_tick = now
+        self.assertEqual(watcher.next_wait(), 0)
 
     @unittest.skipUnless(__import__("os").name == "nt", "Windows native wait")
     def test_mint_deadline_wakes_without_file_changes(self):

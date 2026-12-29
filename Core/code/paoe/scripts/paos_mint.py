@@ -474,8 +474,25 @@ class MintRunner:
         # to evaluate it once. step() replaces this with the actual deadline.
         self.next_tick = 0
 
-    def candidates(self, now: datetime) -> Iterator[tuple[str, str, str, str, bool, str]]:
+    @staticmethod
+    def _timers(now, owner, task, *, manual_only=False):
+        # A manual appointment is a request to check an original at a given
+        # time. Its source_ref says where to look, not that a delivery occurred.
+        for point in task['checkpoints']:
+            if manual_only and point['on'] != 'manual':
+                continue
+            if point['armed'] and datetime.fromisoformat(point['at']) <= now:
+                yield owner, timer_key(task, point), point['source_ref'], task['id'], point['cancelled'], ''
+
+    def candidates(self, now: datetime, *, timers_only=False) -> Iterator[tuple[str, str, str, str, bool, str]]:
         """列出已到点或有交付事件的候选。此处不登记尝试，也不调用唤醒器。"""
+        if timers_only:
+            # Do not invent an empty CAT or stage snapshot. Event-dependent
+            # work remains pending until the watcher can run a complete pass.
+            for owner, doc in self.docs.items():
+                for task in doc['tasks']:
+                    yield from self._timers(now, owner, task, manual_only=True)
+            return
         events, stages = [], {}
         with read_changes_db(self.data) as db:
             if db is not None:
@@ -487,9 +504,7 @@ class MintRunner:
         explicit = set()
         for owner, doc in self.docs.items():
             for task in doc['tasks']:
-                for p in task['checkpoints']:
-                    if p['armed'] and datetime.fromisoformat(p['at']) <= now:
-                        yield owner, timer_key(task, p), p['source_ref'], task['id'], p['cancelled'], ''
+                yield from self._timers(now, owner, task)
                 for item in task['notify_after']:
                     when, source = item['when'], item['source_ref']
                     matched = []
@@ -596,7 +611,7 @@ class MintRunner:
 
     def _collect_due(self, now: datetime, request_id: str, only_home: str | None,
                      groups: PointGroups, targets: dict[str, dict[str, Any]],
-                     rows: list[dict[str, Any]]) -> None:
+                     rows: list[dict[str, Any]], *, timers_only=False) -> None:
         from paos_presence import bound_target, read as read_presence, time_eligible
 
         # One synchronous pass only writes receipts; cache these source reads
@@ -606,7 +621,7 @@ class MintRunner:
         presences: dict[str, tuple[dict[str, Any] | None, dict[str, Any] | None]] = {}
         paused: dict[str, bool] = {}
         failed_homes: set[str] = set()
-        for target, key, source, task_id, cancelled, request_source in self.candidates(now):
+        for target, key, source, task_id, cancelled, request_source in self.candidates(now, timers_only=timers_only):
             if only_home is not None and target != only_home:
                 continue
             parts = json.loads(key)
@@ -863,7 +878,7 @@ class MintRunner:
 
     @_quiet_observer
     def step(self, now: datetime | None = None, monotonic: float | None = None, *,
-             request_id: str = '', only_home: str | None = None) -> list[dict]:
+             request_id: str = '', only_home: str | None = None, timers_only=False) -> list[dict]:
         """检查最新责任和会话状态，按收件工位合并提醒，返回本次处理的回执。
 
         到点直接提交，不等活跃标记变化。暂停或任务不可执行时记录抑制原因。
@@ -873,20 +888,22 @@ class MintRunner:
         if self.dirty:
             self.refresh()
         rows: list[dict[str, Any]] = []
-        from paos_sleep_mail import run_pending
-        for item in run_pending(self.installation, self.data, self.paused, only_home):
-            self.emit(item)
-            rows.append(item)
-        if self.wake is None:
-            for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
+        if not timers_only:
+            from paos_sleep_mail import run_pending
+            for item in run_pending(self.installation, self.data, self.paused, only_home):
                 self.emit(item)
                 rows.append(item)
+            if self.wake is None:
+                for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
+                    self.emit(item)
+                    rows.append(item)
         groups: PointGroups = {}
         targets: dict[str, dict[str, Any]] = {}
-        self._collect_due(now, request_id, only_home, groups, targets, rows)
-        sleep_nodes = self._collect_sleep(now, request_id, only_home, groups, targets)
+        self._collect_due(now, request_id, only_home, groups, targets, rows, timers_only=timers_only)
+        sleep_nodes = {} if timers_only else self._collect_sleep(now, request_id, only_home, groups, targets)
         self._deliver_groups(now, groups, targets, sleep_nodes, rows)
-        self._wake_closeouts(only_home, groups, rows)
+        if not timers_only:
+            self._wake_closeouts(only_home, groups, rows)
         wait = self.next_deadline(now)
         if monotonic is not None:
             self.next_tick = None if wait is None else monotonic + wait
