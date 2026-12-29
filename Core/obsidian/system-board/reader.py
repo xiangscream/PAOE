@@ -202,7 +202,7 @@ class Reader:
             self.sessions = sessions
         for who in homes if full else affected:
             p = self.people[who]
-            recent = paos_activity.latest(who, self.targets.get(who), self.roots.get(p['pid']))
+            recent = paos_activity.latest(who, self.targets.get(who), self.roots.get(p['pid']), self.data)
             p['activity'] = paos_activity.confirmed(recent, p['focus'], p['tasks'])
         snapshot=dict(people=list(self.people.values()),errors=self.errors,
                     roots={pid:str(root) for pid,root in self.roots.items()},
@@ -524,8 +524,8 @@ if __name__=='__main__':
             if request['op'] == 'snapshot' and request.get('who') is None:
                 # Local file subscriptions belong to the worker, not the web API.
                 result['value']['activityFiles'] = {
-                    who: [str(p) for p in files] for who, target in reader.targets.items()
-                    if (files := paos_activity.paths(target))}
+                    who: [str(p) for p in files if p] for who, target in reader.targets.items()
+                    if (files := paos_activity.paths(target, who, reader.data))}
         except ERRORS as exc:
             result={'error':str(exc)}
         print(json.dumps(dict(id=request['id'],**result),ensure_ascii=False),flush=True)

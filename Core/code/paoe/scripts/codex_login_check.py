@@ -7,7 +7,7 @@ from pathlib import Path
 from codex_receiver_session_start import registered_target
 from paos_attention_service import AttentionServiceProblem
 from paos_contact import _codex_receiver_view
-from paos_directory import active_codex_member
+from paos_directory import active_member
 from paos_home import HomeProblem
 from paos_installation import effective_data_root, load_installation_descriptor, resolve_installation_path
 from wakeup_native.codex_transport import current_pipe, desktop_scope
@@ -22,7 +22,7 @@ def inspect_owner(descriptor, owner, expected):
         return "binding_changed"
     if Path(target["stop_file"]).exists():
         return "stopped"
-    if home["project_root"] and not active_codex_member(owner, home["project_root"]):
+    if home["project_root"] and not active_member(owner, home["project_root"], "codex"):
         return "membership_changed"
     return _codex_receiver_view(target)["state"]
 

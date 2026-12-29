@@ -94,19 +94,34 @@ module.exports.watch=function watch(snapshot,dir,refresh,updatePresence,issue){
   for(const [home,files] of Object.entries(snapshot.activityFiles||{})){
     for(const file of files)observeStore(file,home)
   }
-  // STOP and the lifecycle log often share a directory. Subscribe once.
-  for(const [folder,files] of stores){
-    const subscribe=()=>on(folder,n=>{
-      if(!n)files.forEach(invalidate)
-      else if(files.has(n))invalidate(files.get(n))
-    })
-    if(fs.existsSync(folder)){subscribe();continue}
-    const parent=on(path.dirname(folder),name=>{
-      if((!name||name===path.basename(folder))&&fs.existsSync(folder)){
-        parent.close();subscribe();files.forEach(invalidate)
-      }
-    })
+  // First input may create runtime, the adapter directory and a Home at once.
+  // Walk down from the nearest existing parent. Never poll a missing file.
+  function follow(folder,files){
+    let ready=folder
+    while(!fs.existsSync(ready)){
+      const parent=path.dirname(ready)
+      if(parent===ready){issue('无法订阅目录 '+folder);return}
+      ready=parent
+    }
+    if(ready===folder){
+      on(folder,n=>{
+        if(!n)files.forEach(invalidate)
+        else if(files.has(n))invalidate(files.get(n))
+      })
+      return
+    }
+    const child=path.relative(ready,folder).split(path.sep)[0]
+    const attach=name=>{
+      if(!parent||(name&&name!==child)||!fs.existsSync(path.join(ready,child)))return
+      parent.close()
+      parent=null
+      follow(folder,files)
+      files.forEach(invalidate)
+    }
+    let parent=on(ready,attach)
+    attach() // Creation between existsSync and watch must not lose the first input.
   }
+  for(const [folder,files] of stores)follow(folder,files)
   on(snapshot.registration,n=>{if(!n||n.endsWith('.json'))invalidate(null)})
   for(const root of Object.values(snapshot.roots)){
     if(fs.existsSync(root))on(root,n=>{if(!n||n==='TEAM.md'||n==='Workstations')invalidate(null)})

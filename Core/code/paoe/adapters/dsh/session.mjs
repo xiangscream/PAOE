@@ -342,7 +342,19 @@ export function registerContextHooks(ctx, sessions, core, { createUserMessage, i
 
   ctx.on('session/event', async (session, event) => {
     const s = states.get(session.id)
-    if (!s || s.agent.session !== session || event.type !== 'turn/end' || event.data.turn !== s.turn) return
+    if (!s || s.agent.session !== session) return
+    // The admitted session append, not pre-step, distinguishes a fresh user
+    // message from injected context, a retry or a compaction checkpoint.
+    if (event.type === 'user/message') {
+      const message = event.data
+      if (!s.contact || s.muted || message?.source?.kind !== 'user' || !message.id) return
+      const id = message.id
+      s.inputWrite = (s.inputWrite ?? Promise.resolve())
+        .then(() => core.input(s.target, session.id, 'dsh', id))
+        .catch(error => ctx.logger.warn('PAOE input for %s: %s', s.target.home, error.message))
+      return s.inputWrite
+    }
+    if (event.type !== 'turn/end' || event.data.turn !== s.turn) return
     // turn-stopping can still steer another step. Only the final completed
     // event releases delayed mail. Capture the original turn ID before I/O.
     const turnId = s.turnId

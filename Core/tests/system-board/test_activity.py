@@ -110,6 +110,10 @@ class Activity(unittest.TestCase):
             seat = next(p for p in view['people'] if p['id']=='S901')
             self.assertEqual(seat['presence'],'active')
             self.assertTrue(seat['activity']['at'])
+            summary=self.cli('activity','--summary','--project','2101')['members'][0]
+            self.assertEqual(summary['state'],'active')
+            self.assertEqual(summary['last_input_at'],seat['activity']['at'])
+            self.assertIsNone(summary['confirmed_task'])
             self.assertEqual(seat['activity'],self.cli('activity')['members'][0]['activity'])
             watch.rollback()
             self.assertEqual(version(),before)
@@ -196,11 +200,73 @@ class Activity(unittest.TestCase):
             fs.writeFileSync(snap.contacts,JSON.stringify(store))
             assert.equal(await changed,null)
             assert.equal(seat(await reader.ask('snapshot',null)).at,null)
+            // An optional adapter can be enabled while the panel is already open.
+            const cold=path.resolve('first-use','runtime','dsh-context','S900','events.jsonl')
+            snap={...snap,activityFiles:{S900:[cold]}}
+            changed=once()
+            fs.mkdirSync(path.dirname(cold),{recursive:true})
+            fs.writeFileSync(cold,'{}')
+            assert.deepEqual(await changed,['S900'])
+            changed=once()
+            fs.appendFileSync(cold,'{}')
+            assert.deepEqual(await changed,['S900'])
           }
           run().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{clearTimeout(timer);reader.close()})
         """
         subprocess.run(['node','-e',script,str(BOARD.resolve()),sys.executable,
                         str(self.install)],cwd=self.root,check=True,timeout=14)
+
+    def native(self, runtime='opencode', stop=None):
+        target=dict(runtime=runtime,session_id='fixture-host',stop_file=str(stop) if stop else None)
+        who='OpenCode' if runtime=='opencode' else 'DeepSeek Harness'
+        save(self.root/'项目 2101/TEAM.md','## 当前成员\n### S901\n- Harness：'+who+'。\n- 成员状态：在队。\n')
+        save(self.root/'data/contact/native-targets.json',{'S901':target})
+        return dict(home='S901',project='2101',runtime=runtime,session='fixture-host',input='input-one')
+
+    def test_insufficient_or_ambiguous_context_never_claims_activity(self):
+        event=self.native()
+        self.assertIsNone(self.member())
+        for field,value in [('home','S902'),('project','2102'),('session','other'),('runtime','dsh'),
+                            ('input',''),('runtime','antigravity')]:
+            self.assertFalse(activity.context_input(self.install,dict(event,**{field:value})))
+        store=self.root/'data/contact/native-targets.json'
+        target=json.loads(store.read_text('utf8'))['S901']
+        save(store,{'S901':target,'S902':target})
+        self.assertFalse(activity.context_input(self.install,event))
+        self.assertFalse((self.root/'data/runtime/opencode-context').exists())
+        dsh=self.native('dsh')
+        self.assertFalse(activity.context_input(self.install,dsh))
+        self.assertFalse((self.root/'data/runtime/dsh-context').exists())
+
+    def test_cross_host_fresh_inputs_and_explicit_focus(self):
+        for rt,var in [('opencode','OPENCODE_SESSION_ID'),('dsh','DSH_SESSION_ID')]:
+            with self.subTest(rt=rt), patch.dict(os.environ,{var:'fixture-host'}):
+                event=self.native(rt,self.stop)
+                self.assertTrue(activity.context_input(self.install,event))
+                self.assertFalse(activity.context_input(self.install,event))
+                original=self.member()
+                self.assertIsNone(original['task'])
+                self.assertIsNone(activity.focus_ticket(self.install))  # two different host markers
+                del os.environ['CODEX_THREAD_ID']
+                self.cli('update','S901','copy','--focus','--plan','writing '+rt)
+                self.assertEqual(self.member()['task'],'copy')
+                view=self.cli('activity','--summary','--project','2101')['members'][0]
+                self.assertEqual((view['confirmed_task'],view['last_input_at'],view['state']),
+                                 ('copy',original['at'],'unknown'))
+                self.assertTrue(activity.context_input(self.install,dict(event,input='second')))
+                self.assertIsNone(self.member()['task'])
+                self.stop.touch()
+                self.assertFalse(activity.context_input(self.install,dict(event,input='third')))
+                self.assertIsNone(self.member())
+                self.stop.unlink()
+                save(self.root/'data/contact/native-targets.json',{'S901':dict(runtime=rt,
+                     session_id='rebound',stop_file=str(self.stop))})
+                self.assertIsNone(self.member())
+                self.assertFalse(activity.context_input(self.install,event))
+                raw=(self.root/'data/runtime'/(rt+'-context')/'S901/events.jsonl').read_text('utf8')
+                for secret in ('fixture-host','input-one','writing '+rt):
+                    self.assertNotIn(secret,raw)
+                self.assertFalse(list(self.root.rglob('*.sqlite3')))
 
     def test_context_does_not_count_and_tail_is_bounded(self):
         event=dict(hook_event_name='UserPromptSubmit',session_id='fixture-thread')

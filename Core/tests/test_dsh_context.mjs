@@ -81,6 +81,7 @@ function harness() {
       stops.push({ event, task, flags })
       return { action: flags.length ? 'stop' : 'continue', next_action: 'Finish the original work' }
     },
+    input: async (target,session,runtime,id) => fixture.received.push([target.home,session,runtime,id]),
     observe: async (_target, record) => { observed.push(record) },
   }
   registerContextHooks(ctx, { 'own-session': { project: '3997', home: 'S841' } }, core,
@@ -103,6 +104,25 @@ function harness() {
   return { ctx, fixture, hooks, agent, signal, surface, direct, checkpoint, createUserMessage,
     observed, stops, followups, steering, warnings, enter, request }
 }
+
+test('only the attached session user append records a fresh input', async () => {
+  const h=harness()
+  h.fixture.received=[]
+  const append=(message,session=h.agent.session)=>h.hooks.get('session/event')(session,{type:'user/message',data:message})
+  await append(h.direct) // not admitted by the selected session yet
+  await h.enter([h.direct])
+  await h.request()
+  await append(h.direct,{id:h.agent.session.id})
+  for(const kind of ['retry','paoe-context','paoe-turn','paoe-continuation','paoe-recovery','compact-checkpoint']){
+    await append(h.createUserMessage({source:{kind},content:[]}))
+  }
+  assert.deepEqual(h.fixture.received,[])
+  await append(h.direct)
+  assert.deepEqual(h.fixture.received,[['S841','own-session','dsh',h.direct.id]])
+  h.hooks.get('agent/disposed')({agent:h.agent})
+  await append(h.direct)
+  assert.equal(h.fixture.received.length,1)
+})
 
 test('one generation through steps, steering, late and duplicate ends', async () => {
   const h = harness()

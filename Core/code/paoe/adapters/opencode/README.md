@@ -9,6 +9,8 @@
 
 ## 可选的上下文扩展
 
+扩展在选定会话收到 V2 的 `session.inbox.enqueued` 后，按用户消息的入队号记一次最近输入。跳过本插件的自动续工、执行重试和压缩。扩展和 Core 须配套。只登记唤醒地址时仍能收提醒，不能据此判定此席已提供输入时间。原会话内的任务命令用 `OPENCODE_SESSION_ID` 关联明确焦点。
+
 The server plugin loads the current PAOE originals for each configured OpenCode session. It verifies the session against PAOE Contact. The plugin reuses the same original text while the phase inputs stay current and reads them again when a source changes or after native compaction. The OpenCode request keeps its native user input.
 
 ## Install for a selected session

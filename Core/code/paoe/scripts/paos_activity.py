@@ -1,39 +1,50 @@
 """Project the last verified input, never infer a turn's task from a previous focus.
 
-Use only the registered Codex lifecycle file. No SQL, business text, prompt or
-session identifier is written here. A missing event is not evidence of idleness.
+Project the existing receiver or context logs. Do not persist session IDs,
+prompt text or a second presence ledger. No input is not evidence of idleness.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
-from paos_directory import active_codex_member
+from paos_directory import active_member
 from paos_workstation import WorkstationProblem, posix_windows_drive_locator
 
 TAIL_BYTES = 65536
 
 
-def paths(target):
-    """Resolve paths from Contact only, never from a request or a log record."""
-    if not target or target.get('runtime') != 'codex' or not target.get('session_id'):
+def paths(target, owner=None, data=None):
+    """Allow only existing host log locations for a registered target."""
+    if not target or not target.get('session_id'):
         return None
-    runtime = (target.get('extension') or {}).get('receiver_runtime_file')
-    if not runtime or not target.get('stop_file'):
+    runtime = target.get('runtime')
+    raw = target.get('stop_file')
+    stop = Path(posix_windows_drive_locator(raw)) if raw else None
+    if (stop is None and runtime != 'opencode') or (stop and not stop.is_absolute()):
         return None
-    log = Path(posix_windows_drive_locator(runtime) + '.lifecycle.jsonl')
-    stop = Path(posix_windows_drive_locator(target['stop_file']))
-    return (log, stop) if log.is_absolute() and stop.is_absolute() else None
+    if runtime == 'codex':
+        location = (target.get('extension') or {}).get('receiver_runtime_file')
+        if not location:
+            return None
+        log = Path(posix_windows_drive_locator(location) + '.lifecycle.jsonl')
+    elif runtime in ('opencode', 'dsh') and data and owner:
+        if owner in ('.', '..') or Path(owner).name != owner:
+            return None
+        log = data / 'runtime' / (runtime + '-context') / owner / 'events.jsonl'
+    else:
+        return None
+    return (log, stop) if log.is_absolute() else None
 
 
-def eligible(owner, project_root):
+def eligible(owner, project_root, runtime):
     if not project_root:
-        return owner == 'rooter-001'
-    return active_codex_member(owner, project_root)
+        return owner == 'rooter-001' and runtime == 'codex'
+    return active_member(owner, project_root, runtime)
 
 
 def _tag(*fields):
@@ -61,38 +72,50 @@ def _recent(log):
         except (UnicodeError, ValueError):
             return  # Do not show an older focus past a damaged activity record.
         if isinstance(row, dict):
+            if log.name == 'events.jsonl':
+                row['event'] = row.get('action')
             yield row
 
 
 def _append(log, event, **fields):
-    from wakeup_native.codex_receiver import record_lifecycle
     with log.open('a', encoding='utf-8') as stream:
-        record_lifecycle(stream, event, **fields)
+        if log.name == 'events.jsonl':
+            row = dict(at=datetime.now(timezone.utc).isoformat(), action=event, **fields)
+            stream.write(json.dumps(row) + '\n')
+        else:
+            from wakeup_native.codex_receiver import record_lifecycle
+            record_lifecycle(stream, event, **fields)
 
 
 def input_seen(home, target, turn):
-    """Called under the receiver prepare lock, after identity and STOP checks."""
+    """Called under the owner's lock. Only a verified input may replace a focus."""
     owner = home['home_id']
     files = paths(target)
-    if not files or not eligible(owner, home.get('project_root')):
-        return
+    if not files or not eligible(owner, home.get('project_root'), target['runtime']):
+        return False
+    return _log_input(files, owner, target['session_id'], turn)
+
+
+def _log_input(files, owner, session, turn):
     log, stop = files
-    binding = _tag(owner, target['session_id'])
+    binding = _tag(owner, session)
     if turn:
         turn = _tag(binding, turn)
         if any(r.get('turn') == turn for r in _recent(log)):
-            return
-    if not stop.exists():
-        _append(log, 'work_input', binding=binding, turn=turn or None)
+            return False
+    if stop and stop.exists():
+        return False
+    _append(log, 'work_input', binding=binding, turn=turn or None)
+    return True
 
 
-def latest(owner, target, project_root):
+def latest(owner, target, project_root, data=None):
     """Return only a timestamp and a candidate focus; the TODO must confirm it."""
-    files = paths(target)
-    if not files or not eligible(owner, project_root):
+    files = paths(target, owner, data)
+    if not files or not eligible(owner, project_root, target['runtime']):
         return None
     log, stop = files
-    if stop.exists():
+    if stop and stop.exists():
         return None
     binding = _tag(owner, target['session_id'])
     focuses = {}
@@ -109,7 +132,8 @@ def latest(owner, target, project_root):
                 return dict(at=at, task=focuses.get(at))
     except (OSError, ValueError, TypeError):
         return dict(at=None, task=None, error='unreadable')
-    return dict(at=None, task=None)
+    # A Contact alone cannot prove that an optional plugin is loaded.
+    return dict(at=None, task=None) if target['runtime'] == 'codex' else None
 
 
 def confirmed(activity, focus, tasks):
@@ -123,19 +147,68 @@ def confirmed(activity, focus, tasks):
     return dict(at=activity['at'], task=focus, title=task['title'])
 
 
+def context_home(installation, runtime, session):
+    """Match an adapter session to one registered owner. An alias is not a second seat."""
+    from paos_attention_home import resolve_home_by_registry
+    from paos_contact import load_native_targets
+    targets = load_native_targets(Path(installation).parent, installation_path=installation) or {}
+    matches = [(key, target) for key, target in targets.items()
+               if target.get('runtime') == runtime and target.get('session_id') == session]
+    if len(matches) != 1:
+        return None
+    owner, target = matches[0]
+    home = resolve_home_by_registry(owner, installation_file=str(installation))
+    return home, target
+
+
+def context_input(installation, event):
+    """Receive only IDs from a selected plugin. Verify Contact and TEAM before appending.
+    A replay, stopped or non-matching Home records nothing. Never call Mint or Web APIs.
+    """
+    from paos_installation import effective_data_root, load_installation_descriptor
+    from paos_local_writer import edit_file
+    runtime, session, mid = event['runtime'], event['session'], event['input']
+    if runtime not in ('opencode', 'dsh') or not all(isinstance(v, str) and v for v in (mid, session)):
+        return False
+    match = context_home(installation, runtime, session)
+    if match is None:
+        return False
+    home, target = match
+    owner = home['home_id']
+    if (owner, home['project_id']) != (event['home'], event['project']):
+        return False
+    data = effective_data_root(load_installation_descriptor(installation))
+    files = paths(target, owner, data)
+    if not files or (files[1] and files[1].exists()) or not eligible(owner, home['project_root'], runtime):
+        return False
+    with edit_file(files[0]):
+        return _log_input(files, owner, session, mid)
+
+
 def focus_ticket(installation):
     """Pin the input before a task edit; a delayed finish cannot claim new input."""
-    from codex_receiver_session_start import registered_target
-    from paos_installation import load_installation_descriptor
-    session = os.environ.get('CODEX_THREAD_ID')
-    if not session:
+    from paos_installation import load_installation_descriptor, effective_data_root
+    signals = [(host, os.environ[key]) for host, key in (
+        ('codex', 'CODEX_THREAD_ID'), ('opencode', 'OPENCODE_SESSION_ID'), ('dsh', 'DSH_SESSION_ID'))
+        if os.environ.get(key)]
+    if len(signals) != 1:
         return None
     try:
-        home, target = registered_target(session, load_installation_descriptor(installation))
+        runtime, session = signals[0]
+        cfg = load_installation_descriptor(installation)
+        data = effective_data_root(cfg)
+        if runtime == 'codex':
+            from codex_receiver_session_start import registered_target
+            home, target = registered_target(session, cfg)
+        else:
+            pair = context_home(installation, runtime, session)
+            if not pair:
+                return None
+            home, target = pair
         owner = home['home_id']
-        item = latest(owner, target, home.get('project_root'))
+        item = latest(owner, target, home.get('project_root'), data)
         if item and item['at']:
-            return owner, paths(target), item['at']
+            return owner, paths(target, owner, data), item['at']
     except (OSError, ValueError, RuntimeError, KeyError, WorkstationProblem) as exc:
         print(f'activity unavailable: {type(exc).__name__}', file=sys.stderr)
     return None
@@ -148,13 +221,13 @@ def focus_saved(ticket, result):
     if owner != result.get('home') or not result.get('task_id'):
         return
     try:
-        if log.is_file() and not stop.exists():
+        if log.is_file() and not (stop and stop.exists()):
             _append(log, 'work_focus', input_at=at, task=result['task_id'])
     except OSError as exc:
         print(f'activity unavailable: {type(exc).__name__}', file=sys.stderr)
 
 
-def summary(installation, project=None):
+def summary(installation, project=None, *, compact=False):
     """Read the roster once. Only a matching focus needs a TODO read."""
     from paos_agent_numbers import load_numbers, resolve_numbers_path
     from paos_contact import load_native_targets
@@ -172,7 +245,7 @@ def summary(installation, project=None):
     rows = []
 
     def add(owner, pid, root, folder):
-        item = latest(owner, targets.get(owner), root)
+        item = latest(owner, targets.get(owner), root, data)
         if item and item.get('task'):
             try:
                 raw = (folder / 'TODO.md').read_bytes()
@@ -192,4 +265,24 @@ def summary(installation, project=None):
                 add(owner, pid, root, root / 'Workstations' / owner)
     if not project and cfg.get('rooter_home'):
         add('rooter-001', '', None, Path(posix_windows_drive_locator(cfg['rooter_home'])))
+    if compact:
+        from paos_content import read_changes_db
+        from paos_presence import session_states
+        sessions = {k: v.get('session_id') for k, v in targets.items() if v.get('session_id')}
+        with read_changes_db(data) as db:
+            states = session_states(db, sessions)
+        for row in rows:
+            item = row.pop('activity')
+            row.update(last_input_at=(item or {}).get('at'), confirmed_task=(item or {}).get('task'),
+                       state=states.get(row['home'], 'unknown'))
+            if item is None:
+                row['input_status'] = 'unavailable'
+            elif item.get('error'):
+                row['input_status'] = item['error']
     return dict(ok=True, members=rows)
+
+
+if __name__ == '__main__':
+    # The two plugin adapters send a small envelope on stdin, never the native event.
+    recorded = context_input(Path(sys.argv[1]), json.load(sys.stdin.buffer))
+    print(json.dumps(dict(ok=True, recorded=recorded)))

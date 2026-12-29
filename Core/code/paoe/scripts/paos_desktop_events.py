@@ -137,7 +137,7 @@ class Events:
             self.publish('service', {'error': exc.code})
             targets = {}
         self.activity = {p: who for who, target in targets.items()
-                         for p in activity_paths(target) or ()}
+                         for p in activity_paths(target, who, self.data) or () if p}
         paths.update(p.parent for p in self.activity if p.parent.is_dir())
         for path in paths:
             if path.is_dir() and not any(path != p and path.is_relative_to(p) for p in paths):

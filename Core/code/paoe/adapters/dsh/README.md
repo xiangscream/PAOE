@@ -2,6 +2,8 @@
 
 此插件在选定 DSH 原会话的业务请求中带入工位和任务原文。它调用该安装的 `paos context read`、`context stop` 和 Contact 读面。登记之外的会话沿用 DSH 自身行为。适配的宿主接口版本为 0.2.2-rc.2。
 
+插件在选定会话收到 `session/event` 的 `user/message` 后，只认来源为 `user` 且有消息号的记录。重试、压缩与自动补入的上下文不会刷新最近输入。插件和 Core 须配套。原会话内的任务命令用 `DSH_SESSION_ID` 关联明确焦点。新增记录不保存对话正文，停用本插件后不再产生新记录。
+
 ## 安装与选定会话
 
 先在自己的 DSH 原会话运行 `paos --json wake status <项目号> <员工号>`。核对 `configured` 为 true、`runtime` 为 `dsh`，并将 `native_session_id` 与宿主显示的当前会话 ID 核对。二者一致后，将该 ID 用作下方 `sessions` 的键。

@@ -98,9 +98,31 @@ def run(browser, folder, count, hold):
         expect(recent).to_contain_text('本轮未关联')
         save(root/'data/contact/native-targets.json',{'S901':dict(target,session_id='rebound')})
         expect(recent).to_contain_text('暂无记录')
+        # Brand-new plugin paths: the first append below creates multiple
+        # directories and must be visible without a page reload.
+        profiles={'S911':dict(runtime='opencode',session_id='ses_demo'),
+                  'S912':dict(runtime='dsh',session_id='dsh_demo',stop_file=str(stop))}
+        save(root/'项目 2102/TEAM.md','## 当前成员\n### S911\n- Harness：OpenCode。\n- 成员状态：在队。\n- 职责：主笔（OpenCode）\n'
+             '### S912\n- Harness：DSH。\n- 成员状态：在队。\n- 职责：校对（DSH）\n')
+        save(root/'data/contact/native-targets.json',{
+            **profiles,'S901':target, 'S902':dict(runtime='antigravity',session_id='fixture-other')})
+        prompt('joint')
+        expect(recent).to_contain_text('本轮未关联')
+        for seat,profile in profiles.items():
+            event=dict(project='2102',home=seat,runtime=profile['runtime'],session=profile['session_id'],input='demo')
+            assert activity.context_input(backend.install,event)
+            expect(row(seat)).to_contain_text('本轮未关联')
+            var='DSH_SESSION_ID' if seat=='S912' else 'OPENCODE_SESSION_ID'
+            backend.env.pop('CODEX_THREAD_ID',None)
+            backend.env[var]=event['session']
+            backend.cli('task','update',seat,'copy','--focus','--plan','核对本项')
+            del backend.env[var]
+            expect(row(seat)).to_contain_text('copy')
+        expect(row('S902')).to_contain_text('未提供')
+        shot(ui,'activity-hosts')
         assert not list(root.rglob('*.sqlite3'))
         assert not issues,issues
-        print('PASS real SSE, explicit focus, reconnect, next input, STOP, rebind; no SQLite files',flush=True)
+        print('PASS real SSE, explicit focus, reconnect, next input, STOP, rebind, OpenCode/DSH first append; no SQLite files',flush=True)
         ui.close()
 
 

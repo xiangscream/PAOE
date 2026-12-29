@@ -23,6 +23,7 @@ def add_task_parser(sub) -> None:
     add_journal_commands(group)
     activity = group.add_parser("activity", help="只读各席最近输入时间与本轮明确焦点，未提供不表示空闲")
     activity.add_argument("--project", help="只看该项目")
+    activity.add_argument("--summary", action="store_true", help="只读本轮时间、明确任务号与独立会话状态")
     update = group.add_parser("update", help="按本人任务号更新打算、呈现入口或切换焦点")
     update.add_argument("home")
     update.add_argument("task")
@@ -78,7 +79,7 @@ def execute_task(args, installation: Path) -> dict:
     """Only an explicit acceptance needs the legacy team protocol."""
     if args.task_command == 'activity':
         from paos_activity import summary
-        return summary(installation, args.project)
+        return summary(installation, args.project, compact=args.summary)
     confirms = (args.task_command == 'new' or
                 (args.task_command == 'update' and args.focus) or
                 (args.task_command == 'log' and args.task and args.next is not None))

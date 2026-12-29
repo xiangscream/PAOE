@@ -5,6 +5,33 @@ import { validateContact } from '../code/paoe/adapters/opencode/index.mjs'
 const target = { project: '3004', home: 'S042' }
 const base = { configured: true, runtime: 'opencode', native_session_id: 'ses_ok' }
 
+test('only admitted native prompts for the selected seat record activity', async t => {
+  const {default: plugin} = await import('../code/paoe/adapters/opencode/index.mjs')
+  const {PaosCore} = await import('../code/paoe/adapters/dsh/paos-core.mjs')
+  const calls=[]
+  t.mock.method(PaosCore.prototype,'input',async (who,sid,runtime,id)=>calls.push([who.home,sid,runtime,id]))
+  const type='session.inbox.enqueued'
+  let finish
+  const done=new Promise(resolve=>{finish=resolve})
+  const dispose=await plugin.setup({
+    options:{installation:process.cwd(),sessions:{ses_test:{project:'3002',home:'S901'}}},
+    storage:{get:async k=>k.endsWith(':automatic')?{id:'automatic'}:null},
+    session:{hook:async()=>({dispose(){}})},
+    event:{async *subscribe({types}){
+      assert.ok(types.includes(type))
+      for(const [sessionID,inboxID,kind] of [
+        ['ses_other','other','user'],['ses_test','automatic','user'],['ses_test','tool','shell'],
+        ['ses_test','compact','compaction'],['ses_test','first','user'],['ses_test','second','user'],
+      ])yield {type,data:{sessionID,inboxID,item:{type:kind}}}
+      finish()
+    }},
+  })
+  await done
+  await new Promise(resolve=>setImmediate(resolve))
+  dispose()
+  assert.deepEqual(calls,[['S901','ses_test','opencode','first'],['S901','ses_test','opencode','second']])
+})
+
 test('normal OpenCode Contact accepts a nullable STOP path when not stopped', () => {
   const row = validateContact({ ...base, stop_present: false, stop_file: null }, target, 'ses_ok')
   assert.equal(row.stop_file, null)
