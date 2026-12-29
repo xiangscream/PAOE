@@ -7,7 +7,7 @@ from pathlib import Path
 from codex_receiver_session_start import registered_target
 from paos_attention_service import AttentionServiceProblem
 from paos_contact import _codex_receiver_view
-from paos_directory import read_directory
+from paos_directory import active_codex_member
 from paos_home import HomeProblem
 from paos_installation import effective_data_root, load_installation_descriptor, resolve_installation_path
 from wakeup_native.codex_transport import current_pipe, desktop_scope
@@ -22,13 +22,8 @@ def inspect_owner(descriptor, owner, expected):
         return "binding_changed"
     if Path(target["stop_file"]).exists():
         return "stopped"
-    if home["project_root"]:
-        team = read_directory(Path(home["project_root"]) / "TEAM.md", {owner}, None)
-        row = team.get(owner)
-        if (not row or not row["harness"].startswith("Codex")
-                or row["status"].startswith(("已交接", "暂停", "退役", "已退役", "备用", "未启用", "已停用"))
-                or "人工联系" in row["status"]):
-            return "membership_changed"
+    if home["project_root"] and not active_codex_member(owner, home["project_root"]):
+        return "membership_changed"
     return _codex_receiver_view(target)["state"]
 
 

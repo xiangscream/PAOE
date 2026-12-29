@@ -21,6 +21,8 @@ def add_task_parser(sub) -> None:
         dest="task_command", required=True
     )
     add_journal_commands(group)
+    activity = group.add_parser("activity", help="只读各席最近输入时间与本轮明确焦点，未提供不表示空闲")
+    activity.add_argument("--project", help="只看该项目")
     update = group.add_parser("update", help="按本人任务号更新打算、呈现入口或切换焦点")
     update.add_argument("home")
     update.add_argument("task")
@@ -74,6 +76,22 @@ def add_task_parser(sub) -> None:
 
 def execute_task(args, installation: Path) -> dict:
     """Only an explicit acceptance needs the legacy team protocol."""
+    if args.task_command == 'activity':
+        from paos_activity import summary
+        return summary(installation, args.project)
+    confirms = (args.task_command == 'new' or
+                (args.task_command == 'update' and args.focus) or
+                (args.task_command == 'log' and args.task and args.next is not None))
+    if not confirms:
+        return _execute(args, installation)
+    from paos_activity import focus_ticket, focus_saved
+    ticket = focus_ticket(installation)
+    result = _execute(args, installation)
+    focus_saved(ticket, result)
+    return result
+
+
+def _execute(args, installation):
     if hasattr(args, 'journal'):
         return args.journal(installation, args)
     if args.task_command == 'accept':
@@ -232,7 +250,7 @@ def record(installation: Path, args: Namespace) -> dict:
             raise ValueError("写下这次的原话或处理")
         block = paragraph(owner,via,quote,body,key,personal=personal)
         written = add_turn(home,task["id"],note=note,key=key,block=block,plan=args.next)
-    result = dict(ok=True,task_id=task["id"],location=ref,replayed=not written)
+    result = dict(ok=True,home=owner,task_id=task["id"],location=ref,replayed=not written)
     if args.mail:
         try:
             receipt = delete_input(home, message_id=args.mail, disposition="transferred",

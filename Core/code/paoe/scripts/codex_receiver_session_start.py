@@ -100,10 +100,10 @@ def observe_hook_entry(event, *, installation_path=None, entrypoint='receiver'):
 def prepare(event):
     if not _is_prepare_event(event):
         return "receiver_prepare_skipped: unsupported_event"
-    return prepare_current(event=event)
+    return prepare_current(event=event, observe_input=True)
 
 
-def prepare_current(*, event=None, update=False, installation_path=None, expected_home=None):
+def prepare_current(*, observe_input=False, event=None, update=False, installation_path=None, expected_home=None):
     """Use a native Hook's Owner, or the manual caller's Desktop environment."""
     thread_id = os.environ.get("CODEX_THREAD_ID", "")
     receiver_environment = None
@@ -158,6 +158,14 @@ def prepare_current(*, event=None, update=False, installation_path=None, expecte
     with edit_file(runtime):
         if stop.exists():
             return "receiver_prepare_skipped: original_STOP_present"
+        if observe_input and event and event["hook_event_name"] == "UserPromptSubmit":
+            # Only the global receiver entry owns this observation. The context
+            # hook can prepare the same seat but must not duplicate its input.
+            from paos_activity import input_seen
+            try:
+                input_seen(home, target, event.get("turn_id"))
+            except (OSError, ValueError) as exc:
+                print(f"activity unavailable: {type(exc).__name__}", file=sys.stderr)
         if update:
             retire_owned_runtime(runtime, stop)
         elif runtime.exists():

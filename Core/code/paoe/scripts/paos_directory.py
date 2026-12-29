@@ -78,6 +78,14 @@ def directory(text: str, registered: set[str], numbers: dict[str, str] | None) -
     return found
 
 
+def active_codex_member(owner: str, project_root: str | Path) -> bool:
+    """Use the same explicit TEAM exclusions for login recovery and activity."""
+    row = read_directory(Path(project_root) / "TEAM.md", {owner}, None).get(owner)
+    return bool(row and row["harness"].startswith("Codex")
+                and not row["status"].startswith(("已交接", "暂停", "退役", "已退役", "备用", "未启用", "已停用"))
+                and "人工联系" not in row["status"])
+
+
 def read_directory(
     path: Path, registered: set[str], numbers: dict[str, str] | None
 ) -> dict[str, dict]:

@@ -17,6 +17,7 @@ from board_signals import BoardSignals
 INSTALL = Path(os.environ['PAOS_INSTALLATION_FILE']) if __name__ == '__main__' else None
 if INSTALL:
     sys.path.insert(0, str(Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scripts'))
+import paos_activity
 import paos_work_guard
 SCRIPTS = Path(paos_work_guard.__file__).resolve().parent
 from paos_agent_numbers import load_numbers, resolve_numbers_path
@@ -58,6 +59,7 @@ class Reader:
         self.errors = {}
         self.reads = []
         self.sessions = {}
+        self.targets = {}
         self.signals = BoardSignals(self.data)
         self.feedback = Feedback(self)
 
@@ -154,8 +156,9 @@ class Reader:
 
     def bound_sessions(self) -> dict[str, str | None]:
         targets = load_native_targets(self.data, installation_path=self.install) or {}
-        return {who: (targets.get(who) or targets.get(p['staff']) or {}).get('session_id')
-                for who, p in self.people.items()}
+        self.targets = {who: targets.get(who) or targets.get(p['staff']) or {}
+                        for who, p in self.people.items()}
+        return {who: target.get('session_id') for who, target in self.targets.items()}
 
     def presence_changes(self, rebound: bool) -> dict[str, str]:
         """Host events change visibility without editing the task, layout or activity history."""
@@ -197,6 +200,10 @@ class Reader:
                     state = read_record(db, who, sid) if sid else None
                     self.people[who]['presence'] = state['state'] if state else 'unknown'
             self.sessions = sessions
+        for who in homes if full else affected:
+            p = self.people[who]
+            recent = paos_activity.latest(who, self.targets.get(who), self.roots.get(p['pid']))
+            p['activity'] = paos_activity.confirmed(recent, p['focus'], p['tasks'])
         snapshot=dict(people=list(self.people.values()),errors=self.errors,
                     roots={pid:str(root) for pid,root in self.roots.items()},
                     watch={who:str(f) for who,f in self.files.items()},
@@ -514,6 +521,11 @@ if __name__=='__main__':
         request=json.loads(line)
         try:
             result={'value':reader.request(request['op'],request.get('who'))}
+            if request['op'] == 'snapshot' and request.get('who') is None:
+                # Local file subscriptions belong to the worker, not the web API.
+                result['value']['activityFiles'] = {
+                    who: [str(p) for p in files] for who, target in reader.targets.items()
+                    if (files := paos_activity.paths(target))}
         except ERRORS as exc:
             result={'error':str(exc)}
         print(json.dumps(dict(id=request['id'],**result),ensure_ascii=False),flush=True)

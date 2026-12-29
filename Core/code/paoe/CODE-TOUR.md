@@ -209,6 +209,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_attention_home.py`](scripts/paos_attention_home.py), [`paos_attention_service.py`](scripts/paos_attention_service.py), [`paos_agent_activation.py`](scripts/paos_agent_activation.py) | 定位工位，合并待办与输入，按需登记提醒 | 查询、处置和唤醒分开 |
 | [`paos_input_history.py`](scripts/paos_input_history.py) | 按批次归档和回读历史 | 先核整批目标，移动中断时检查实际去向 |
 | [`paos_input_cleanup.py`](scripts/paos_input_cleanup.py) | 清理收件人的临时输入 | 先保留独有信息，仍有依赖的原件要留下 |
+| [`paos_activity.py`](scripts/paos_activity.py) | 从 Codex 生命周期日志读最近输入，按本人明确写入的焦点核对 TODO | 只接全局接收入口，跳过旧焦点和停用绑定。用 [隔离用例](../../tests/system-board/test_activity.py) 核对重新绑定、断开和占锁 |
 | [`paos_guidance.py`](scripts/paos_guidance.py), [`paos_mint.py`](scripts/paos_mint.py), [`paos_presence.py`](scripts/paos_presence.py) | 开工提示、业务检查点与本人会话登记 | 登记在线不能证明读信或完成工作 |
 | [`paos_wake_receipt.py`](scripts/paos_wake_receipt.py) | 按原生宿主证据解释一次提交 | 这里不发请求，也不决定能否重试 |
 | [`paos_cat_cli.py`](scripts/paos_cat_cli.py), [`paos_cat_activation.py`](scripts/paos_cat_activation.py), [`paos_external_contact.py`](scripts/paos_external_contact.py) | 命令行接入 CAT 和跨工位讨论 | 调用已有后台 |

@@ -193,9 +193,13 @@ class SystemView extends ItemView{
           updatePresence(true)
           // Reconcile files touched while attaching the initial watchers.
           board.highlight(readHighlight(highlightFile))
-          const recent=Object.entries(snap.watch).filter(([,file])=>{
-            try{return fs.statSync(file).mtimeMs>=query}catch(e){return e.code==='ENOENT'}
-          }).map(([who])=>who)
+          function touched(file,missing){
+            try{return fs.statSync(file).mtimeMs>=query}
+            catch(e){if(e.code==='ENOENT')return missing;throw e}
+          }
+          const recent=Object.entries(snap.watch).filter(([who,file])=>
+            touched(file,true)||(snap.activityFiles?.[who]||[]).some(f=>touched(f,false))
+          ).map(([who])=>who)
           if(recent.length)refresh(recent)
         }
       }catch(e){if(session===epoch)report(e)}

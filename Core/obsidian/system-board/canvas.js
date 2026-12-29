@@ -340,6 +340,16 @@ function mount(root,api){
    body.append(picks,send,status)
  }
 
+ function activityLabel(item){
+   if(!item)return '最近输入 · 未提供'
+   if(item.error==='unreadable')return '最近输入 · 暂不可读'
+   if(!item.at)return '最近输入 · 暂无记录'
+   const when=new Date(item.at)
+   const time=when.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
+   const day=when.toDateString()===new Date().toDateString()?'':when.toLocaleDateString('zh-CN')+' '
+   const focus=item.task?item.task+' '+item.title:'本轮未关联'
+   return '最近输入 '+day+time+' · '+focus
+ }
  function personState(label,p){
    label.textContent=status(p)
    label.dataset.presence=p.error?'ended_error':p.presence
@@ -382,7 +392,10 @@ function mount(root,api){
        personState(state,p)
        head.append(el('b','code',p.staff),state)
        const projectLabel=el('small','clip muted',caption+'　·　'+p.tasks.length+' 项')
-       info.append(head,role,projectLabel)
+       const activity=el('small','member-activity clip',activityLabel(p.activity))
+       if(p.activity?.at)activity.dataset.at=p.activity.at
+       activity.title=activity.textContent
+       info.append(head,role,projectLabel,activity)
        row.title=[p.staff,role.textContent,caption,'查看待办'].join(' · ')
        row.append(face,info)
        rows.push(row)

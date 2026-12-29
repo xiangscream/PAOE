@@ -30,6 +30,8 @@ version: 32
 
 ## Home 读面
 
+`paos --json task activity` 一次读各席最近输入。加 `--project 3002` 只查该项目。`activity: null` 表示未提供，`at: null` 表示未见有效记录，`error` 标明读取异常。时间用 UTC。只有本人在本轮通过 `task new`、`task update --focus` 或具名 `task log <工号> <任务号> --next` 明确写回，且任务仍是当前未办结项，才显示任务号和标题。其他输入显示「本轮未关联」。按需查询，不改变在线状态或收件状态。
+
 `task resume <本人Sxxx> [TaskID]` 从当前或指定任务读回目标、原话、共用稿和近期经过；`task new <本人Sxxx> --title ... --next ... [--quote ...] [--note <共用Markdown>] [--present <作品>]` 新开一项并分配短任务号 T1、T2。单人在本人 TODO 的该任务正文记录；多人共用一份 Markdown 稿时用 `--note`，不维护独立副本。
 `task log <本人Sxxx> [TaskID] --body ... [--quote ...] [--via ...] [--next ...] [--mail <原消息ID>]` 写入原话、处理、下一步或来稿；`--mail` 读取原信，成功写入任务/共用稿后自动收起原信，无需先认领。普通消息可直接 `paos agent send`，不要求先建任务号。明确的阶段交付 `stage deliver`、整项验收 `task accept`、真实入职与团队流程继续用原命令。
 

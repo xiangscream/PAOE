@@ -329,6 +329,9 @@ def check(path, commit, plugins=None, desktop=None):
         subprocess.run(["node", "Core/tests/system-board/methods.cjs"], cwd=root, env=plugin_env, check=True)
         for suite in ("test_system.py", "test_highlight.py", "test_signals.py"):
             subprocess.run([*python, "Core/tests/system-board/" + suite, "-v"], cwd=root, check=True)
+        # A real Hook-to-member update must survive the standalone plugin bundle.
+        subprocess.run([*python, "Core/tests/system-board/test_activity.py", "-v"], cwd=root, env=plugin_env, check=True)
+        subprocess.run([*python, "tests/ui/live_activity.py", "--count", "4"], cwd=root, env=plugin_env, check=True)
         subprocess.run(["node", "Core/tests/system-board/open.cjs"], cwd=root, check=True)
         subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, env=plugin_env, check=True)
         subprocess.run([*python, "Core/code/paoe/scripts/verify.py"],

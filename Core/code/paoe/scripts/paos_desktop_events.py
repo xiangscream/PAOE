@@ -16,6 +16,9 @@ from paos_content_watch_win32 import (
     DirectorySubscription, Overflow, close_event, create_manual_event, set_event, wait_any,
 )
 from paos_content import db_path
+from paos_activity import paths as activity_paths
+from paos_contact import load_native_targets
+from paos_workstation import WorkstationProblem
 from paos_data_paths import contact_store_path
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_desktop_setup import records
@@ -41,6 +44,7 @@ class Events:
     def __init__(self, app):
         self.app = app
         self.clients = set()
+        self.activity = {}
         self.watches = {}
         self.lock = Lock()
         self.ready = Event()
@@ -124,6 +128,17 @@ class Events:
         paths = {self.data, *self.roots}
         if self.rooter:
             paths.add(self.rooter)
+        # Some registered receiver logs live outside both the vault and Data.
+        # Match exact local filenames; SSE carries only the changed Home IDs.
+        try:
+            targets = load_native_targets(self.data, installation_path=install) or {}
+        except WorkstationProblem as exc:
+            # Keep the Contact directory watched. A repaired file rebuilds the subscriptions.
+            self.publish('service', {'error': exc.code})
+            targets = {}
+        self.activity = {p: who for who, target in targets.items()
+                         for p in activity_paths(target) or ()}
+        paths.update(p.parent for p in self.activity if p.parent.is_dir())
         for path in paths:
             if path.is_dir() and not any(path != p and path.is_relative_to(p) for p in paths):
                 yield path
@@ -183,8 +198,8 @@ class Events:
         journal = self.journal
         registry = data/'project-registry/projects'
         rebound = self.contacts in paths
-        changed = set()
-        rebuild = any(path.parent == registry and path.suffix == '.json' for path in paths)
+        changed = {self.activity[p] for p in paths if p in self.activity}
+        rebuild = rebound or any(path.parent == registry and path.suffix == '.json' for path in paths)
         full = rebuild or self.numbers in paths
         if self.rooter and self.rooter/'TODO.md' in paths:
             changed.add('rooter-001')

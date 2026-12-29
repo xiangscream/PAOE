@@ -82,20 +82,31 @@ module.exports.watch=function watch(snapshot,dir,refresh,updatePresence,issue){
   })
   // The host can start or finish a turn without touching a note. A fresh vault
   // may not have a contact or event directory yet. Watch its parent until then.
-  function observeStore(file,changed,journal=false){
-    const folder=path.dirname(file),base=path.basename(file)
+  const stores=new Map()
+  function observeStore(file,changed){
+    const folder=path.dirname(file)
+    if(!stores.has(folder))stores.set(folder,new Map())
+    stores.get(folder).set(path.basename(file),changed)
+  }
+  observeStore(snapshot.journal,'presence')
+  observeStore(snapshot.journal+'-wal','presence')
+  observeStore(snapshot.contacts,snapshot.activityFiles?null:'contacts')
+  for(const [home,files] of Object.entries(snapshot.activityFiles||{})){
+    for(const file of files)observeStore(file,home)
+  }
+  // STOP and the lifecycle log often share a directory. Subscribe once.
+  for(const [folder,files] of stores){
     const subscribe=()=>on(folder,n=>{
-      if(!n||n===base||(journal&&n===base+'-wal'))invalidate(changed)
+      if(!n)files.forEach(invalidate)
+      else if(files.has(n))invalidate(files.get(n))
     })
-    if(fs.existsSync(folder)){subscribe();return}
+    if(fs.existsSync(folder)){subscribe();continue}
     const parent=on(path.dirname(folder),name=>{
       if((!name||name===path.basename(folder))&&fs.existsSync(folder)){
-        parent.close();subscribe();invalidate(changed)
+        parent.close();subscribe();files.forEach(invalidate)
       }
     })
   }
-  observeStore(snapshot.journal,'presence',true)
-  observeStore(snapshot.contacts,'contacts')
   on(snapshot.registration,n=>{if(!n||n.endsWith('.json'))invalidate(null)})
   for(const root of Object.values(snapshot.roots)){
     if(fs.existsSync(root))on(root,n=>{if(!n||n==='TEAM.md'||n==='Workstations')invalidate(null)})
