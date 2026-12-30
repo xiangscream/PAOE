@@ -66,7 +66,7 @@
    paos workstation init '<project-id>' '<本人Sxxx>' --root '<项目根绝对路径>' --prepare-project --role '<本职工作>'
    ```
    `--prepare-project` 补齐项目首页、团队、历史和 AGENTS 入口，保留已有正文。不带这个选项时，只建立工位和基础目录。先从新工位的 ENTRY 打开项目 AGENTS，确认读得到公共约定，再接入本人原会话。
-4. **按需接入宿主提醒**　本人按实际使用的 Harness 沿[共享入职说明](Workstations/_workstation/notices/README.md#入职)接入；PAOE 主体 GUI 可登记工位、配置各端、查看 `wake status` 与触发消息，无需手写 JSON。未接入不影响 `task new/log/resume` 与普通消息直发，不要求 Rooter 代办或预设账号。已有工位重入保留原稿。
+4. **按需接入宿主提醒**　本人按实际使用的 Harness 沿[共享入职说明](Workstations/_workstation/notices/README.md#入职)接入；桌面「工作区设置」 可登记工位、配置各端、查看 `wake status` 与触发消息，无需手写 JSON。未接入不影响 `task new/log/resume` 与普通消息直发，不要求 Rooter 代办或预设账号。已有工位重入保留原稿。
 5. **入职与首次验证**：
    本人从原会话用 `task resume <本人Sxxx>` 接回当前任务；新事用 `task new`，来信或原话用 `task log`（来信用 `--mail` 入稿并收原信），普通消息直接 `agent send`。真实入职与验收按[共享入职说明](Workstations/_workstation/notices/README.md#入职)保留原流程，不要求强制认领。
 

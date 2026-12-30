@@ -23,7 +23,7 @@ version: 19
 
 Rooter沿 Human 运行维护授权处理安装和跨项目机械问题。项目目标归 Coordinator，产品代码归原专业作者，成员维护自己的 Current。
 
-新版本的发行主线是 Windows 独立桌面软件：PAOE Desktop 内含 PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。解压到有写入权限的位置即可使用，按主人实际使用的宿主接入；CLI 与原画板共用同一安装。Obsidian 仅作普通笔记载体，旧插件版已收起，原有 obsidian://open 链接照常可用。不要求预设账号、全部启用或私有服务；维护时只处理实际启用项与已有原件。新工位不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有文件暂时沿用，联系查询与外部授权收发走主体共享 Contact 入口。
+新版本的发行主线是 Windows 独立桌面软件：PAOE Desktop 内含 PAOE 主体（含唤醒）、Mint、CAT、协作画板与 Dot 桥。解压到有写入权限的位置即可使用，按主人实际使用的宿主接入；CLI 与原画板共用同一安装。Obsidian 仅作普通笔记载体，原有 obsidian://open 链接照常可用。不要求预设账号、全部启用或私有服务；维护时只处理实际启用项与已有原件。新工位不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有文件暂时沿用，联系查询与外部授权收发走主体共享 Contact 入口。
 
 ## 原入口恢复
 

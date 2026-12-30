@@ -36,7 +36,7 @@ System 公共版本通过 GitHub 主仓库与固定 tag 同步；Libraries 使�
 
 ## 启用总画板
 
-新版本的发行主线是 Windows 独立桌面软件：PAOE Desktop 内含 PAOE 主体（含唤醒）、Mint、CAT、System 画板与 Dot 桥。解压后直接使用，按主人实际使用的宿主接入；CLI 与原画板共用同一安装。Obsidian 仅作普通笔记载体，旧插件版已收起，原有 obsidian://open 链接照常可用。不要求预设账号、全部启用或私有服务。新工位初始化只生成 `ENTRY.md`、`TODO.md`、`mailbox/` 与共享收件选择，不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有这些文件暂时沿用。
+新版本的发行主线是 Windows 独立桌面软件：PAOE Desktop 内含 PAOE 主体（含唤醒）、Mint、CAT、协作画板与 Dot 桥。解压后直接使用，按主人实际使用的宿主接入；CLI 与原画板共用同一安装。Obsidian 仅作普通笔记载体，原有 obsidian://open 链接照常可用。不要求预设账号、全部启用或私有服务。新工位初始化只生成 `ENTRY.md`、`TODO.md`、`mailbox/` 与共享收件选择，不再逐席生成联系文件、本地 `notices/README.md` 或四端脚本；旧工位已有这些文件暂时沿用。
 
 工位保留自己的 TODO，项目保留 INDEX、TEAM 和作品。安装并打开 [PAOE 独立桌面版](../UPGRADE.md#独立版)。不用画板也可以在原会话办信、交稿和继续工作；日常用 `task new/log/resume`，普通消息可直接发。
 
@@ -90,7 +90,7 @@ CLI/API 检查先走用户使用的公开入口，在隔离目录复用安装中
 paos --json content watch --rules-status
 ```
 
-新版从 PAOE 主体的后台服务查看 Mint 状态。异常记录在库外数据目录的 `runtime/plugins/mint.log`。重启 Mint 时会核对停机期间的变化。旧安装升级前先交接旧观察器，保留一个监听入口。
+新版从 桌面「本地服务」查看 Mint 状态。异常记录在库外数据目录的 `runtime/plugins/mint.log`。重启 Mint 时会核对停机期间的变化。旧安装升级前先交接旧观察器，保留一个监听入口。
 
 ### 手动诊断
 

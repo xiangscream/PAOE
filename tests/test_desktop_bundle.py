@@ -308,12 +308,27 @@ def plugin_lifecycle(folder: Path) -> None:
     print('Desktop plugin toggle and restart without each directory:', ', '.join(sorted(names)))
 
 
+def check_desktop_entries(bundle: zipfile.ZipFile) -> None:
+    """Check the files a user actually opens, including the standalone README."""
+    retired = ('再装配套插件', '命令面板', '绑定或唤醒', '登记新的会话地址',
+               '只提醒这个工位', 'paos install board', 'paos install obsidian')
+    for name in bundle.namelist():
+        if name.endswith('.md'):
+            text = bundle.read(name).decode('utf-8-sig')
+            for phrase in retired:
+                if phrase in text:
+                    raise ValueError(f'Retired setup instruction in {name}: {phrase}')
+        if name.startswith(package.ROOT + 'app/') and Path(name).name in {'main.js', 'manifest.json'}:
+            raise ValueError('Unexpected host entry in desktop runtime: ' + name)
+
+
 def smoke(archive: Path) -> None:
     """A fresh folder, a growing workspace, a restart and a read-only preview."""
     with tempfile.TemporaryDirectory(prefix='PAOE 空白电脑 ') as tmp:
         root = Path(tmp).resolve()
         folder = root / 'PAOE-Desktop'
         with zipfile.ZipFile(archive) as bundle:
+            check_desktop_entries(bundle)
             for member in bundle.namelist():
                 if not member.startswith(package.ROOT):
                     raise ValueError('Unexpected top-level desktop entry')

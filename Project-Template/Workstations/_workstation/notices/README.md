@@ -2,11 +2,11 @@
 
 ## 入职
 
-第一次接手时，从自己项目里的 `Workstations/工号/ENTRY.md` 开始。按当前分工读 `INDEX.md` 和 `TEAM.md`，在 `TODO.md` 更新下一步。已有任务按原号接续。要收发消息，直接在 **PAOE 主体** 设置选择「发消息」。
+第一次接手时，从自己项目里的 `Workstations/工号/ENTRY.md` 开始。按当前分工读 `INDEX.md` 和 `TEAM.md`，在 `TODO.md` 更新下一步。已有任务按原号接续。收发消息按本页的命令操作。
 
 ## 配置与启动
 
-先有工位，再绑定你实际打开的会话。进入 PAOE 桌面的「设置 → PAOE 主体」，在使用的客户端旁点「接入说明」，准备好接收入口后选「绑定或唤醒」。选择本人，展开「登记新的会话地址」。保留既有账号、模型和停止设置。
+在桌面「工作区设置」选工位与客户端，点「复制初始化指令」，交给本人的原会话执行，再点「验证连通」。手动接入时展开「更多操作」，填完以下资料，点「登记原会话」。保留原账号、模型和停止设置。
 
 | 客户端 | 接入前准备 | 在哪里确认 |
 | --- | --- | --- |
@@ -15,11 +15,11 @@
 | DeepSeek Harness | 在所用客户端启用随包接收扩展，选本机生成的 `receiver.json` | 原会话打开后选「查看状态」，再用实际来信核对 |
 | Antigravity | 使用已经存在的 App 会话 ID | 确认对应接收器已启用，提醒会投到该会话 |
 
-提醒按实际需要接入。普通消息可以直接送到工位，取消「同时提醒」可静默留信。只想叫醒同事看已有原件，用「只提醒这个工位」并附上原件位置。
+确认连通不会发送消息。确需提醒时，在「更多操作」填入原件位置后点「发送提醒」，再到原会话核对。
 
 ## 代码
 
-各端接入用的程序随主体安装。Windows 下可从 PAOE 主体设置复制本机命令路径，下例用默认位置。旧工位已有的联系脚本随原工位保留。[旧版脚本的命令说明](https://github.com/xiangscream/PAOE/blob/system-v0.3.49/Project-Template/Workstations/_workstation/notices/README.md)供迁移时对照。
+各端接入组件在桌面包中。命令路径见工位 ENTRY，下例使用默认位置。旧工位已有的联系脚本随原工位保留。[旧版脚本的命令说明](https://github.com/xiangscream/PAOE/blob/system-v0.3.49/Project-Template/Workstations/_workstation/notices/README.md)供迁移时对照。
 
 ```powershell
 $paos = "$HOME\.paos\bin\paos.cmd"

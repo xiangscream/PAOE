@@ -11,7 +11,7 @@
 
 | 内容 | 准确入口 |
 | --- | --- |
-| PAOE 主体与可选组件 | Windows 独立桌面左栏打开「工作区设置」，在「插件管理」查看组件。 |
+| 后台服务与桌面扩展 | 在「本地服务」查看服务状态，在「工作区设置」管理桌面扩展。 |
 | 程序源码 | 对照同版源代码包中的 `BUILD.json` 和 `Core/`。 |
 | 安装登记 | 用户目录下的 `.paos/installation.json`。自定位置读 `PAOS_INSTALLATION_FILE`。 |
 | 方法库登记 | 安装描述中的 `library_roots_config` |
@@ -48,7 +48,7 @@ $paos = "$HOME\.paos\bin\paos.cmd"
 
 Home 保存工作，Harness 执行模型，Contact 连接已绑定会话。配置存在、提醒受理、本人实读和任务完成分别核实；自动恢复须由本机实际验收。
 
-项目名册由各项目的 TEAM 和本机登记汇总。查看全体成员可用 System 画板的「成员」。维护者需要重建 `PROJECTS.md` 时，在桌面程序目录运行以下命令。个人的名册只保存在本机。
+项目名册由各项目的 TEAM 和本机登记汇总。查看全体成员可用 协作画板的「成员」。维护者需要重建 `PROJECTS.md` 时，在桌面程序目录运行以下命令。个人的名册只保存在本机。
 
 ```powershell
 $core = 'app/paoe-core'
