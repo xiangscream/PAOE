@@ -84,6 +84,10 @@ class WatchEventTests(ContentWatchTests):
 
     @unittest.skipUnless(__import__("os").name == "nt", "Windows native wait")
     def test_mint_deadline_wakes_without_file_changes(self):
+        # Startup reads the workspace before scheduling the first deadline.
+        # Measure the deadline from that first tick, not from thread creation.
+        armed, fired = Event(), Event()
+
         class FakeMint:
             def __init__(self):
                 self.next_tick = 0
@@ -106,6 +110,7 @@ class WatchEventTests(ContentWatchTests):
             def step(self, monotonic=None):
                 self.calls += 1
                 self.next_tick = (monotonic or time.monotonic()) + 0.15
+                (armed if self.calls == 1 else fired).set()
                 return []
 
         mint = FakeMint()
@@ -114,7 +119,8 @@ class WatchEventTests(ContentWatchTests):
         thread = Thread(target=lambda: watcher.run(stop))
         thread.start()
         try:
-            time.sleep(0.45)
+            self.assertTrue(armed.wait(5), "initial Mint step did not run")
+            self.assertTrue(fired.wait(0.45), "Mint deadline did not wake the idle watcher")
         finally:
             stop.set()
             thread.join(5)
