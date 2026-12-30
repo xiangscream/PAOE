@@ -99,7 +99,7 @@ def required_checks(root):
     for key in ('CODEX_THREAD_ID', 'OPENCODE_SESSION_ID', 'DSH_SESSION_ID'):
         os.environ.pop(key, None)
     os.chdir(root)
-    sys.path[:] = [str(root / "tests"), str(root / "Core/tests"), *sys.path[1:]]
+    sys.path[:] = [str(root / "tests"), str(root / "Core/tests"), str(root), *sys.path[1:]]
     suite = unittest.defaultTestLoader.loadTestsFromNames(REQUIRED)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if (not result.wasSuccessful() or result.skipped or result.expectedFailures
