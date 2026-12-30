@@ -122,8 +122,8 @@ class ReconnectMemory(unittest.TestCase):
             self.assertEqual(after[name], raw)
         text = (self.vault / "记忆.md").read_text(encoding="utf-8")
         experience_prefix = self._prefix(experience)
-        self.assertEqual(text.count(experience_prefix), 3)
-        self.assertIn(experience_prefix + "%E6%80%BB%E8%A7%88.base", text)
+        self.assertEqual(text.count(experience_prefix), 1)
+        self.assertNotIn(".base", text)
         self.assertIn(experience_prefix + "HOME.md", text)
         self.assertIn(self._prefix(libraries) + "INDEX.md", text)
         self.assertIn(
@@ -276,6 +276,10 @@ class DesktopWorkspaceSetup(unittest.TestCase):
         self.assertTrue((system / "Guide").is_dir())
         self.assertEqual((memory / "HOME.md").read_text(encoding="utf-8"), "# 共同经历\n")
         self.assertFalse(list(self.workspace.rglob("总览.base")))
+        # New workspaces have only the Markdown entry. Check the actual generated URL.
+        notes = (system / "记忆.md").read_text(encoding="utf-8")
+        self.assertNotIn(".base", notes)
+        self.assertIn("obsidian://open?path=" + quote(memory.as_posix() + "/", safe="") + "HOME.md", notes)
         for name in ("Topics", "Projects", "Daily", "Sessions", "Materials", "Background", "心得"):
             self.assertTrue((memory / name).is_dir())
         self.assertTrue((library / "INDEX.md").is_file())
