@@ -311,7 +311,8 @@ def plugin_lifecycle(folder: Path) -> None:
 def check_desktop_entries(bundle: zipfile.ZipFile) -> None:
     """Check the files a user actually opens, including the standalone README."""
     retired = ('再装配套插件', '命令面板', '绑定或唤醒', '登记新的会话地址',
-               '只提醒这个工位', 'paos install board', 'paos install obsidian')
+               '只提醒这个工位', 'paos install board', 'paos install obsidian',
+               '%E6%80%BB%E8%A7%88.base', '总览.base')
     for name in bundle.namelist():
         if name.endswith('.md'):
             text = bundle.read(name).decode('utf-8-sig')
