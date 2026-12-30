@@ -1,7 +1,7 @@
 {
   "id": "paoe-guapi-corner",
   "name": "瓜皮信息角",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "在画板角落查看待判断的线索和建议。",
   "backend": "backend.py",
   "frontend": "widget.js",
