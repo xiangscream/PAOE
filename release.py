@@ -32,10 +32,14 @@ def validate_path(name: str) -> None:
         raise ValueError(f'private/generated path is tracked: {name}')
     if name.startswith(('Core/config/local/', 'Core/data/', 'rooter/')) and name != 'rooter/README.md':
         raise ValueError(f'machine state is tracked: {name}')
-    if name.startswith('Core/obsidian/') and path.name in {
+    # A later integration must not silently restore the retired host in the source ZIP.
+    if name.startswith('Core/obsidian/') or name in {
+            'obsidian_release.py', 'Core/code/paoe/scripts/paos_obsidian_setup.py'}:
+        raise ValueError(f'retired host source: {name}')
+    if name.startswith('Core/runtime/') and path.name in {
             'data.json', 'workspace.json', 'installation.json', 'library-roots.json'}:
-        raise ValueError(f'plugin settings are local: {name}')
-    if name.startswith('Core/obsidian/system-board/') and (
+        raise ValueError(f'runtime settings are local: {name}')
+    if name.startswith('Core/runtime/system-board/') and (
             path.name in {'layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json'} or 'legacy-windows' in path.parts):
         raise ValueError(f'System board layout and migration records belong to this machine: {name}')
     if path.name in {'.env', 'native-targets.json', 'runtime.json', 'auth.json', 'id_rsa'}:
@@ -45,7 +49,7 @@ def validate_path(name: str) -> None:
 # Exact, reviewed examples only; no directory-wide Core exception.
 # Split drive literals keep this table from being mistaken for deployed paths.
 EXAMPLE_PATHS = {
-    # Offline rejection / unmounted media fixtures, never opened by the plugin.
+    # Offline rejection / unmounted media fixtures, never opened by the desktop.
     'tests/test_intake_and_rsi.py': {
         'D:' + '/wrong.txt', 'C:' + r'\..\secrets.mp4', 'C:' + r'\\path',
         'D:' + r'\尚未挂载\镜头.mp4'},
@@ -170,7 +174,7 @@ def collect(ref: str):
         size = int(stream.readline().split()[2])
         payload[name] = stream.read(size)
         stream.read(1)  # Git writes one newline after each binary payload.
-    required = {'paos.cmd', '记忆.md', 'Core/obsidian/memory/总览.base',
+    required = {'paos.cmd', '记忆.md',
                 'VERSION', 'SOURCE.lock.json', 'README.md', 'UPGRADE.md', 'HOME.md',
                 'SYSTEM.md', 'PROJECTS.md', 'RESOURCES.md', 'MAINTENANCE.md',
                 'rooter/README.md', 'Core/portable.py', 'Guide/README.md', 'release.py',
@@ -178,16 +182,13 @@ def collect(ref: str):
                 'Project-Template/AGENTS.md', 'Project-Template/INDEX.md',
                 'Project-Template/TEAM.md', 'Project-Template/Workstations/_workstation/ENTRY.md',
                 'Project-Template/Workstations/_workstation/TODO.md'}
-    # Build, activation and packaging share the plugin's plain file list.
-    board_root = 'Core/obsidian/system-board/'
+    # Build, activation and packaging share the desktop runtime list.
+    board_root = 'Core/runtime/system-board/'
     names = payload[board_root + 'runtime.txt'].decode('utf-8').splitlines()
     required.update(board_root + name for name in names)
-    required.update(board_root + name for name in ('build.py', 'README.md', 'manifest.json', 'main.js'))
+    required.update(board_root + name for name in ('README.md', 'desktop/index.html', 'desktop/boot.js'))
     if required - payload.keys():
         raise ValueError('missing release source: ' + ', '.join(sorted(required - payload.keys())))
-    system_board = json.loads(payload['Core/obsidian/system-board/manifest.json'])
-    if system_board.get('id') != 'system-board' or not system_board.get('version'):
-        raise ValueError('unexpected System board manifest')
     version = payload['VERSION'].decode('ascii').strip()
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', version):
         raise ValueError('invalid System VERSION')

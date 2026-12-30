@@ -11,7 +11,7 @@
 
 | 内容 | 准确入口 |
 | --- | --- |
-| PAOE 主体与可选组件 | Windows 桌面左栏打开「工作区设置」，在「插件管理」查看组件。Obsidian 用「设置 → 第三方插件」。 |
+| PAOE 主体与可选组件 | Windows 独立桌面左栏打开「工作区设置」，在「插件管理」查看组件。 |
 | 程序源码 | 对照同版源代码包中的 `BUILD.json` 和 `Core/`。 |
 | 安装登记 | 用户目录下的 `.paos/installation.json`。自定位置读 `PAOS_INSTALLATION_FILE`。 |
 | 方法库登记 | 安装描述中的 `library_roots_config` |
@@ -48,10 +48,10 @@ $paos = "$HOME\.paos\bin\paos.cmd"
 
 Home 保存工作，Harness 执行模型，Contact 连接已绑定会话。配置存在、提醒受理、本人实读和任务完成分别核实；自动恢复须由本机实际验收。
 
-项目名册由各项目的 TEAM 和本机登记汇总。查看全体成员可用 System 画板的「成员」。维护者需要重建 `PROJECTS.md` 时，从 System 库运行以下命令。个人的名册只保存在本机。
+项目名册由各项目的 TEAM 和本机登记汇总。查看全体成员可用 System 画板的「成员」。维护者需要重建 `PROJECTS.md` 时，在桌面程序目录运行以下命令。个人的名册只保存在本机。
 
 ```powershell
-$core = '.obsidian/plugins/paoe-core'
+$core = 'app/paoe-core'
 & "$core/python/python.exe" -B -X utf8 "$core/Core/code/paoe/scripts/paos_team_overview.py" --installation-file "$HOME/.paos/installation.json" --output PROJECTS.md --write
 ```
 
@@ -62,3 +62,20 @@ $core = '.obsidian/plugins/paoe-core'
 ## 可选界面与学习
 
 [第一次使用](UPGRADE.md#新机器安装) · [CAT 原讨论](CAT/README.md) · [术语表](Learning/GLOSSARY.md) · [学习路线](Learning/ROADMAP.md)
+
+## 从同一提交构建与复验
+
+用干净的 Windows 源码工作树。准备 Python、Git、Node 和 CI 固定的 Playwright、Chromium 与 markdown-it-py。提交 Core 改动后，将 SOURCE.lock.json 的 core_commit 和 core_tree 分别更新为该提交和它的 Core 树，再提交清单。输出目录必须在工作树外。
+
+~~~powershell
+$sha = git rev-parse HEAD
+$v = (Get-Content VERSION -Raw).Trim()
+$out = Join-Path $env:TEMP "paoe-$sha"
+python -B release.py build --ref HEAD --output $out
+$source = "$out/PAOE-System-$v.zip"
+$desktop = "$out/PAOE-Desktop-$v-windows-x64.zip"
+python -B desktop_release.py $source --commit $sha --download-python
+python -B check_distribution.py $source --commit $sha --desktop $desktop
+~~~
+
+System ZIP 提供可复核的源码。桌面程序与可选的浏览器 Clipper 直接从该源码包构建。离线复验时，构建和检查均可用 --python-zip 指向同一份官方嵌入式 Python 压缩包，替代在线下载。检查会比对清单、校验文件和实际字节，并在临时工作区运行桌面程序。合并主线只跑检查。正式发行须另行批准，在 main 手动指定与 VERSION 一致且未发布的版本。

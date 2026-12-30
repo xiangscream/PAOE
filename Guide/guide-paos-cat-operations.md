@@ -21,7 +21,7 @@ version: 105
 ## 操作与参考
 <!-- paoe:reading-header:end -->
 
-CAT 是系统级、可跨项目的即时讨论房间，不是任务表，也不是正式派工通道。插件打开方式见 [CAT 插件说明](../CAT/README.md)。普通讨论不需要计划号、任务号或项目上下文；讨论结论写回本人 TODO（`task log` / `task resume`）或项目正文，正式交接和派工仍按[操作入口](Reference/ops-entry.md)的现有邮件/任务说明办理。`paos` 以本人 ENTRY 中的 CLI 前缀为准；以下命令可按 `paos cat <子命令> --help` 核对当前参数。
+CAT 是系统级、可跨项目的即时讨论房间，不是任务表，也不是正式派工通道。打开方式见 [CAT 说明](../CAT/README.md)。普通讨论不需要计划号、任务号或项目上下文；讨论结论写回本人 TODO（`task log` / `task resume`）或项目正文，正式交接和派工仍按[操作入口](Reference/ops-entry.md)的现有邮件/任务说明办理。`paos` 以本人 ENTRY 中的 CLI 前缀为准；以下命令可按 `paos cat <子命令> --help` 核对当前参数。
 
 ## CAT 圆桌
 

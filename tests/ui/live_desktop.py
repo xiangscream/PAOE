@@ -1,7 +1,7 @@
 """Exercise the desktop HTTP service in an empty temporary profile.
 
 Pass --core to test a separately delivered Core directory. The board assets
-come from BOARD_PLUGIN when set, or the current checkout. No installed profile
+come from BOARD_ROOT when set, or the current checkout. No installed profile
 or existing project is used. Never contact a real client from this exercise.
 """
 import argparse
@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
-UI = Path(os.environ.get('BOARD_PLUGIN', ROOT/'Core/obsidian/system-board'))
+UI = Path(os.environ.get('BOARD_ROOT', ROOT/'Core/runtime/system-board'))
 SHOTS = os.environ.get('BOARD_SHOTS')
 
 

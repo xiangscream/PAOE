@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[1] / 'Core'
 SCRIPTS = CORE / 'code/paoe/scripts'
-sys.path[:0] = [str(SCRIPTS), str(CORE / 'tests/system-board'), str(CORE / 'obsidian/system-board')]
+sys.path[:0] = [str(SCRIPTS), str(CORE / 'tests/system-board'), str(CORE / 'runtime/system-board')]
 from vault_fixture import fixture
 from paos_data_paths import contact_store_path
 from paos_presence import report_native

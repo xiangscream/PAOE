@@ -204,7 +204,10 @@ class DesktopTests(unittest.TestCase):
     def test_local_command_works_in_chinese_path_without_path_variable(self):
         self.init()
         shell = Path(os.environ['SystemRoot'])/'System32/cmd.exe'
+        # The disposable workspace has no binding to the developer's host.
         env = dict(os.environ, PATH='')
+        for key in ('CODEX_THREAD_ID', 'OPENCODE_SESSION_ID', 'DSH_SESSION_ID'):
+            env.pop(key, None)
         cmd = self.install.parent/'bin/paos.cmd'
         run = subprocess.run([shell, '/d', '/c', 'call', cmd, '--json', 'task', 'new', 'S001',
                               '--title', '第一次任务', '--next', '打开原件'],
@@ -303,6 +306,7 @@ class DesktopTests(unittest.TestCase):
             self.api('open', dict(url='https://example.invalid/doc'))
             self.api('open', dict(url='obsidian://open?vault=System'))
             for url in ['http://example.invalid/', 'javascript:alert(1)', 'obsidian://advanced-uri?cmd=any',
+                        'obsidian://system-board?vault=System', 'obsidian://paoe-lite?vault=Demo',
                         'file://remote/file.md', 'https://bad:password@example.invalid']:
                 self.api('open', dict(url=url, path=str(self.file)), status=400)
             self.assertEqual(opened.call_count, 3)
@@ -339,6 +343,27 @@ class DesktopTests(unittest.TestCase):
         self.api('skins/active', dict(id='swiss-light'))
         self.assertEqual(json.loads((self.data/'runtime/desktop/preferences.json').read_bytes())['active'],
                          'swiss-light')
+
+    def test_desktop_reads_registered_methods_and_rechecks_the_original(self):
+        self.init()
+        cfg = json.loads(self.install.read_bytes())
+        roots = json.loads(Path(cfg['library_roots_config']).read_bytes())
+        workflow = Path(roots['workflow_root'])
+        skill = Path(roots['skill_root'])
+        (workflow / 'Workflows').mkdir(parents=True, exist_ok=True)
+        (skill / 'proof').mkdir(parents=True)
+        (workflow / 'Workflow流程库.md').write_text(
+            '| 任务场景 | 首选入口与关键阶段直达 |\n| **WF-01** | [走查](Workflows/wf-check.md) |', encoding='utf8')
+        (skill / 'Skill技能库.md').write_text('## 现行 active Skill\n- [校对](proof/校对.md)', encoding='utf8')
+        (skill / 'proof/校对.md').write_text('[打开](SKILL.md)', encoding='utf8')
+        for kind, ident, path in [('workflow', 'wf-check', workflow / 'Workflows/wf-check.md'),
+                                  ('skill', 'proof', skill / 'proof/SKILL.md')]:
+            path.write_text(f'---\nid: {ident}\nstatus: active\n---\n正文', encoding='utf8')
+            url = 'methods?kind=' + kind
+            self.assertEqual([row['id'] for row in self.api(url)['items']], [ident])
+            self.assertEqual(self.api(url + '&id=' + ident)['body'].strip(), '正文')
+            path.write_text(f'---\nid: {ident}\nstatus: retired\n---\n旧文', encoding='utf8')
+            self.api(url + '&id=' + ident, status=400)
 
     def test_temporary_workers_optional_dot_and_shutdown(self):
         self.init()
@@ -422,6 +447,8 @@ class DesktopTests(unittest.TestCase):
         both('service', dict(items=self.api('services')['items']))
         self.api('setup/wake', dict(home='S001', project_id='1001', action='bind',
                                      driver='codex', session_id='offline-test-session'))
+        # Rebinding invalidates both windows' activity and contact snapshots.
+        both('snapshot', dict(changed=None))
         first = report(self.data, 'S001', 'offline-test-session', 'offline-test-session', 'active')
         both('presence', {'S001': 'active'})
         report(self.data, 'S001', 'offline-test-session', 'offline-test-session', 'sleeping',
@@ -684,8 +711,6 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(self.rpc('snapshot')['people']), 1)
         self.assertEqual(self.rpc('presence'), {})
         self.assertIn('ONBOARD', self.rpc('member', 'S001'))
-        self.assertEqual(self.rpc('legacy', '1001'), [])
-        self.assertIsInstance(self.rpc('windows'), list)
         shape = dict(id='S001', x=10, y=15, width=100, height=80, label='同事', links=[])
         self.rpc('measure', [shape])
         self.rpc('place', dict(id='S001', x=20, y=25))

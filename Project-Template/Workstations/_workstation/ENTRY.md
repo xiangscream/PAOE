@@ -36,7 +36,7 @@ version: 28
 
 - **Harness**：待本人填写实际运行宿主（如 Antigravity App / Codex Desktop / OpenCode / DSH）。
 - **命令环境**：待本人填写实际 Shell 环境（PowerShell / WSL）；PowerShell 请保持 UTF-8 编码。
-- **PAOE 桌面插件**：空库启用 PAOE 主体（含唤醒）后按本人实际宿主接入；Mint、CAT、System 画板、Dot 桥按需启用，CLI 与原画板共用，不要求预设账号、全部启用或私有服务。
+- **PAOE 桌面版**：Windows 独立桌面是发行主线（Obsidian 仅作普通笔记，旧插件版已收起）；PAOE 主体（含唤醒）、Mint、CAT、System 画板、Dot 桥随桌面使用，CLI 与原画板共用，不要求预设账号、全部启用或私有服务。
 - **提醒接入（按需）**：按本人实际宿主沿 {{onboarding_link}} 接入；新工位不生成逐席私有脚本或联系副本，未接入不影响 CLI 任务和普通消息。模型与 STOP 沿已有配置。
 - **安装描述**：{{installation_file}}
 - **方法库配置**：{{library_roots_config}}
