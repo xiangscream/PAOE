@@ -8,7 +8,7 @@
 
 Windows 双击入口把控制权交给[启动器](../../desktop/paoe_launcher.py)。首次打开时，[本机服务](scripts/paos_desktop_server.py) 向系统申请本机端口。第二次打开沿 Windows 事件通知原进程。端口记录只用于诊断，不保存登录票。
 
-独立窗口从[浏览器适配器](../../obsidian/system-board/host/standalone.js)发请求，Obsidian 从[插件适配器](../../obsidian/system-board/host/obsidian.js)调工作进程。两条路都沿 [reader.py](../../obsidian/system-board/reader.py) 读取登记和任务。想弄清一处批注落在哪儿，先找这两个入口发送的操作名，再追到原来的收件代码。
+独立窗口从[浏览器适配器](../../runtime/system-board/host/standalone.js)发请求并调工作进程，沿 [reader.py](../../runtime/system-board/reader.py) 读取登记和任务。想弄清一处批注落在哪儿，先找这个入口发送的操作名，再追到原来的收件代码。
 
 ## 先跑一笔真实的 CLI 调用
 
@@ -147,11 +147,11 @@ paos --json task lines 2001 --cross-project
 
 ## 画板究竟读到了什么
 
-从 [Reader.snapshot](../../obsidian/system-board/reader.py) 读起。首次打开时，它按登记找到工位，从 TEAM 读角色，从各人 TODO 读未完成任务、分工与等待。单个工位变更时只重读对应 TODO。命令行的 [project_lines](scripts/paos_task_links.py) 则从一份 INDEX 的当前主线出发，两者读同一份任务。
+从 [Reader.snapshot](../../runtime/system-board/reader.py) 读起。首次打开时，它按登记找到工位，从 TEAM 读角色，从各人 TODO 读未完成任务、分工与等待。单个工位变更时只重读对应 TODO。命令行的 [project_lines](scripts/paos_task_links.py) 则从一份 INDEX 的当前主线出发，两者读同一份任务。
 
-点开作品时才读原件。看 [Feedback.handle](../../obsidian/system-board/feedback.py) 如何先保留意见，再向选定的人投递。只留注不发信，补提醒不重写邮件。作品入口取 Present，任务主成果取 Artifact，阶段材料沿交付号核对。
+点开作品时才读原件。看 [Feedback.handle](../../runtime/system-board/feedback.py) 如何先保留意见，再向选定的人投递。只留注不发信，补提醒不重写邮件。作品入口取 Present，任务主成果取 Artifact，阶段材料沿交付号核对。
 
-「附参考」由插件内的 [methods.mjs](../../obsidian/system-board/methods.mjs) 读取本机登记目录。打包清单在 [build.py](../../obsidian/system-board/build.py)。
+「附参考」由桌面的 [paos_desktop_library.py](scripts/paos_desktop_library.py) 读取本机登记目录。
 
 ## 先读一个小功能，再读写入路径
 
@@ -228,7 +228,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_backup.py`](scripts/paos_backup.py), [`release_check.py`](scripts/release_check.py) | 检查备份和源码发行内容 | 源码包检查不能证明业务数据可恢复 |
 | [`check_architecture.py`](scripts/check_architecture.py), [`verify.py`](scripts/verify.py) | 检查模块依赖与隔离行为 | 实机接续另验 |
 | [`Core/portable.py`](../../../Core/portable.py) | 初始化配置，核对外部方法库 | 不复制库和工位 |
-| [`Core/obsidian/system-board/`](../../../Core/obsidian/system-board/) | System 总画板源码 | 原件归项目，手摆位置留在本机 |
+| [`Core/runtime/system-board/`](../../../Core/runtime/system-board/) | System 总画板源码 | 原件归项目，手摆位置留在本机 |
 
 ## 继续练习
 
@@ -250,6 +250,6 @@ python -B -X utf8 Core/code/paoe/scripts/verify.py
 
 - 想拆解 Markdown 的解析过程，在临时路径用 `render_todo` 生成一份任务，比较勾选前后 `parse_todo` 读出的字段。用修改前的指纹再次调用 `update_todo_current`，观察它怎样保护两次调用之间的手写修改。
 - 想读安装逻辑，先在副本运行 `Core/portable.py plan`，再给 `init` 一个不存在的外部方法库目录，查看配置是否留下半成品。
-- 想看画板如何显示成果，沿[System 画板隔离验证](../../obsidian/system-board/README.md#复测)执行。
+- 想看画板如何显示成果，沿[System 画板隔离验证](../../runtime/system-board/README.md#复测)执行。
 
 **把想改的产品行为先写成一个反例。** 如果“办完一封校对意见”误关了整份稿件，第一项认领测试就会失败。沿它改 `_record_result`，不必去画板里加一个例外。其他改动也可以这样从可见结果反推规则该放在哪里。

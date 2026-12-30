@@ -12,11 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import layout
 from board_signals import BoardSignals
 
-# The stdio worker gets one installation from Obsidian. An embedded desktop
-# passes its own path to Reader; importing this module must not read a profile.
-INSTALL = Path(os.environ['PAOS_INSTALLATION_FILE']) if __name__ == '__main__' else None
-if INSTALL:
-    sys.path.insert(0, str(Path(json.loads(INSTALL.read_text('utf-8-sig'))['source_root'])/'scripts'))
 import paos_activity
 import paos_work_guard
 SCRIPTS = Path(paos_work_guard.__file__).resolve().parent
@@ -425,27 +420,6 @@ class Reader:
             raise ValueError('当前作品的意图稿已变动，请重新展开')
         return authors
 
-    def legacy(self,pid):
-        # Read old records only on demand, including entries whose task has retired.
-        root=self.roots[pid]
-        cfg=root/'.obsidian/plugins/paoe-board-readonly/data.json'
-        if not cfg.is_file():return []
-        dirname=json.loads(cfg.read_text('utf-8-sig')).get('publications')
-        if not dirname:return []
-        folder=root/dirname
-        if not folder.resolve().is_relative_to(root/'Works') or folder.resolve()!=folder or not folder.is_dir():
-            raise ValueError('旧展示目录不可用')
-        items=[]
-        for sub in ('pieces','published'):
-            for file in sorted((folder/sub).glob('*.json')):
-                if file.resolve()!=file:raise ValueError('不能读取重定向文件')
-                pieces=file.stem.split('--',2)
-                if len(pieces)<2:continue
-                item=json.loads(file.read_text('utf-8-sig'))
-                item.update(home=pieces[0],task=pieces[1],piece=pieces[2] if len(pieces)>2 else '')
-                items.append(item)
-        return items
-
     def cat(self, url: str, room: str, post: dict | None = None) -> dict:
         """Read the existing room or send one explicit reply. Body stays off argv."""
         if not url:
@@ -485,7 +459,7 @@ class Reader:
     def request(self, op: str, value: object) -> object:
         """Route one UI operation. The worker reports failures with the same request ID."""
         if self.readonly and op not in {'snapshot', 'presence', 'member', 'preview', 'intent', 'history',
-                                         'legacy', 'windows', 'layout', 'cat'}:
+                                         'layout', 'cat'}:
             raise PermissionError('只读预览不执行写入或投递')
         if op=='snapshot':return self.snapshot(value)
         if op=='presence':
@@ -500,32 +474,11 @@ class Reader:
             return self.feedback.repair(value['pid'],self.feedback.contact_row(value),op=='contact_remind')
         if op in ('feedback','history','receipt','resend','remind'):
             return self.feedback.handle(op,value)
-        if op=='legacy':return self.legacy(value)
         if op=='cat':return self.cat(value['url'],value['room'])
         if op=='cat_post':return self.cat(value['url'],value['room'],value)
-        if op=='windows':
-            folder=Path(__file__).with_name('legacy-windows')
-            return [dict(name=f.stem,**json.loads(f.read_text('utf-8-sig')))
-                    for f in sorted(folder.glob('*.json')) if f.resolve()==f]
         if op=='place':
             return layout.patch(move=(value['id'],value['x'],value['y']),path=self.layout_file,
                                 dock=value.get('dock') is True)
         if op=='measure':return layout.patch(measured=value,path=self.layout_file)
         if op=='layout':return layout.layout(self.layout_file)
         raise ValueError('未知画板操作')
-
-
-if __name__=='__main__':
-    reader=Reader()
-    for line in sys.stdin:
-        request=json.loads(line)
-        try:
-            result={'value':reader.request(request['op'],request.get('who'))}
-            if request['op'] == 'snapshot' and request.get('who') is None:
-                # Local file subscriptions belong to the worker, not the web API.
-                result['value']['activityFiles'] = {
-                    who: [str(p) for p in files if p] for who, target in reader.targets.items()
-                    if (files := paos_activity.paths(target, who, reader.data))}
-        except ERRORS as exc:
-            result={'error':str(exc)}
-        print(json.dumps(dict(id=request['id'],**result),ensure_ascii=False),flush=True)

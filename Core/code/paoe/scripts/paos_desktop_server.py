@@ -27,7 +27,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 # static assets only. Never import Python from a caller's --ui-dir.
 SCRIPTS = Path(__file__).resolve().parent
 CORE = SCRIPTS.parents[2]
-BOARD = (CORE.parent.parent if CORE.parent.name == 'paoe-core' else CORE/'obsidian')/'system-board'
+BOARD = (CORE.parent.parent if CORE.parent.name == 'paoe-core' else CORE/'runtime')/'system-board'
 PLUGINS = (CORE.parents[2] if CORE.parent.name == 'paoe-core' else CORE.parent)/'plugins'
 sys.path[:0] = [str(SCRIPTS), str(BOARD)]
 

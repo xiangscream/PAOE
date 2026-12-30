@@ -207,7 +207,7 @@ paos agent send <发送者Project> --to rooter-001 --sender-kind agent \
 
 ## CAT 界面
 
-在 Obsidian 的 System 库中打开 **PAOE CAT**，或使用已运行的 [PAOE 工作台 CAT](http://127.0.0.1:8780/cat)。本服务提供房间接口与 `/health` 健康检查。
+在桌面 PAOE 打开圆桌。服务提供房间接口与 /health 健康检查。
 
 ## 测试
 

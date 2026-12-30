@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[2]
 from vault_fixture import fixture
-sys.path.insert(0, str(CORE / "obsidian/system-board"))
+sys.path.insert(0, str(CORE / "runtime/system-board"))
 
 
 class BoardSignalTests(unittest.TestCase):
@@ -187,7 +187,7 @@ class BoardSignalTests(unittest.TestCase):
         cursor = r.signals.read()["next_cursor"]
         p = subprocess.run(
             [sys.executable, "-B", "-X", "utf8",
-             str(CORE / "obsidian/system-board/board_signals.py"),
+             str(CORE / "runtime/system-board/board_signals.py"),
              "--installation-file", str(r.install), "read", "--after", str(first["seq"])],
             capture_output=True, text=True, encoding="utf8",
         )
@@ -197,7 +197,7 @@ class BoardSignalTests(unittest.TestCase):
         since = result["events"][0]["observed_at"]
         p = subprocess.run(
             [sys.executable, "-B", "-X", "utf8",
-             str(CORE / "obsidian/system-board/board_signals.py"),
+             str(CORE / "runtime/system-board/board_signals.py"),
              "--installation-file", str(r.install), "read", "--since", since,
              "--time-field", "observed", "--limit", "1"],
             capture_output=True, text=True, encoding="utf8",

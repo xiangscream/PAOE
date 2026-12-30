@@ -8,7 +8,7 @@ from pathlib import Path
 
 CORE=Path(__file__).resolve().parents[2]
 from vault_fixture import fixture
-sys.path.insert(0,str(CORE/'obsidian/system-board'))
+sys.path.insert(0,str(CORE/'runtime/system-board'))
 
 
 class SystemBoard(unittest.TestCase):
@@ -26,38 +26,6 @@ class SystemBoard(unittest.TestCase):
         self.b=self.root/'项目 2102'
         self.c=self.root/'项目 2103'
 
-    def test_worker_uses_only_selected_installation_without_path(self):
-        """A and B have identical project IDs. A owns the host environment."""
-        import shutil
-        import subprocess
-        a = self.root / '.paos/installation.json'
-        b = fixture(self.root / '乙 库') / '.paos/installation.json'
-        plugin = Path(os.environ.get('BOARD_PLUGIN', CORE/'obsidian/system-board'))
-        node = shutil.which('node')
-        self.assertIsNotNone(node)
-        code = """
-          const path=require('node:path')
-          const [plugin,python,...installs]=process.argv.slice(1)
-          const start=require(path.join(plugin,'worker.js'))
-          async function probe(installation,index){
-            const reader=start(path.join(plugin,'reader.py'),{python,installation})
-            try {
-              const snap=await reader.ask('snapshot',null)
-              await reader.ask('measure',[{id:'S901',x:index,y:0,width:400,height:214,label:'S901',links:[]}])
-              await reader.ask('place',{id:'S901',x:200+index,y:300})
-              return snap.roots['2101']
-            }
-            finally {reader.close()}
-          }
-          Promise.all(installs.map(probe)).then(roots=>console.log(JSON.stringify(roots)))
-        """
-        python = os.environ.get('BOARD_PYTHON',sys.executable)
-        result = subprocess.check_output([node,'-e',code,str(plugin.resolve()),python,str(a),str(b)],
-            env={**os.environ,'PATH':'','PAOS_INSTALLATION_FILE':str(a)},encoding='utf8',timeout=30)
-        self.assertEqual(json.loads(result), [str(self.a),str(b.parents[1]/'项目 2101')])
-        for index,install in enumerate((a,b)):
-            state = install.parents[1]/'data/runtime/system-board/layout.json'
-            self.assertEqual(json.loads(state.read_text('utf8'))['S901']['x'], 200+index)
 
     def test_host_events_refresh_the_original_session_without_touching_tasks(self):
         """Reading a new turn must not write a log entry or lose the work graph."""
@@ -83,35 +51,6 @@ class SystemBoard(unittest.TestCase):
                 self.assertIs(original, r.people['S901']['tasks'])
                 self.assertEqual(r.reads, [])
 
-    def test_file_notifications_follow_the_journal_and_rebind_even_without_a_todo(self):
-        """Use the actual directory subscriber, in a temporary vault, including WAL mode."""
-        import subprocess
-        plugin = Path(os.environ.get('BOARD_PLUGIN', CORE/'obsidian/system-board'))
-        code = """
-          const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict')
-          const {watch} = require(path.join(process.argv[1], 'worker.js'))
-          const journal = path.resolve('events.sqlite3')
-          const contacts = path.resolve('contact/native-targets.json')
-          const snap = {journal, contacts, registration:process.cwd(), roots:{}, watch:{}}
-          const events = []
-          const timeout = setTimeout(()=>{throw Error('no final result: '+events)},5000)
-          const close = watch(snap,process.cwd(),
-            ()=>{throw Error('unrelated snapshot requested')},
-            rebound=>{
-              events.push(rebound)
-              if(events.length===1){
-                fs.mkdirSync('contact')
-                fs.writeFileSync(contacts,'{}')
-              }else{
-                assert.deepEqual(events,[false,true])
-                clearTimeout(timeout)
-                close()
-              }
-            },message=>{throw Error(message)})
-          fs.writeFileSync(journal+'-wal','changed')
-        """
-        subprocess.run(['node', '-e', code, str(plugin.resolve())], check=True, timeout=12,
-                       cwd=self.root)
 
     def test_partial_refresh_reads_only_changed_home_and_changed_binding(self):
         from unittest.mock import patch

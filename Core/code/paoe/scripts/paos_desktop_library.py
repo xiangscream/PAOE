@@ -46,7 +46,7 @@ def memory_search(installation, query, exact, readonly):
 
 
 def _curated(kind, root, menu):
-    """The same public menu fields used by system-board/methods.mjs."""
+    """Read the active entries of a registered Markdown menu."""
     start = MENUS[kind][1]
     active = False
     pattern = {'workflow': r'Workflows/(wf-[a-z0-9-]+)\.md',

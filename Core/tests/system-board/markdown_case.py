@@ -11,7 +11,7 @@ def check_markdown(p, reader, root, capture):
         '# 排版核对\n\n'
         '**粗体段落** 和普通文字。[打开原稿](obsidian://open?vault=Demo%20Project&file=Works%2F%E8%AF%95.md)\n\n'
         '- 第一项 **重点** 与 `inline-code`\n'
-        '- 第二项 [跳到笔记](obsidian://paoe-lite?vault=Demo-Lite&focus=S901%2FT1)\n\n'
+        '- 第二项 [跳到笔记](obsidian://open?vault=Demo&file=Notes)\n\n'
         '| 列一 | 列二 |\n'
         '| --- | --- |\n'
         '| **值** | `code` |\n\n'

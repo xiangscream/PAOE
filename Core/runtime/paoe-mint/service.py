@@ -1,10 +1,4 @@
-"""Run the existing Mint observer for the PAOE Obsidian Mint plugin.
-
-The Obsidian host owns the process and gives us a stop event.  We reuse the
-normal content-watch entry instead of adding another observer, timer or task
-store.  ``ready`` is only called after the observer reports its real ``ready``
-event, once.
-"""
+"""Run the Mint observer until the desktop service requests shutdown."""
 from __future__ import annotations
 
 import argparse

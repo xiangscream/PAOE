@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 CORE = Path(__file__).resolve().parents[1]
-PLUGIN = CORE / "obsidian" / "paoe-mint"
+PLUGIN = CORE / "runtime" / "paoe-mint"
 SCRIPTS = CORE / "code" / "paoe" / "scripts"
 REPO = CORE.parent
 sys.path.insert(0, str(SCRIPTS))
@@ -30,28 +30,6 @@ import paos_wake_delivery
 
 
 class MintPluginContractTests(unittest.TestCase):
-    def test_manifest_runtime_and_service_entry(self):
-        manifest = json.loads((PLUGIN / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["id"], "paoe-mint")
-        core = json.loads((PLUGIN.parent / "paoe-core" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], core["version"])
-        self.assertEqual(manifest["minAppVersion"], "1.8.0")
-        self.assertIs(manifest["isDesktopOnly"], True)
-        self.assertTrue(manifest["name"])
-        self.assertTrue(manifest["description"])
-        runtime = (PLUGIN / "runtime.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(runtime, ["manifest.json", "main.js", "service.py"])
-        self.assertNotIn("runtime.txt", runtime)
-        self.assertTrue(all(not Path(name).is_absolute() and ".." not in Path(name).parts
-                            for name in runtime))
-        for name in runtime:
-            self.assertTrue((PLUGIN / name).is_file(), name)
-        self.assertEqual({p.name for p in PLUGIN.iterdir()},
-                         {"manifest.json", "main.js", "runtime.txt", "service.py"})
-        service = runpy.run_path(str(PLUGIN / "service.py"))
-        self.assertTrue(callable(service["run"]))
-        self.assertEqual(list(inspect.signature(service["run"]).parameters),
-                         ["installation", "data", "stop", "ready"])
 
     def test_service_ready_is_called_once_only_after_ready_event(self):
         service = runpy.run_path(str(PLUGIN / "service.py"))
@@ -85,26 +63,6 @@ class MintPluginContractTests(unittest.TestCase):
         with patch("paos_content_watch_cli.execute_watch", side_effect=fake_no_ready):
             service["run"](install, data, stop, lambda *a, **k: no_ready.append(1))
         self.assertEqual(no_ready, [])
-
-    def test_main_js_uses_only_the_shared_core_protocol(self):
-        source = (PLUGIN / "main.js").read_text(encoding="utf-8")
-        self.assertIn("this.registerEvent(this.app.workspace.on('paoe:core', accept));", source)
-        self.assertIn("this.app.workspace.trigger('paoe:request', accept);", source)
-        self.assertIn("api.manage(this, { key: KEY, title: TITLE, description: DESCRIPTION })", source)
-        self.assertIn("key: KEY", source)
-        self.assertIn("const KEY = 'mint';", source)
-        for forbidden in ("setInterval", "setTimeout", "child_process", "api.service(", "require('fs')",
-                          "require('path')", "fetch("):
-            self.assertNotIn(forbidden, source, forbidden)
-
-    def test_dedicated_js_plugin_tests_pass(self):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("Node is unavailable for the dedicated Mint JS test")
-        test = CORE / "tests" / "test_plugin_mint.mjs"
-        result = subprocess.run([node, str(test)], cwd=REPO, capture_output=True, text=True,
-                                encoding="utf-8", timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class MintPluginServiceTests(unittest.TestCase):

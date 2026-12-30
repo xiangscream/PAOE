@@ -112,7 +112,7 @@ class Desktop:
         if (mode != 'folder' and address.scheme == 'https' and address.hostname
                 and address.username is None and url.lower().startswith('https://')):
             target = url
-        elif mode == 'default' and re.match(r'^obsidian://(?:open|system-board|paoe-lite)(?:\?|$)', url, re.I):
+        elif mode == 'default' and re.match(r'^obsidian://open(?:\?|$)', url, re.I):
             target = url
         elif address.scheme in ('file', ''):
             if mode == 'default' and (address.query or address.fragment) and not request.get('whole'):
@@ -230,7 +230,7 @@ class Desktop:
         if control:
             with self.lock:
                 # The worker record or preference change is also observable when
-                # the same service is controlled from Obsidian. Publish only there.
+                # the service is already running. Publish only there.
                 return self.services.action(control[1], control[2], body)
         if path == '/api/file/save':
             return self.save(body)

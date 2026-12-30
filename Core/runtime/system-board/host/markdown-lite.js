@@ -11,7 +11,7 @@
       const value = href.trim()
       // Links stay inert even during parsing. Never fetch content on render.
       if (!value || /[\x00-\x1f\\]/.test(value) || value.startsWith('//') ||
-          (/^[a-z][\w+.-]*:/i.test(value) && !/^(https:\/\/|file:\/\/\/|project:|obsidian:\/\/(?:open|system-board|paoe-lite)\?)/i.test(value))) {
+          (/^[a-z][\w+.-]*:/i.test(value) && !/^(https:\/\/|file:\/\/\/|project:|obsidian:\/\/open\?)/i.test(value))) {
         parent.append(label)
         return
       }

@@ -1,5 +1,3 @@
-main.js
-manifest.json
 service.py
 roundtable/__init__.py
 roundtable/__main__.py

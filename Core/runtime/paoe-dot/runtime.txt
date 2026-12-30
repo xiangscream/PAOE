@@ -6,5 +6,3 @@ wake.py
 vault.ps1
 service.py
 configure.py
-main.js
-manifest.json

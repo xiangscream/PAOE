@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from vault_fixture import CORE, SOURCE, fixture, save, render_todo
-BOARD = Path(os.environ.get('BOARD_PLUGIN',CORE/'obsidian/system-board'))
+BOARD = Path(os.environ.get('BOARD_ROOT',CORE/'runtime/system-board'))
 sys.path.insert(0, str(BOARD))
 import codex_receiver_session_start as hook
 import paos_activity as activity
@@ -156,65 +156,6 @@ class Activity(unittest.TestCase):
         self.assertIsNone(self.member()['task'])
         self.assertEqual(self.cli('activity')['members'][0]['staff'],'S901')
 
-    def test_watch_and_reopen_local_reader(self):
-        """Use the real plugin worker and Python reader. No Obsidian vault is opened."""
-        prompt('one')
-        self.cli('update','S901','copy','--focus','--plan','本次动作')
-        script = r"""
-          const fs=require('fs'), assert=require('assert/strict'), path=require('path')
-          const board=process.argv[1]
-          const worker=require(path.join(board,'worker.js'))
-          const reader=worker(path.join(board,'reader.py'),{python:process.argv[2],installation:process.argv[3]})
-          const fail=err=>{throw Error(err)}
-          const timer=setTimeout(()=>fail('missing activity update'),8000)
-          const seat=snap=>snap.people.find(p=>p.id==='S901').activity
-          async function run(){
-            let snap=await reader.ask('snapshot',null)
-            assert.equal(seat(snap).task,'copy')
-            const [log,stop]=snap.activityFiles.S901
-            const initial=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(x=>x.event==='work_input')
-            const later=at=>fs.appendFileSync(log,JSON.stringify({...initial,at,turn:null})+'\n')
-            function once(){
-              return new Promise(resolve=>{
-                const off=worker.watch(snap,process.cwd(),keys=>{off();resolve(keys)},fail,fail)
-              })
-            }
-            let changed=once()
-            const next='2030-01-02T03:04:05+00:00'
-            later(next)
-            assert.deepEqual(await changed,['S901'])
-            const result=await reader.ask('snapshot',['S901'])
-            assert.deepEqual(result.reads,['S901'])
-            assert.deepEqual(seat(result),{at:next,task:null})
-            later('2030-01-02T03:04:06+00:00')
-            snap=await reader.ask('snapshot',null)
-            assert.equal(seat(snap).at,'2030-01-02T03:04:06+00:00')
-            changed=once()
-            fs.writeFileSync(stop,'')
-            assert.deepEqual(await changed,['S901'])
-            assert.equal(seat(await reader.ask('snapshot',['S901'])),null)
-            fs.unlinkSync(stop)
-            changed=once()
-            const store=JSON.parse(fs.readFileSync(snap.contacts,'utf8'))
-            store.S901.session_id='replacement'
-            fs.writeFileSync(snap.contacts,JSON.stringify(store))
-            assert.equal(await changed,null)
-            assert.equal(seat(await reader.ask('snapshot',null)).at,null)
-            // An optional adapter can be enabled while the panel is already open.
-            const cold=path.resolve('first-use','runtime','dsh-context','S900','events.jsonl')
-            snap={...snap,activityFiles:{S900:[cold]}}
-            changed=once()
-            fs.mkdirSync(path.dirname(cold),{recursive:true})
-            fs.writeFileSync(cold,'{}')
-            assert.deepEqual(await changed,['S900'])
-            changed=once()
-            fs.appendFileSync(cold,'{}')
-            assert.deepEqual(await changed,['S900'])
-          }
-          run().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{clearTimeout(timer);reader.close()})
-        """
-        subprocess.run(['node','-e',script,str(BOARD.resolve()),sys.executable,
-                        str(self.install)],cwd=self.root,check=True,timeout=14)
 
     def native(self, runtime='opencode', stop=None):
         target=dict(runtime=runtime,session_id='fixture-host',stop_file=str(stop) if stop else None)

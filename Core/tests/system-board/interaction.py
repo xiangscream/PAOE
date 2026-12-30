@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright,expect
 from markdown_it import MarkdownIt
 
 core=Path(__file__).resolve().parents[2]
-board=Path(os.environ.get('BOARD_PLUGIN',core/'obsidian/system-board')).resolve()
+board=Path(os.environ.get('BOARD_ROOT',core/'runtime/system-board')).resolve()
 from vault_fixture import board_assets,canvas_host,fixture,member as write_member,save
 sys.path.insert(0,str(board))
 
@@ -47,7 +47,7 @@ def run(root,browser):
     draft.write_text('先看分镜',encoding='utf8')
     deliver(reader.data,home,task_id='copy',operation='intent-first',artifacts=['Works/topic.md'],
             intents=['Works/意图.md'],result='确认分镜',next_action='改稿',waiting='',current=False)
-    lite='obsidian://paoe-lite?vault=Demo-Lite&focus=S901%2FT1'
+    lite='obsidian://open?vault=Demo&file=Notes'
     home_url='obsidian://open?vault=Demo%20Project&file=Works%2F%E8%AF%95.md%23part'
     draft.write_text('# 短片\n**当前共识** 再核镜头\n## 先定分镜\n> 留下背影\n保留第一镜。\n## 改转场\n> 慢一点\n已调整。\n[回到笔记]('+home_url+')',encoding='utf8')
     draft.write_text(draft.read_text(encoding='utf8').replace('保留第一镜。',
@@ -81,8 +81,8 @@ def run(root,browser):
             raise OSError('响应中断')
         return reader.request(op,value)
     p.expose_function('ask',ask)
-    # Outside Obsidian only: supply the same Markdown-to-DOM boundary with
-    # plain CommonMark. The shipped plugin uses the desktop renderer.
+    # In this fixture, supply the same Markdown-to-DOM boundary with
+    # plain CommonMark. Desktop uses the local Markdown renderer.
     parser = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable('table')
     p.expose_function('markup', parser.render)
     files=board_assets(board)
@@ -91,7 +91,7 @@ def run(root,browser):
     p.evaluate("""async snap=>{
        const shadow=document.querySelector('#root').attachShadow({mode:'open'})
        window.opened=[]
-       const open=load('open.js')({openExternal:async url=>opened.push(url)})
+       const open=async doc=>opened.push(doc.url)
        window.board=await mountForTest(shadow,{open,ask:window.ask,
          renderMarkdown:async(text,el)=>{el.innerHTML=await window.markup(text)},
          requireCat:()=>{if(window.offline)throw Error('CAT 未启用')},

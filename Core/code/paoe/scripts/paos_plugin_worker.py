@@ -66,10 +66,10 @@ class Worker:
         cfg = load_installation_descriptor(self.installation)
         self.data = effective_data_root(cfg)
         source = Path(cfg["source_root"])
-        # A source checkout keeps the same workers under Core/obsidian. Both
+        # A source checkout keeps the same workers under Core/runtime. Both
         # shipped shells install them beside paoe-core instead.
         plugins = (source.parents[3] if source.parents[2].name == "paoe-core"
-                   else source.parents[1] / "obsidian")
+                   else source.parents[1] / "runtime")
         self.entry = plugins / ("paoe-" + key) / "service.py"
         self.key = key
         self._process = None

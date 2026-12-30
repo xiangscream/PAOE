@@ -1,12 +1,10 @@
-"""Offline checks for the PAOE independent CAT plugin and service."""
+"""Offline checks for the PAOE desktop CAT service."""
 from __future__ import annotations
 
 import importlib.util
 import inspect
 import json
-import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -17,8 +15,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / "Core" / "obsidian" / "paoe-cat"
-JS_TEST = Path(__file__).resolve().with_name("test_plugin_cat_ui.cjs")
+PLUGIN = ROOT / "Core" / "runtime" / "paoe-cat"
 sys.dont_write_bytecode = True
 
 
@@ -62,67 +59,7 @@ def http_json(port: int, method: str, path: str, payload: dict | None = None) ->
 
 
 class PluginStructureTests(unittest.TestCase):
-    def test_manifest_runtime_and_sources(self):
-        manifest = json.loads((PLUGIN / "manifest.json").read_text("utf-8"))
-        self.assertEqual(manifest["id"], "paoe-cat")
-        core = json.loads((PLUGIN.parent / "paoe-core" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], core["version"])
-        self.assertEqual(manifest["minAppVersion"], "1.8.0")
-        self.assertTrue(manifest["isDesktopOnly"])
-        self.assertTrue(manifest["name"])
-        self.assertTrue(manifest["description"])
 
-        runtime = [line for line in (PLUGIN / "runtime.txt").read_text("utf-8").splitlines() if line]
-        self.assertEqual(len(runtime), len(set(runtime)))
-        self.assertIn("main.js", runtime)
-        self.assertIn("manifest.json", runtime)
-        self.assertIn("service.py", runtime)
-        self.assertNotIn("runtime.txt", runtime)
-        self.assertNotIn("README.md", runtime)
-        self.assertNotIn("roundtable/README.md", runtime)
-        for name in runtime:
-            target = PLUGIN / name
-            self.assertTrue(target.is_file(), name)
-            self.assertNotIn("..", Path(name).parts)
-        for path in (PLUGIN / "roundtable").glob("*.py"):
-            self.assertIn(f"roundtable/{path.name}", runtime)
-        self.assertEqual(
-            sorted(path.name for path in PLUGIN.rglob("*.py")),
-            sorted(["service.py"] + [path.name for path in (PLUGIN / "roundtable").glob("*.py")]),
-        )
-        self.assertFalse(list(PLUGIN.rglob("__pycache__")))
-        self.assertFalse(list(PLUGIN.rglob("*.pyc")))
-        # Local data must never live in the plugin directory.
-        self.assertEqual(
-            sorted(path.name for path in PLUGIN.iterdir()),
-            sorted([
-                "README.md",
-                "main.js",
-                "manifest.json",
-                "roundtable",
-                "runtime.txt",
-                "service.py",
-            ]),
-        )
-        self.assertTrue((PLUGIN / "roundtable" / "README.md").is_file())
-        readme = (PLUGIN / "README.md").read_text("utf-8")
-        self.assertIn("d3a65b8", readme)
-        self.assertIn("xiangscream", readme)
-
-    def test_javascript_contract_is_host_managed_and_explicit(self):
-        text = (PLUGIN / "main.js").read_text("utf-8")
-        self.assertIn("require('obsidian')", text)
-        for forbidden in ("require('fs')", "require('path')", "require('electron')", "setInterval(", "setTimeout("):
-            self.assertNotIn(forbidden, text)
-        self.assertNotIn("api.service", text)
-        self.assertIn("this.app.workspace.on('paoe:core'", text)
-        self.assertIn("this.app.workspace.trigger('paoe:request'", text)
-        self.assertIn("api.manage(this", text)
-        self.assertIn("'--no-notify'", text)
-        self.assertIn("'--notify'", text)
-        self.assertIn("cat", text)
-        self.assertNotIn("C:" + "/Users", text)
-        self.assertNotIn("C:" + "\\Users", text)
 
     def test_service_signature_and_paths(self):
         signature = inspect.signature(SERVICE.run)
@@ -355,23 +292,6 @@ class CatServiceTests(unittest.TestCase):
             self.stop(stop, thread, errors)
             self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(len(ready_calls), 1)
-
-
-class JsUiTests(unittest.TestCase):
-    def test_node_ui_test_when_node_is_available(self):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node not on PATH")
-        completed = subprocess.run(
-            [node, str(JS_TEST)],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
 
 if __name__ == "__main__":

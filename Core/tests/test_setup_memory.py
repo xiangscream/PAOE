@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -251,6 +254,54 @@ class ReconnectMemory(unittest.TestCase):
         text = (self.vault / "记忆.md").read_text(encoding="utf-8")
         self.assertIn(self._prefix(experience) + "HOME.md", text)
         self.assertIn("obsidian://open?vault=Libraries&file=INDEX.md", text)
+
+
+class DesktopWorkspaceSetup(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.workspace = self.root / "fresh workspace"
+        self.install = self.root / "settings/installation.json"
+
+    def test_fresh_workspace_keeps_ordinary_notes_without_obsidian_base(self):
+        result = paos_setup.create_workspace(self.install, self.workspace)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], "created")
+        system, library = self.workspace / "System", self.workspace / "Libraries"
+        memory, data = self.workspace / "EXM", self.workspace / "Data"
+        self.assertTrue((system / "HOME.md").is_file())
+        self.assertTrue((system / "记忆.md").is_file())
+        self.assertTrue((system / "Guide").is_dir())
+        self.assertEqual((memory / "HOME.md").read_text(encoding="utf-8"), "# 共同经历\n")
+        self.assertFalse(list(self.workspace.rglob("总览.base")))
+        for name in ("Topics", "Projects", "Daily", "Sessions", "Materials", "Background", "心得"):
+            self.assertTrue((memory / name).is_dir())
+        self.assertTrue((library / "INDEX.md").is_file())
+        self.assertTrue((library / "workflow/CATALOG.md").is_file())
+        self.assertTrue((library / "skill/CATALOG.md").is_file())
+        self.assertTrue((self.workspace / "Projects").is_dir())
+        self.assertTrue((data / "library-roots.json").is_file())
+        self.assertTrue(self.install.is_file())
+        launcher = paos_setup.write_launcher(self.install)
+        self.assertIn("paos.py", launcher.read_text(encoding="utf-8"))
+        self.assertEqual(self.workspace.name, "fresh workspace")
+
+    def test_setup_cli_removes_legacy_obsidian_and_board_commands(self):
+        parser = argparse.ArgumentParser()
+        commands = parser.add_subparsers(dest="install_command", required=True)
+        paos_setup.add_setup_commands(commands)
+
+        self.assertEqual(parser.parse_args(["detect"]).install_command, "detect")
+        for removed in ("obsidian", "board"):
+            with self.subTest(command=removed), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args([removed])
+            with self.assertRaises(ValueError):
+                paos_setup.execute_setup(
+                    argparse.Namespace(install_command=removed), self.install
+                )
 
 
 if __name__ == "__main__":

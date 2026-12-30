@@ -44,4 +44,4 @@
 
 ## 随包交付
 
-本地试用在已解压的 system-board/skins 下增加文件夹。要把新皮肤放进发行包，在插件的 `runtime.txt` 追加相对于 system-board 的文件名，每行一个，包括 JSON、CSS 和全部图片。无需改 JS、DOM 或安装构建工具。运行文件与用户草稿分开保存。
+本地试用在已解压的 system-board/skins 下增加文件夹。要把新皮肤放进发行包，在画板的 `runtime.txt` 追加相对于 system-board 的文件名，每行一个，包括 JSON、CSS 和全部图片。无需改 JS、DOM 或安装构建工具。运行文件与用户草稿分开保存。
