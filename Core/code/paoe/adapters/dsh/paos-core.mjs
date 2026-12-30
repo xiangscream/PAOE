@@ -3,9 +3,13 @@ import { appendFile, mkdir, readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 
 // Invoke Python directly on Windows as well. All CLI parameters remain separate arguments.
-function callPython(executable, args, signal) {
+function callPython(executable, args, signal, event) {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], signal })
+    const child = spawn(executable, args, { windowsHide: true, stdio: [event ? 'pipe' : 'ignore', 'pipe', 'pipe'], signal })
+    if (event) {
+      child.stdin.on('error', reject)
+      child.stdin.end(JSON.stringify(event))
+    }
     const out = [], err = []
     child.stdout.on('data', part => out.push(part))
     child.stderr.on('data', part => err.push(part))
@@ -42,7 +46,7 @@ export class PaosCore {
     return data
   }
 
-  async cli(args, signal) {
+  async run(script, args, signal, event) {
     const { source_root } = await this.descriptor()
     // Both DSH and OpenCode use the selected installation on every call.
     // Only a source checkout needs a Python from PATH.
@@ -50,9 +54,17 @@ export class PaosCore {
     const python = this.config.python ?? (basename(plugin) === 'paoe-core'
       ? join(plugin, 'python', 'python.exe') : 'python')
     return callPython(python, [
-      '-X', 'utf8', '-B', join(source_root, 'scripts', 'paos.py'),
-      '--installation-file', this.config.installation, '--json', ...args,
-    ], signal)
+      '-X', 'utf8', '-B', join(source_root, 'scripts', script), ...args,
+    ], signal, event)
+  }
+
+  cli(args, signal) {
+    return this.run('paos.py', ['--installation-file', this.config.installation, '--json', ...args], signal)
+  }
+
+  // The journal accepts identities only. Never forward a prompt, payload or token.
+  input({ home, project }, session, runtime, input, signal) {
+    return this.run('paos_activity.py', [this.config.installation], signal, { home, project, session, runtime, input })
   }
 
   async contact(target, sessionId, signal) {

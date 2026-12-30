@@ -4,11 +4,11 @@
 
 ## 可选：首次启用 Codex Hook
 
-只想让当前会话接收提醒时，在本人 Codex Desktop 会话中运行 `paos wake prepare-current` 即可。想让指定会话在启动、恢复或提交输入时自动检查接收器，再按下文设置。先在 PAOE 主体中完成绑定，核对工位与原生会话 ID。
+只想让当前会话接收提醒时，在本人 Codex Desktop 会话中运行 `paos wake prepare-current` 即可。想让指定会话在启动、恢复或提交输入时自动检查接收器，再按下文设置。先在桌面「工作区设置」中完成绑定，核对工位与原生会话 ID。
 
 ### 1. 准备待审文件
 
-在 Windows PowerShell 中操作。以下示例使用默认安装描述。若主体设置中显示的是其他位置，请把第一行换成实际文件路径。工作库重连后，重新运行这一段，取得当前包内解释器和脚本。
+在 Windows PowerShell 中操作。以下示例使用默认安装描述。若工位 ENTRY 中登记了其他位置，请把第一行换成实际文件路径。工作库重连后，重新运行这一段，取得当前包内解释器和脚本。
 
 ```powershell
 $installation = Join-Path $HOME '.paos/installation.json'
@@ -33,7 +33,7 @@ $session = Read-Host '已绑定的 Codex 原生会话 ID'
 
 写入成功后，在 Codex 的 Hook 审阅界面核对这两项。本人决定是否信任。安装器不改信任记录。回到原会话提交一次正常输入，查 `paos wake status <项目号> <员工号>`。请同事发一封带标记的验收信，原会话读信并回告后再确认接入成功。
 
-已有旧版两条接收器时，准备命令省去 `--first-install`。已用本工具安装过选定会话时，改用 `--upgrade-from <上次的回执目录>`，另选新的 `--packet` 目录，列出本次要保留的全部会话。插件迁址后先在主体重连，再从新位置准备和审阅。保留每次的回执目录，放在本机私有位置。
+已有旧版两条接收器时，准备命令省去 `--first-install`。已用本工具安装过选定会话时，改用 `--upgrade-from <上次的回执目录>`，另选新的 `--packet` 目录，列出本次要保留的全部会话。程序迁址后先在桌面重新连接，再从新位置准备和审阅。保留每次的回执目录，放在本机私有位置。
 
 ### 3. 还原
 
@@ -160,3 +160,25 @@ An installed hook must be checked on its own host; source files and prior adopti
 Receiver behavior is exercised by the current source tests; historic Dashboard tests are not part of this checkout.
 
 准备Hook只核已知管道的OS宿主、作用域与已鉴权receiver的实际能力，不反向调用Desktop工具或读取线程状态；宿主正在等待Hook完成时，准备路径不能再等待同一宿主。原生线程可用性仍由正常一次提醒在发送阶段判断。
+
+## Windows 登录后首次开工
+
+安装负责人把已核的工位对象表放在安装数据根的 runtime-injection/codex-desktop/recovery.json 后启用。移走此文件即可停止后续批次。每一项以 Home ID 为键，固定 session、project、runtime、stop，分别取本人 Contact 的线程、项目号、接收器登记路径和 STOP 路径。安装级 rooter-001 的 project 为空串。项目项另存 status，记录核准时 TEAM 的成员状态原文，未注明时为空串。运行时重查当前 TEAM，已交接、暂停、退役、备用、未启用、已停用和人工联系席均跳过。描述性文字变化不要求再次配置。名单由负责人审核，交接时撤下原工位。命令 python -B scripts/codex_login_check.py --roster <名单文件> 只核本机状态。应用连接未确认或有工位未就绪时退出码为 1。
+
+本人全局 UserPromptSubmit 准备成功后，每次 Windows 启动编号与登录 SID 组合只启动一个后台批次。首次输入可能来自正常提醒。批次只用本次事件的真实发起者，以固定维护消息联系名单内其他离线的空闲或未加载会话。消息会进入聊天并可能消耗额度。程序不复制输入、不覆盖模型、不打开窗口，不向自己发送。人工 prepare、SessionStart、上下文 Hook 不启动批次。没有真实输入时等待。
+
+同目录 recovery-启动编号-登录SID.jsonl 记录本次操作。创建子进程明确失败才撤销占位。已启动后不自动补发。reserved_before_submit 后无结果或 uncertain 须按原号核查。submitted 只表示宿主受理，batch_finished 只表示本次检查结束。用 wake status 原工位核接收器，后续正常信另核原会话实读。停用或改名单不能撤回已提交的消息。
+
+名单示例（虚构工位，实际值从本人登记读取）
+
+```json
+{
+  "S001": {
+    "session": "00000000-0000-4000-8000-000000000001",
+    "project": "3001",
+    "status": "在队。",
+    "runtime": "<Contact 中的 receiver_runtime_file 绝对路径>",
+    "stop": "<Contact 中的 stop_file 绝对路径>"
+  }
+}
+```

@@ -1,5 +1,0 @@
-manifest.json
-main.js
-services.js
-client.js
-settings.js

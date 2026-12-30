@@ -1,4 +1,4 @@
-"""由 Obsidian 主体接入本地工位，供同一份安装的插件和命令行使用。
+"""准备桌面工作区、接入现有资料并供命令行使用。
 
 工位仍经 project / workstation 登记。绑定、投递和停止沿 wake。
 这里没有另一份宿主名录、自动群发、定时探测或新的凭据文件。
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import os
-from datetime import datetime
 from pathlib import Path
 import shutil
 
@@ -36,17 +35,9 @@ def add_setup_commands(commands: argparse._SubParsersAction) -> None:
     detect.add_argument("--use", choices=HOSTS, nargs="+", help="只列主人这次所选的宿主")
     create = commands.add_parser("workspace", help="首次准备空工作区，代码和个人资料分开")
     create.add_argument("folder", type=Path)
-    connect = commands.add_parser("connect", help="在当前 Obsidian 库启用主体，保留现有工作")
+    connect = commands.add_parser("connect", help="在当前资料库启用主体，保留现有工作")
     connect.add_argument("vault", type=Path)
     connect.add_argument("--workspace", type=Path, help="首次使用时指定库外的工作目录")
-    app = commands.add_parser(
-        "obsidian", help="优先使用已安装版本，缺少时按需下载官方 Windows 安装包"
-    )
-    app.add_argument("--download-to", type=Path)
-    board = commands.add_parser(
-        "board", help="只在已登记的 System 安装画板，保留个人布局和插件设置"
-    )
-    board.add_argument("--restore", type=Path, help="用上次安装返回的备份目录还原")
 
 
 def host_program(command: str) -> str | None:
@@ -337,7 +328,7 @@ def launcher_bytes(installation: Path) -> bytes:
     """Return the exact managed command. This also lets setup recognize drift without writing."""
     import sys
 
-    # The launcher is install-local. It also works when Obsidian and the board are closed.
+    # The launcher is install-local. It also works with the desktop closed.
     # cmd first reads an ASCII line selecting UTF-8, then handles a Chinese profile or vault.
     line = '"{}" -B -X utf8 "{}" --installation-file "%~dp0..\\installation.json" %*'
     python = Path(sys.executable).resolve()
@@ -393,10 +384,7 @@ def create_workspace(installation: Path, folder: Path, *, vault: Path | None = N
     for path in (system, library, memory, data, root / "Projects"):
         path.mkdir(parents=True, exist_ok=True)
     seed_notes(system, root)
-    shutil.copyfile(RELEASE / "Core/obsidian/memory/总览.base", memory / "总览.base")
-    (memory / "HOME.md").write_text(
-        "# 共同经历\n\n[[总览.base|主题、日期与出处]]\n", encoding="utf-8"
-    )
+    (memory / "HOME.md").write_text("# 共同经历\n", encoding="utf-8")
     for name in ("Topics", "Projects", "Daily", "Sessions", "Materials", "Background", "心得"):
         (memory / name).mkdir()
     workflow, skill = library / "workflow", library / "skill"
@@ -427,27 +415,11 @@ def create_workspace(installation: Path, folder: Path, *, vault: Path | None = N
 
 
 def execute_setup(args: argparse.Namespace, installation: Path) -> dict:
-    """Fetching the installer and enabling a community plugin are separate user actions."""
+    """检测宿主、接入现有资料或首次建库；旧插件安装与下载入口已退役。"""
     if args.install_command == "detect":
         return detect_hosts(installation, args.use)
     if args.install_command == "connect":
         return connect_vault(installation, args.vault, args.workspace)
     if args.install_command == "workspace":
         return create_workspace(installation, args.folder)
-    import paos_obsidian_setup as obsidian
-
-    if args.install_command == "obsidian":
-        current = obsidian.detect()
-        if not current["found"] and args.download_to:
-            return obsidian.download(args.download_to)
-        return dict(ok=True, **current)
-    descriptor = load_installation_descriptor(installation)
-    data = effective_data_root(descriptor)
-    vault = effective_system_root(descriptor)
-    if args.restore:
-        return obsidian.rollback(vault, args.restore)
-    source = RELEASE / "Core/obsidian/system-board"
-    if not source.is_dir():
-        return obsidian.read_installed(vault, RELEASE.parent / "system-board")
-    backup = data / "backups/system-board" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    return obsidian.install(vault, source, backup)
+    raise ValueError(f"不支持的安装命令：{args.install_command}")

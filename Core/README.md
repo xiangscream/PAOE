@@ -67,5 +67,5 @@ node tests/system-board/methods.cjs
 node tests/system-board/open.cjs
 ```
 
-[System 画板](obsidian/system-board/README.md)随发行包提供，在 Obsidian 中按需启用。关闭画板后，命令行仍可直接读取工作原件。
+[协作画板](runtime/system-board/README.md)随桌面版提供。关闭画板后仍可使用 CLI。
 Windows 安装、原生唤醒、CAT 接入和项目采用，由 Rooter 分别在实际机器上验证。

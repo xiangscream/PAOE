@@ -8,7 +8,7 @@
 
 Windows 双击入口把控制权交给[启动器](../../desktop/paoe_launcher.py)。首次打开时，[本机服务](scripts/paos_desktop_server.py) 向系统申请本机端口。第二次打开沿 Windows 事件通知原进程。端口记录只用于诊断，不保存登录票。
 
-独立窗口从[浏览器适配器](../../obsidian/system-board/host/standalone.js)发请求，Obsidian 从[插件适配器](../../obsidian/system-board/host/obsidian.js)调工作进程。两条路都沿 [reader.py](../../obsidian/system-board/reader.py) 读取登记和任务。想弄清一处批注落在哪儿，先找这两个入口发送的操作名，再追到原来的收件代码。
+独立窗口从[浏览器适配器](../../runtime/system-board/host/standalone.js)发请求并调工作进程，沿 [reader.py](../../runtime/system-board/reader.py) 读取登记和任务。想弄清一处批注落在哪儿，先找这个入口发送的操作名，再追到原来的收件代码。
 
 ## 先跑一笔真实的 CLI 调用
 
@@ -147,11 +147,11 @@ paos --json task lines 2001 --cross-project
 
 ## 画板究竟读到了什么
 
-从 [Reader.snapshot](../../obsidian/system-board/reader.py) 读起。首次打开时，它按登记找到工位，从 TEAM 读角色，从各人 TODO 读未完成任务、分工与等待。单个工位变更时只重读对应 TODO。命令行的 [project_lines](scripts/paos_task_links.py) 则从一份 INDEX 的当前主线出发，两者读同一份任务。
+从 [Reader.snapshot](../../runtime/system-board/reader.py) 读起。首次打开时，它按登记找到工位，从 TEAM 读角色，从各人 TODO 读未完成任务、分工与等待。单个工位变更时只重读对应 TODO。命令行的 [project_lines](scripts/paos_task_links.py) 则从一份 INDEX 的当前主线出发，两者读同一份任务。
 
-点开作品时才读原件。看 [Feedback.handle](../../obsidian/system-board/feedback.py) 如何先保留意见，再向选定的人投递。只留注不发信，补提醒不重写邮件。作品入口取 Present，任务主成果取 Artifact，阶段材料沿交付号核对。
+点开作品时才读原件。看 [Feedback.handle](../../runtime/system-board/feedback.py) 如何先保留意见，再向选定的人投递。只留注不发信，补提醒不重写邮件。作品入口取 Present，任务主成果取 Artifact，阶段材料沿交付号核对。
 
-「附参考」由插件内的 [methods.mjs](../../obsidian/system-board/methods.mjs) 读取本机登记目录。打包清单在 [build.py](../../obsidian/system-board/build.py)。
+「附参考」由桌面的 [paos_desktop_library.py](scripts/paos_desktop_library.py) 读取本机登记目录。
 
 ## 先读一个小功能，再读写入路径
 
@@ -190,6 +190,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_todo_groups.py`](scripts/paos_todo_groups.py) | 按标签或 CAT 讨论归组浏览任务 | 只读，分组不复制任务 |
 | [`paos_task_links.py`](scripts/paos_task_links.py) | 从 INDEX、任务号和引用解析分工、依赖与反向关系 | 只读投影与写入关系分开 |
 | [`paos_context.py`](scripts/paos_context.py), [`paos_team.py`](scripts/paos_team.py), [`paos_human_action.py`](scripts/paos_human_action.py) | 按角色读取原件、记录人的决定 | 认准被审阅的那一份，普通成员无需加载主导指南 |
+| [`ContentWatcher`](scripts/paos_content_watch.py) 与 [`MintRunner`](scripts/paos_mint.py) | 文件登记遇忙时只复核独立的手工预约，恢复后重读交付与 CAT | [占锁用例](../../tests/test_watch_journal.py)检查每次发送前的持久登记，不能因等待就跳过去重 |
 | [`paos_content.py`](scripts/paos_content.py), [`paos_content_watch.py`](scripts/paos_content_watch.py), [`paos_stage.py`](scripts/paos_stage.py) | 记录原件变化、保留内容、推进阶段游标 | 缺失的旧文字不能补猜，跨项目引用不转移任务 |
 | [`paos_rules_sync.py`](scripts/paos_rules_sync.py), [`paos_agents_common.py`](scripts/paos_agents_common.py) | 在观察器中同步公共规则区 | 保留每个工位自己的说明 |
 | [`paos_agents_common.py`](scripts/paos_agents_common.py) | 显式分发标记过的公共区 | 只改指定工位，保留标记外正文 |
@@ -209,6 +210,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_attention_home.py`](scripts/paos_attention_home.py), [`paos_attention_service.py`](scripts/paos_attention_service.py), [`paos_agent_activation.py`](scripts/paos_agent_activation.py) | 定位工位，合并待办与输入，按需登记提醒 | 查询、处置和唤醒分开 |
 | [`paos_input_history.py`](scripts/paos_input_history.py) | 按批次归档和回读历史 | 先核整批目标，移动中断时检查实际去向 |
 | [`paos_input_cleanup.py`](scripts/paos_input_cleanup.py) | 清理收件人的临时输入 | 先保留独有信息，仍有依赖的原件要留下 |
+| [`paos_activity.py`](scripts/paos_activity.py) | 复用 Codex 接收日志、OpenCode 和 DSH 上下文日志。只从符合条件的输入记录读时间，按本人明确写回的焦点核对 TODO | 在 [隔离用例](../../tests/system-board/test_activity.py) 中核对重绑、停用、延迟回写和占锁。宿主接入见 [OpenCode](adapters/opencode/README.md) 和 [DSH](adapters/dsh/README.md) |
 | [`paos_guidance.py`](scripts/paos_guidance.py), [`paos_mint.py`](scripts/paos_mint.py), [`paos_presence.py`](scripts/paos_presence.py) | 开工提示、业务检查点与本人会话登记 | 登记在线不能证明读信或完成工作 |
 | [`paos_wake_receipt.py`](scripts/paos_wake_receipt.py) | 按原生宿主证据解释一次提交 | 这里不发请求，也不决定能否重试 |
 | [`paos_cat_cli.py`](scripts/paos_cat_cli.py), [`paos_cat_activation.py`](scripts/paos_cat_activation.py), [`paos_external_contact.py`](scripts/paos_external_contact.py) | 命令行接入 CAT 和跨工位讨论 | 调用已有后台 |
@@ -226,7 +228,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_backup.py`](scripts/paos_backup.py), [`release_check.py`](scripts/release_check.py) | 检查备份和源码发行内容 | 源码包检查不能证明业务数据可恢复 |
 | [`check_architecture.py`](scripts/check_architecture.py), [`verify.py`](scripts/verify.py) | 检查模块依赖与隔离行为 | 实机接续另验 |
 | [`Core/portable.py`](../../../Core/portable.py) | 初始化配置，核对外部方法库 | 不复制库和工位 |
-| [`Core/obsidian/system-board/`](../../../Core/obsidian/system-board/) | System 总画板源码 | 原件归项目，手摆位置留在本机 |
+| [`Core/runtime/system-board/`](../../../Core/runtime/system-board/) | System 总画板源码 | 原件归项目，手摆位置留在本机 |
 
 ## 继续练习
 
@@ -248,6 +250,6 @@ python -B -X utf8 Core/code/paoe/scripts/verify.py
 
 - 想拆解 Markdown 的解析过程，在临时路径用 `render_todo` 生成一份任务，比较勾选前后 `parse_todo` 读出的字段。用修改前的指纹再次调用 `update_todo_current`，观察它怎样保护两次调用之间的手写修改。
 - 想读安装逻辑，先在副本运行 `Core/portable.py plan`，再给 `init` 一个不存在的外部方法库目录，查看配置是否留下半成品。
-- 想看画板如何显示成果，沿[System 画板隔离验证](../../obsidian/system-board/README.md#复测)执行。
+- 想看画板如何显示成果，沿[System 画板隔离验证](../../runtime/system-board/README.md#复测)执行。
 
 **把想改的产品行为先写成一个反例。** 如果“办完一封校对意见”误关了整份稿件，第一项认领测试就会失败。沿它改 `_record_result`，不必去画板里加一个例外。其他改动也可以这样从可见结果反推规则该放在哪里。

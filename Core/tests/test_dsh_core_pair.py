@@ -53,7 +53,7 @@ class DshCorePair(unittest.TestCase):
                 (project / "AGENTS.md", "[共同背景](background.md)"),
                 (project / "background.md", "SYNTHETIC-BACKGROUND-END"),
                 (project / "INDEX.md", "Synthetic project"),
-                (project / "TEAM.md", "### S841\nRead the originals"),
+                (project / "TEAM.md", "## 当前成员\n### S841\n- Harness：DSH web。\n- 成员状态：在队。"),
                 (home / "ENTRY.md", "Original synthetic Home"),
             ):
                 path.write_text(body, encoding="utf-8")
@@ -137,3 +137,10 @@ class DshCorePair(unittest.TestCase):
             self.assertEqual([r["task"] for r in rows if r["action"] == "turn_context_read"], ["T1", "T2", "T2"])
             self.assertNotIn("SYNTHETIC-BACKGROUND-END", trace_file.read_text(encoding="utf-8"))
             self.assertNotIn("SYNTHETIC-SHARED-END", trace_file.read_text(encoding="utf-8"))
+            runner = Path(__file__).with_name("dsh_activity_pair.mjs")
+            result = subprocess.run(
+                ["node", str(runner), str(install), sys.executable, str(root)],
+                capture_output=True, encoding="utf-8", timeout=45,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)["accepted"], 2)

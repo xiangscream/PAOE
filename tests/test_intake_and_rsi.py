@@ -1521,60 +1521,76 @@ class BackgroundCollectionTests(unittest.TestCase):
 
         with patch.object(sys, 'path', [str(ROOT), *sys.path]):
             sync = import_module('paoe-intake.sync')
-        with TemporaryDirectory() as folder:
-            # Only a disposable browser and blank pages. All external names
-            # are deliberately unresolvable, no user's login is involved.
-            proc = Popen([sync._browser(), '--headless=new', '--user-data-dir='+folder,
-                          '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
-                          '--disable-background-networking', '--no-proxy-server',
-                          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost', 'about:blank'],
-                         creationflags=CREATE_NO_WINDOW, stdout=DEVNULL, stderr=DEVNULL)
-            try:
-                entry = Path(folder)/'DevToolsActivePort'
-                for _ in range(100):
-                    if entry.exists() and len(entry.read_text().splitlines()) == 2:
-                        break
-                    sleep(0.1)
-                port, nonce = entry.read_text().splitlines()
-                host = 'ws://127.0.0.1:'+port
-                sequence = 0
+        # Edge can release the temporary profile after its parent exits.
+        # Wait for held files or late profile writes, never retry the test.
+        def release_profile(profile):
+            from time import monotonic
+            deadline = monotonic() + 6
+            while True:
+                try:
+                    profile.cleanup()
+                    return
+                except OSError as exc:
+                    if exc.winerror not in (32, 145) or monotonic() >= deadline:
+                        raise
+                    sleep(0.05)
 
-                def command(channel, method, **params):
-                    nonlocal sequence
-                    sequence += 1
-                    channel.send(json.dumps(dict(id=sequence, method=method, params=params)))
-                    while True:
-                        reply = json.loads(channel.recv(timeout=5))
-                        if reply.get('id') == sequence:
-                            self.assertNotIn('error', reply)
-                            return reply['result']
+        profile = TemporaryDirectory()
+        self.addCleanup(release_profile, profile)
+        folder = profile.name
+        # Only a disposable browser and blank pages. All external names
+        # are deliberately unresolvable, no user's login is involved.
+        proc = Popen([sync._browser(), '--headless=new', '--user-data-dir='+folder,
+                      '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+                      '--disable-background-networking', '--no-proxy-server',
+                      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost', 'about:blank'],
+                     creationflags=CREATE_NO_WINDOW, stdout=DEVNULL, stderr=DEVNULL)
+        try:
+            entry = Path(folder)/'DevToolsActivePort'
+            for _ in range(100):
+                if entry.exists() and len(entry.read_text().splitlines()) == 2:
+                    break
+                sleep(0.1)
+            port, nonce = entry.read_text().splitlines()
+            host = 'ws://127.0.0.1:'+port
+            sequence = 0
 
-                with connect(host+nonce, open_timeout=3, close_timeout=1) as browser:
-                    page_id = command(browser, 'Target.createTarget', url='about:blank', background=True)['targetId']
-                    target = '/devtools/page/'+page_id
-                    with connect(host+target, open_timeout=3, close_timeout=1) as control:
-                        def check(expression):
-                            result = command(control, 'Runtime.evaluate', expression=expression)
-                            return result['result'].get('value')
+            def command(channel, method, **params):
+                nonlocal sequence
+                sequence += 1
+                channel.send(json.dumps(dict(id=sequence, method=method, params=params)))
+                while True:
+                    reply = json.loads(channel.recv(timeout=5))
+                    if reply.get('id') == sequence:
+                        self.assertNotIn('error', reply)
+                        return reply['result']
 
-                        self.assertEqual(check('document.visibilityState'), 'hidden')
-                        check("document.addEventListener('freeze',()=>window.wasFrozen=true)")
-                        command(control, 'Page.setWebLifecycleState', state='frozen')
-                        self.assertIs(check('window.wasFrozen'), True)
-                        self.assertEqual(check('1+1'), 2)
-                        # Only the shipped child is allowed to resume this tab.
-                        # Timers and FileReader both hung here in the first build.
-                        script = """new Promise(resolve => setTimeout(()=>{
-                            const f=new FileReader();
-                            f.onload=()=>resolve(f.result);
-                            f.readAsText(new Blob(['sample']));
-                        }, 150))"""
-                        reply = sync._exchange(int(port), target, script, timeout=8)
-                        self.assertEqual(reply['result']['result']['value'], 'sample')
-                        self.assertEqual(check('document.visibilityState'), 'hidden')
-                    command(browser, 'Browser.close')
+            with connect(host+nonce, open_timeout=3, close_timeout=1) as browser:
+                page_id = command(browser, 'Target.createTarget', url='about:blank', background=True)['targetId']
+                target = '/devtools/page/'+page_id
+                with connect(host+target, open_timeout=3, close_timeout=1) as control:
+                    def check(expression):
+                        result = command(control, 'Runtime.evaluate', expression=expression)
+                        return result['result'].get('value')
+
+                    self.assertEqual(check('document.visibilityState'), 'hidden')
+                    check("document.addEventListener('freeze',()=>window.wasFrozen=true)")
+                    command(control, 'Page.setWebLifecycleState', state='frozen')
+                    self.assertIs(check('window.wasFrozen'), True)
+                    self.assertEqual(check('1+1'), 2)
+                    # Only the shipped child is allowed to resume this tab.
+                    # Timers and FileReader both hung here in the first build.
+                    script = """new Promise(resolve => setTimeout(()=>{
+                        const f=new FileReader();
+                        f.onload=()=>resolve(f.result);
+                        f.readAsText(new Blob(['sample']));
+                    }, 150))"""
+                    reply = sync._exchange(int(port), target, script, timeout=8)
+                    self.assertEqual(reply['result']['result']['value'], 'sample')
+                    self.assertEqual(check('document.visibilityState'), 'hidden')
+                command(browser, 'Browser.close')
+            proc.wait(timeout=6)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
                 proc.wait(timeout=6)
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=6)

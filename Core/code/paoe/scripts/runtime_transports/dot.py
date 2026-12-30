@@ -21,7 +21,7 @@ def adapter_path(installation: Path) -> Path:
     source = Path(load_installation_descriptor(installation)["source_root"])
     if source.parents[2].name == 'paoe-core':
         return source.parents[3] / "paoe-dot" / "wake.py"
-    return source.parent.parent / "obsidian" / "paoe-dot" / "wake.py"
+    return source.parent.parent / "runtime" / "paoe-dot" / "wake.py"
 
 
 def send(target: Mapping[str, Any], message: str, model: Any, *,

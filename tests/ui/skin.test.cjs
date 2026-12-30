@@ -3,31 +3,17 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const root=path.resolve(__dirname,'../../Core/obsidian/system-board')
-const board=process.env.BOARD_PLUGIN||root
+const root=path.resolve(__dirname,'../../Core/runtime/system-board')
+const board=process.env.BOARD_ROOT||root
 const read=file=>fs.readFileSync(path.join(board,file),'utf8')
 const runtime=fs.readFileSync(path.join(root,'runtime.txt'),'utf8').trim().split(/\r?\n/)
 const styles=['styles/layout.css','styles/components.css']
 const ids=fs.readdirSync(path.join(board,'skins'),{withFileTypes:true}).filter(d=>d.isDirectory()).map(d=>d.name)
-test('plugin opens only supported targets through the requested shell action',async()=>{
-  const calls=[]
-  const open=require(path.join(board,'open.js'))({
-    showItemInFolder:p=>calls.push(p),openExternal:url=>calls.push(url)
-  })
-  const doc={path:'/draft.HTM',url:'file:///draft.HTM#top'}
-  await open(doc,{mode:'folder'})
-  await open(doc,{mode:'browser'})
-  await open({url:'https://example.org/'},{mode:'browser'})
-  await assert.rejects(open({path:'/a.md',url:'file:///a.md'},{mode:'browser'}))
-  await assert.rejects(open({url:'https://example.org/'},{mode:'folder'}))
-  assert.deepEqual(calls,[doc.path,doc.url,'https://example.org/'])
-})
-test('both shells ship from one manifest',()=>{
+test('desktop loads only packaged assets',()=>{
   assert.equal(runtime.length,new Set(runtime).size)
   for(const file of runtime) assert.ok(fs.statSync(path.join(board,file)).size,file)
   assert.ok(!runtime.includes('card.css')&&!runtime.includes('style.css'))
   for(const [,file] of read('desktop/index.html').matchAll(/(?:src|href)="\/([^"]+)"/g)) assert.ok(runtime.includes(file),file)
-  for(const [,file] of read('host/obsidian.js').matchAll(/load\('([^']+)'\)/g)) assert.ok(runtime.includes(file),file)
   for(const file of runtime.filter(s=>s.endsWith('.js'))) new Function(read(file))
 })
 test('geometry and semantic components contain no paint constants',()=>{

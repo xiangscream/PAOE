@@ -29,11 +29,11 @@ flowchart LR
 
 ## System 里实际有什么
 
-先从[安装说明](UPGRADE.md)选择桌面或插件入口。想了解运行过程，从[学习路线](Learning/ROADMAP.md)追一条命令。建项目时查[项目模板](Project-Template/README.md)。
+先从[安装说明](UPGRADE.md)使用独立桌面。普通项目、EXM 与 Libraries 文件夹可用 Obsidian 阅读或编辑 Markdown 原件。想了解运行过程，从[学习路线](Learning/ROADMAP.md)追一条命令。建项目时查[项目模板](Project-Template/README.md)。
 
 | 目录 | 内容 |
 | --- | --- |
-| `.obsidian/plugins/` | 主体和可选插件的程序。运行数据、项目登记与会话地址留在库外。 |
+| `app/`、`plugins/` | 独立桌面的主体和可选组件。运行数据、项目登记与会话地址留在工作区及本机 Data。 |
 | `rooter/` | README 是公共入口；ENTRY、TODO、Mail、Notice、Contact 与 Records 属于每机实例。 |
 | `Guide/` | 按需专题操作说明；公共运行正文唯一编辑母本是 `Project-Template/AGENTS.md`。 |
 | `Project-Template/` | 新项目库母版；实际项目在各自目录登记。 |

@@ -63,22 +63,29 @@ class SystemReleaseTests(unittest.TestCase):
         self.assertIn('dirty',result.stderr)
         self.assertFalse(output.exists())
 
+    def test_old_host_cannot_return_in_a_later_source_bundle(self):
+        import release
+        for path in ('Core/obsidian/system-board/main.js', 'obsidian_release.py',
+                     'Core/code/paoe/scripts/paos_obsidian_setup.py'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'retired host'):
+                release.validate_path(path)
+
     def test_machine_scan_covers_core_and_neutral_projects(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('release_under_test', ROOT/'release.py')
         release = importlib.util.module_from_spec(spec); spec.loader.exec_module(release)
         for settings in ('data.json', 'installation.json', 'workspace.json'):
             with self.assertRaises(ValueError):
-                release.validate_path('Core/obsidian/system-board/' + settings)
+                release.validate_path('Core/runtime/system-board/' + settings)
         for local in ('layout.json', 'layout.lock', 'highlight.json', 'legacy-links.json', 'legacy-windows/draft.json'):
             with self.assertRaises(ValueError):
-                release.validate_path('Core/obsidian/system-board/' + local)
+                release.validate_path('Core/runtime/system-board/' + local)
         for name in ('Core/README.md','Guide/README.md','PROJECTS.md'):
             for value in ('X:' + r'\Users\Someone\private', 'Z:' + '/Projects/Real', '/home/' + 'someone/project'):
                 with self.subTest(name=name,value=value), self.assertRaises(ValueError):
                     release.scan_machine_paths(name,value.encode())
         release.scan_machine_paths('Core/tests/test_stage1_entry.py',('C:'+'/Users/' + 'remo').encode())
-        sdk = 'Core/obsidian/system-board/reader.py'
+        sdk = 'Core/runtime/system-board/reader.py'
         release.scan_machine_paths(sdk, (ROOT/sdk).read_bytes())
         with self.assertRaises(ValueError):
             release.scan_machine_paths(sdk, ('C:'+'/Users/'+'Someone/private').encode())
@@ -88,7 +95,7 @@ class SystemReleaseTests(unittest.TestCase):
             release.scan_machine_paths('PROJECTS.md',b'1999-s001')
 
         # The real portrait contains a random drive prefix inside compressed pixels.
-        portrait = 'Core/obsidian/system-board/host/portraits/CAT-024.webp'
+        portrait = 'Core/runtime/system-board/host/portraits/CAT-024.webp'
         image = (ROOT/portrait).read_bytes()
         release.scan_machine_paths(portrait, image)
         path = b'Z:' + b'/private/note.txt'
@@ -102,7 +109,7 @@ class SystemReleaseTests(unittest.TestCase):
         # The keyboard background reproduces the same failure in PNG IDAT.
         # A path in text after the pixels must still be reported.
         import zlib
-        keyboard = 'Core/obsidian/system-board/host/bongo/background.png'
+        keyboard = 'Core/runtime/system-board/host/bongo/background.png'
         png = (ROOT/keyboard).read_bytes()
         release.scan_machine_paths(keyboard, png)
         comment = b'tEXtSource\0' + path

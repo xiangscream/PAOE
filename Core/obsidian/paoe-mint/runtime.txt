@@ -1,3 +1,0 @@
-manifest.json
-main.js
-service.py

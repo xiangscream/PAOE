@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from paos_attention_service import AttentionServiceProblem, _registry_projects_root
 from paos_contact import load_native_targets
+from paos_local_writer import edit_file
 from paos_home import HomeProblem, project_agent_home, rooter_home
 from paos_installation import effective_data_root, InstallationProblem, load_installation_descriptor, resolve_installation_path
 from paos_registry import ProjectRegistry
@@ -99,10 +100,10 @@ def observe_hook_entry(event, *, installation_path=None, entrypoint='receiver'):
 def prepare(event):
     if not _is_prepare_event(event):
         return "receiver_prepare_skipped: unsupported_event"
-    return prepare_current(event=event)
+    return prepare_current(event=event, observe_input=True)
 
 
-def prepare_current(*, event=None, update=False, installation_path=None, expected_home=None):
+def prepare_current(*, observe_input=False, event=None, update=False, installation_path=None, expected_home=None):
     """Use a native Hook's Owner, or the manual caller's Desktop environment."""
     thread_id = os.environ.get("CODEX_THREAD_ID", "")
     receiver_environment = None
@@ -152,32 +153,44 @@ def prepare_current(*, event=None, update=False, installation_path=None, expecte
         raise ReceiverError("desktop_transport_unavailable", "Current application transport could not be verified", 503,
                             diagnostic={"phase": "process_query", **exception_fields(exc)}) from exc
     receiver_environment[TRANSPORT_ENV] = str(transport_file)
-    if update:
-        retire_owned_runtime(runtime, stop)
-    elif runtime.exists():
-        pid = reusable_owned_runtime(runtime, stop, environment=receiver_environment)
-        if pid is not None:
-            return f"receiver_prepare_reused: {home['home_id']} PID {pid}; original receiver unchanged."
-    scripts = Path(posix_windows_drive_locator(descriptor["source_root"])) / "scripts"
-    runtime.parent.mkdir(parents=True, exist_ok=True)
-    # Manual preparation returns immediately. A cold automatic launch waits
-    # for this exact child. Only stderr needs a persistent destination.
-    log = effective_data_root(descriptor) / "logs" / "codex-start" / (home["home_id"] + ".stderr.log")
-    log.parent.mkdir(parents=True, exist_ok=True)
-    name = "Local\\PAOE.Codex." + uuid4().hex if event is not None else ""
-    if name:
-        # Only the new child needs the event. Reuse checks see the existing desktop environment.
-        receiver_environment = {**receiver_environment, READY_EVENT: name}
-    with (startup_event(name) if name else nullcontext()) as ready, log.open("ab") as stderr:
-        process = subprocess.Popen(
-            [str(python), "-X", "utf8", "-B", "-m", "wakeup_native.codex_receiver",
-             "--runtime-file", str(runtime), "--stop-file", str(stop)],
-            cwd=scripts, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
-            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
-            env=receiver_environment,
-        )
-        if event is not None:
-            return _automatic_start(process, ready, runtime, stop, receiver_environment, home["home_id"])
+    # Receiver and context Hooks can race on the same resume. Serialize parents
+    # through ready verification. The child needs the separate native lock.
+    with edit_file(runtime):
+        if stop.exists():
+            return "receiver_prepare_skipped: original_STOP_present"
+        if observe_input and event and event["hook_event_name"] == "UserPromptSubmit":
+            # Only the global receiver entry owns this observation. The context
+            # hook can prepare the same seat but must not duplicate its input.
+            from paos_activity import input_seen
+            try:
+                input_seen(home, target, event.get("turn_id"))
+            except (OSError, ValueError) as exc:
+                print(f"activity unavailable: {type(exc).__name__}", file=sys.stderr)
+        if update:
+            retire_owned_runtime(runtime, stop)
+        elif runtime.exists():
+            pid = reusable_owned_runtime(runtime, stop, environment=receiver_environment)
+            if pid is not None:
+                return f"receiver_prepare_reused: {home['home_id']} PID {pid}; original receiver unchanged."
+        scripts = Path(posix_windows_drive_locator(descriptor["source_root"])) / "scripts"
+        # Manual preparation returns immediately. A cold automatic launch waits
+        # for this exact child. Only stderr needs a persistent destination.
+        log = effective_data_root(descriptor) / "logs" / "codex-start" / (home["home_id"] + ".stderr.log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        name = "Local\\PAOE.Codex." + uuid4().hex if event is not None else ""
+        if name:
+            # Only the new child needs the event. Reuse checks see the existing desktop environment.
+            receiver_environment = {**receiver_environment, READY_EVENT: name}
+        with (startup_event(name) if name else nullcontext()) as ready, log.open("ab") as stderr:
+            process = subprocess.Popen(
+                [str(python), "-X", "utf8", "-B", "-m", "wakeup_native.codex_receiver",
+                 "--runtime-file", str(runtime), "--stop-file", str(stop)],
+                cwd=scripts, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                env=receiver_environment,
+            )
+            if event is not None:
+                return _automatic_start(process, ready, runtime, stop, receiver_environment, home["home_id"])
     action = "update" if update else "prepare"
     return f"receiver_{action}_started: {home['home_id']} PID {process.pid}; read readiness through wake status."
 
@@ -239,6 +252,10 @@ def main():
                     HomeProblem, WorkstationProblem) as exc:
                 print(f"receiver_hook_observation_unavailable: {type(exc).__name__}", file=sys.stderr)
             message = prepare(event)
+            if (home and event.get("hook_event_name") == "UserPromptSubmit"
+                    and message.startswith(("receiver_prepare_ready:", "receiver_prepare_reused:"))):
+                from codex_login_recovery import launch_once
+                launch_once(home["home_id"], event["session_id"])
             if (home and event.get("hook_event_name") == "SessionStart"
                     and message == "receiver_prepare_skipped: original_desktop_environment_missing"):
                 command = ("attention rooter-show --resume" if home["home_kind"] == "rooter"

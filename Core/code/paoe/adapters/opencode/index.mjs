@@ -4,10 +4,11 @@ import { join } from 'node:path'
 import { PaosCore } from '../dsh/paos-core.mjs'
 
 const id = 'paoe.context'
+const enqueued = 'session.inbox.enqueued'
 const started = 'session.execution.started'
 const interrupted = 'session.execution.interrupted'
 const eventTypes = [
-  'session.compaction.started', 'session.compaction.ended', started, interrupted,
+  'session.compaction.started', 'session.compaction.ended', started, interrupted, enqueued,
   'session.execution.failed', 'session.execution.succeeded',
 ]
 
@@ -157,6 +158,20 @@ async function install(ctx, options) {
       if (!eventTypes.includes(type)) continue
       const state = selected.get(data.sessionID)
       if (!state) continue
+      if (type === enqueued) {
+        // A prompt hook runs before admission. An execution or context hook
+        // may run repeatedly. Only the durable inbox event confirms an input.
+        if (data.item?.type === 'user' && data.inboxID) {
+          const { sessionID, inboxID } = data
+          state.inputs = (state.inputs ?? Promise.resolve()).then(async () => {
+            if (await ctx.storage.get('continuation:' + sessionID + ':' + inboxID)) return
+            await core.input(state.target, sessionID, 'opencode', inboxID, signal)
+          }).catch(error => {
+            if (!signal.aborted) console.error('PAOE OpenCode input:', state.target.home, error.message)
+          })
+        }
+        continue
+      }
       executionPresence(core, state, data.sessionID, type)
       if (type === interrupted) state.epoch = (state.epoch ?? 0) + 1
       if (type === 'session.compaction.ended') {

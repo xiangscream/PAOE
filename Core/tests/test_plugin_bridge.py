@@ -17,7 +17,7 @@ import test_workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "code/paoe/scripts"
-DOT = ROOT / "obsidian/paoe-dot"
+DOT = ROOT / "runtime/paoe-dot"
 
 
 @unittest.skipUnless(os.name == "nt", "Uses native Windows events")
@@ -164,7 +164,7 @@ class WorkerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "测试 库"
-            plugins = root / ".obsidian/plugins"
+            plugins = root / "app"
             data = Path(td) / "Data"
             data.mkdir()
             config = data / "installation.json"

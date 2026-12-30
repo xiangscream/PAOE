@@ -44,7 +44,7 @@ class WatchJournalTests(TestCase):
                 yield holder
 
     def resume(self):
-        self.w.journal_due = self.runner.next_tick = 0
+        self.w.file_retry = self.w.mint_retry = self.runner.next_tick = 0
         for p in self.w.pending:
             self.w.pending[p] = 0
         self.w.step()
@@ -98,6 +98,116 @@ class WatchJournalTests(TestCase):
         for path in (self.a, self.b):
             self.assertEqual([r["version"] for r in changes if r["locator"] == str(path)],
                              [original_version(path)])
+
+    def test_file_budget_uses_time_remaining_until_the_next_check(self):
+        # Without a due appointment a short unrelated writer must not turn
+        # an ordinary save into a full one-second observation retry.
+        import time
+        import paos_content_watch as watch
+        with patch.object(watch, 'changes_db', wraps=watch.changes_db) as opened:
+            def budget():
+                self.w.reconcile([self.a])
+                return opened.call_args.kwargs['timeout']
+            self.runner.next_tick = None
+            self.assertEqual(budget(), 5)
+            self.runner.next_tick = time.monotonic() + 1
+            self.assertGreater(budget(), 0)
+            self.assertLessEqual(budget(), 1)
+            self.runner.next_tick = 0
+            self.assertEqual(budget(), 0)
+            self.runner.next_tick = None
+            self.runner.invalidate()
+            self.assertEqual(budget(), 0)
+
+    def defer_only_file(self):
+        # The observation loses the writer slot. Release the slot before
+        # Mint runs, with the file still queued for a later re-read.
+        self.runner.refresh()
+        with self.busy():
+            self.w.reconcile([self.a])
+        self.assertIn(self.a, self.w.deferred_writes)
+        self.assertEqual(self.w.next_wait(), 0)
+
+    def test_manual_timer_does_not_consume_cat_or_file_during_retry(self):
+        f = self.f
+        f.notification('cat_checkpoint', 'cat:room-one#ready')
+        f.point(at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+        paos_mint.cat_event(f.f.data, 'room-one', 'M1', 'ready')
+        self.defer_only_file()
+        # A pending CAT source cannot be joined, acknowledged or suppressed
+        # during a timer-only pass. A previous stage cache is not cleared.
+        previous = self.runner.stages = {('S001', 'old'): {'task': 'preserve'}}
+        self.w.step()
+        self.assertIs(self.runner.stages, previous)
+        self.assertNotIn('room-one', f.wake.call_args.args[2])
+        self.assertIn('P1', f.wake.call_args.args[2])
+        # A committed timer receipt means the writer slot was released.
+        # Do not charge the original a second SQLite backoff.
+        self.assertEqual(self.w.next_wait(), 0)
+        self.assertIn(self.a, self.w.pending)
+        self.a.write_text('after the contention', encoding='utf8')
+        self.w.step()
+        self.assertFalse(self.w.deferred_writes)
+        self.assertIn('room-one', f.wake.call_args.args[2])
+        self.assertEqual(f.runner().step(f.now), [])
+        self.assertEqual(f.wake.call_count, 2)
+        versions = [v['version'] for v in list_changes(f.f.data, 0, 500)['changes']
+                    if v['locator'] == str(self.a)]
+        self.assertEqual(versions, [original_version(self.a)])
+
+    def test_receipt_does_not_override_an_editor_settle_deadline(self):
+        import time
+        self.f.point(at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+        self.defer_only_file()
+        # Another save superseded the failed observation. It still needs to settle.
+        due = time.monotonic() + 10
+        self.w.pending[self.a] = due
+        self.w.step()
+        self.f.wake.assert_called_once()
+        self.assertEqual(self.w.pending[self.a], due)
+        self.assertGreater(self.w.next_wait(), 5)
+
+    def test_stage_only_replays_after_recovery_even_if_original_event_was_consumed(self):
+        f = self.f
+        f.notification('stage_delivered', 'stage:READY')
+        (f.f.vault / 'out.md').write_text('result', encoding='utf8')
+        fixtures.deliver(f.f.data, f.home, task_id='EVENT', operation='READY',
+                         artifacts=['out.md'], intents=['out.md'], result='ready',
+                         next_action='next', waiting='', current=False)
+        self.defer_only_file()
+        self.w.mint_event = True
+        self.w.step()
+        f.wake.assert_not_called()
+        self.assertFalse(self.w.mint_event)
+        self.assertGreater(self.w.next_wait(), 0)  # No receipt to signal recovery.
+        self.w.file_retry = 0
+        self.w.step()
+        f.wake.assert_called_once()
+        self.assertIn('READY', f.wake.call_args.args[2])
+        self.assertEqual(f.runner().step(f.now), [])
+
+    def test_still_needs_durable_reservation_and_respects_cancel_before_retry(self):
+        f = self.f
+        f.point(at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+        self.runner.refresh()
+        self.w.pending[self.a] = 0
+        with self.busy():
+            self.w.step()
+            self.assertEqual([e['event'] for e in self.events[-2:]], ['journal_deferred', 'mint_deferred'])
+            f.wake.assert_not_called()
+        paos_mint.arrange(f.home, 'RUN', ident='P1', cancel=True)
+        self.resume()
+        f.wake.assert_not_called()
+
+    def test_pause_holds_during_file_retry(self):
+        f = self.f
+        f.point(at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+        self.defer_only_file()
+        self.runner.paused.add(f.ident)
+        self.w.step()
+        f.wake.assert_not_called()
+        self.resume()
+        f.wake.assert_not_called()
 
     def test_due_before_reservation_recovers_same_point_once(self):
         self.f.point(at=datetime(2000, 1, 1, tzinfo=timezone.utc))

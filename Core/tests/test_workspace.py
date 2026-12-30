@@ -81,7 +81,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(RulesSync(self.install).templates, self.system / "Project-Template")
         self.assertFalse((self.system / "Core").exists())
         self.assertFalse((self.system / ".obsidian").exists())
-        self.assertTrue((self.workspace / "EXM/总览.base").is_file())
+        self.assertFalse((self.workspace / "EXM/总览.base").exists())
         (self.workspace / "EXM/Topics/test.md").write_text("# 新库\n\n第一段经历", encoding="utf-8")
         self.assertEqual(
             self.cli("context", "memory", "经历")["results"][0]["excerpt"], "第一段经历"
@@ -114,14 +114,6 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.cli("install", "workspace", self.workspace)["action"], "reused")
         self.assertEqual((self.system / "记忆.md").read_text("utf-8"), "私人的总览")
         self.assertIn("正文要能跨版本续上", (home / "TODO.md").read_text("utf-8-sig"))
-        placement = self.cli("install", "board")
-        self.assertTrue(placement["placed"])
-        self.assertFalse(placement["enabled"])
-        self.assertTrue((Path(placement["plugin_dir"]) / "methods.mjs").exists())
-        self.assertFalse((self.system / ".obsidian/community-plugins.json").exists())
-        self.assertEqual(
-            self.cli("install", "board", "--restore", placement["backup"])["action"], "rolled_back"
-        )
         self.assertIn("沿原件接回", self.cli("task", "resume", "S001", "T1")["text"])
 
     def test_opencode_first_run_uses_native_service_location_without_secrets(self):

@@ -8,7 +8,7 @@
 
 ## Quick Start
 
-[下载 0.5.1](https://github.com/xiangscream/PAOE/releases/tag/system-v0.5.1) · Windows 初次使用选 Desktop。已有 System 库的 Obsidian 用户选 Obsidian，浏览器摘录另选 Clipper。System 压缩包供阅读源码和复现构建。
+[下载 0.5.1](https://github.com/xiangscream/PAOE/releases/tag/system-v0.5.1) · Windows 初次使用选 Desktop，浏览器摘录另选 Clipper。System 压缩包供阅读源码和复现构建。
 
 ### Windows 独立版 · 第一次打开
 
@@ -26,9 +26,9 @@
 
 **想从网页接回工作？** 在独立版设置中按需启用「收藏与路由」「方法与演进」和「瓜皮信息角」。[装好浏览器扩展](Core/desktop/README.md#从浏览器摘录)后可以把一段原话或视频位置存进本机，选一个项目，或者留给瓜皮判断下一步。
 
-### 已经在用 Obsidian
+### 普通笔记与桌面扩展
 
-用同版的 `PAOE-Obsidian-<版本>-windows-x64.zip`。将其中五个目录解压到一个 Obsidian 库的 `.obsidian/plugins/`，重载后在第三方插件中启用 **PAOE 主体**。打开设置，接入这个库并登记工位。Mint、CAT、画板和 Dot 桥可按需启用。[第一次安装和旧版升级](UPGRADE.md)
+PAOE 的运行入口统一为 Windows 独立桌面。项目、EXM 和 Libraries 仍是普通文件夹，可以用 Obsidian 打开并编辑其中的 Markdown 原稿；这不改变桌面版的工作区、工位和任务。在「本地服务」管理 Mint、CAT 和 Dot 桥。在「工作区设置」管理收藏等桌面扩展。[第一次安装和旧版升级](UPGRADE.md)
 
 先用一份你手里的稿子。下面假定工位是 `S001`，项目里有 `Works/初稿.md`，命令入口取默认安装位置。
 
@@ -39,7 +39,7 @@ $paos = "$HOME\.paos\bin\paos.cmd"
 & $paos task resume S001    # 看原话、最近一次修改、下一步与作品
 ```
 
-打开「System 画板」，点作品上的「对照」。左边读稿，右边看原话和处理。向同事批注时，直接勾选收件人。关闭画板后，工位仍能从原任务继续。
+打开「协作画板」，点作品上的「对照」。左边读稿，右边看原话和处理。向同事批注时，直接勾选收件人。关闭画板后，工位仍能从原任务继续。
 
 ## 想先读代码
 
@@ -69,7 +69,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_mail_claim.py -v
 
 ## 把工作留在自己的项目里
 
-第一次正式使用，从[新机器安装](UPGRADE.md#新机器安装)开始，按[项目与工位模板](Project-Template/README.md)登记项目。常驻运行还需要配置本机数据目录和相应的宿主接收器。如需并排看多人的进度，只在 [System 库启用总画板](Guide/guide-upgrade-adoption.md#启用总画板)。在任务里给出作品入口，就能在画板上打开同一份稿件。
+第一次正式使用，从[新机器安装](UPGRADE.md#新机器安装)开始，按[项目与工位模板](Project-Template/README.md)登记项目。常驻运行还需要配置本机数据目录和相应的宿主接收器。如需并排看多人的进度，在桌面打开 协作画板。在任务里给出作品入口，就能在画板上打开同一份稿件。
 
 - 在 `INDEX.md` 看这个项目现在要做什么。`TEAM.md` 说明谁能做，`HISTORY.md` 记录重要取舍。
 - 从本人工位的 `ENTRY.md` 进来，沿 `TODO.md` 找原话、任务号和成果。要另一人接手才发信。发件人按原号看回执。

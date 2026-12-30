@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, parse_qs, unquote
 
 EXAMPLE = Path(tempfile.gettempdir()) / 'PAOE-Demo'
 WORKSPACE = EXAMPLE / 'Workspace'
-BOARD = Path(os.environ.get('BOARD_PLUGIN', Path(__file__).resolve().parents[2] / 'Core/obsidian/system-board'))
+BOARD = Path(os.environ.get('BOARD_ROOT', Path(__file__).resolve().parents[2] / 'Core/runtime/system-board'))
 NOTES = """# 山谷来信 · 外景拍摄计划
 
 第一天从北坡进入，先拍晨雾里的村庄，再顺河走到石桥。下午沿旧公路返回。
@@ -359,7 +359,7 @@ def serve(demo):
         do_POST=do_DELETE=do_GET
 
     manifest=BOARD/'runtime.txt'
-    if not manifest.exists():manifest=Path(__file__).resolve().parents[2]/'Core/obsidian/system-board/runtime.txt'
+    if not manifest.exists():manifest=Path(__file__).resolve().parents[2]/'Core/runtime/system-board/runtime.txt'
     RUNTIME=set(manifest.read_text('utf-8').splitlines())
     with browser_server(Handler) as server:
         thread=threading.Thread(target=server.serve_forever,daemon=True)

@@ -1,9 +1,4 @@
-"""Build both Windows editions and the optional browser companion.
-
-Obsidian's runtime inventories already select the engine, board and Python.
-Use those exact bytes for the standalone app. Desktop extensions sit beside
-the engine, never inside it. No local installation enters the release.
-"""
+"""Build the Windows desktop and optional Clipper from one verified commit."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +7,8 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 import zipfile
 
-import obsidian_release
+import io
+import urllib.request
 import release
 
 ROOT = 'PAOE-Desktop/'
@@ -70,22 +66,108 @@ def source_folders(source: zipfile.ZipFile, prefix: str) -> tuple[dict[str, byte
     return files, clipper
 
 
-def build(system: Path, commit: str, python_zip: Path | None) -> tuple[Path, Path, Path]:
-    """The companion builder verifies the System manifest, commit and python.org digest."""
-    plugins = obsidian_release.build(system, commit, python_zip)
-    version = system.stem.removeprefix('PAOE-System-')
+SERVICES = ('paoe-mint', 'paoe-cat', 'system-board', 'paoe-dot')
+PYTHON_URL = 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip'
+PYTHON_SHA256 = '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
+CORE_FILES = {'CAT/README.md', 'rooter/README.md', '.paoe-system-vault', 'VERSION',
+              'LICENSE',
+              'Learning/ROADMAP.md', 'Learning/GLOSSARY.md'}
+CORE_TREES = ('Core/code/paoe/scripts/', 'Core/code/paoe/adapters/', 'Core/code/paoe/docs/',
+              'Guide/', 'Project-Template/')
+
+
+def embedded_python(raw: bytes) -> dict[str, bytes]:
+    """Keep the complete licensed runtime. Add only the shared CLI import path."""
+    if hashlib.sha256(raw).hexdigest() != PYTHON_SHA256:
+        raise ValueError('Expected the unmodified official Windows x64 ZIP from ' + PYTHON_URL)
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    files['python314._pth'] += b'../Core/code/paoe/scripts\r\n'
+    return files
+
+
+# Build and repository checks rely on the test tree shipped only with the source.
+SOURCE_ONLY = {'Core/code/paoe/scripts/' + item for item in
+               ('check_architecture.py', 'release_check.py', 'verify.ps1', 'verify.py')}
+
+
+def runtime_file(name: str) -> bool:
+    if name in SOURCE_ONLY:
+        return False
+    path = PurePosixPath(name)
+    return (not {'test', 'tests', '.pytest_cache', '__pycache__', 'node_modules'}.intersection(path.parts)
+            and path.stem != 'test' and '.test.' not in path.name and path.name != '.gitignore'
+            and not path.name.startswith('test_')
+            and path.suffix.lower() not in {'.pyc', '.pyo', '.sqlite', '.sqlite3', '.db', '.log', '.key', '.pem'})
+
+
+def runtime_files(source: dict[str, bytes], python: dict[str, bytes]) -> dict[str, bytes]:
+    """Use each service's runtime list. Do not include its build tree or a second inventory."""
+    files = {}
+
+    def add(name, data):
+        release.validate_path(name)
+        if name in files:
+            raise ValueError('duplicate component file: ' + name)
+        files[name] = data
+
+    for component in SERVICES:
+        root = 'Core/runtime/' + component + '/'
+        names = source[root + 'runtime.txt'].decode('utf-8-sig').splitlines()
+        for line in names:
+            name = line.strip()
+            if not name or name.startswith('#'):
+                continue
+            if (PurePosixPath(name).as_posix() != name or ':' in name or name.startswith('/')
+                    or not runtime_file(name)):
+                raise ValueError('invalid runtime file: ' + name)
+            release.validate_path(root + name)
+            add(component + '/' + name, source[root + name])
+    for name in CORE_FILES:
+        add('paoe-core/' + name, source[name])
+    for name, data in source.items():
+        if ('/' not in name and name.endswith('.md')) or (name.startswith(CORE_TREES) and runtime_file(name)):
+            add('paoe-core/' + name, data)
+    for name, data in python.items():
+        add('paoe-core/python/' + name, data)
+    if len({name.casefold() for name in files}) != len(files):
+        raise ValueError('component file names collide on Windows')
+    return files
+
+
+def python_files(python_zip: Path | None) -> dict[str, bytes]:
+    """Use the same pinned bytes for local builds and CI."""
+    if python_zip is not None:
+        return embedded_python(python_zip.read_bytes())
+    with urllib.request.urlopen(PYTHON_URL, timeout=90) as response:
+        return embedded_python(response.read())
+
+
+def desktop_files(source, prefix, python):
+    files, clipper = source_folders(source, prefix)
+    payload = {name.removeprefix(prefix): source.read(name) for name in source.namelist()}
+    runtime = runtime_files(payload, python)
+    for name in (SERVER, 'system-board/desktop/index.html', 'paoe-core/python/pythonw.exe',
+                 'paoe-cat/service.py', 'paoe-mint/service.py', 'paoe-dot/service.py'):
+        if name not in runtime:
+            raise ValueError('Incomplete standalone runtime: ' + name)
+    files.update({'app/' + name: data for name, data in runtime.items()})
+    return files, clipper
+
+
+def build(system: Path, commit: str, python_zip: Path | None) -> tuple[Path, Path]:
+    """Build the desktop and Clipper directly from the verified source archive."""
+    info = release.verify(system)
+    if info['system_commit'] != commit:
+        raise ValueError('System ZIP differs from requested commit')
+    version = info['version']
     with zipfile.ZipFile(system) as source:
-        files, clipper = source_folders(source, system.stem + '/')
-    with zipfile.ZipFile(plugins) as archive:
-        for required in (SERVER, 'system-board/desktop/index.html', 'paoe-core/python/pythonw.exe'):
-            if required not in archive.namelist():
-                raise ValueError('Incomplete standalone runtime: ' + required)
-        files.update({'app/' + member: archive.read(member) for member in archive.namelist()})
+        files, clipper = desktop_files(source, f'PAOE-System-{version}/', python_files(python_zip))
     target = system.with_name(f'PAOE-Desktop-{version}-windows-x64.zip')
     write_desktop(target, files)
     extension = system.with_name(f'PAOE-Clipper-{version}.zip')
     write_desktop(extension, clipper, root=CLIPPER)
-    return target, plugins, extension
+    return target, extension
 
 
 if __name__ == '__main__':
