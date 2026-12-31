@@ -38,20 +38,24 @@ def _reply(runner, home, rid, targets):
     if not rows:
         return
     row = rows[0]
-    reply = row.get("gemini_reply")
     if (
-        not reply
-        or row.get("runtime") != "gemini-desktop"
-        or row["state"] not in {"submitted", "uncertain"}
+        row.get("runtime") != "gemini-desktop"
         or row["session_id"] != receiver["session_id"]
         or not row["reminder_key"].startswith("mail:")
     ):
         return
-    sender = reply["home"]
-    # Only an explicit status lookup can inspect a task window. The existing
-    # ledger signals the observer when that lookup confirms the user turn.
+    # Gemini can finish writing before send returns the trusted reply address.
+    # Both the first receipt and a later confirmation signal the same observer.
+    reply = row.get("gemini_reply")
+    if not reply:
+        if row.get("reason") in {"reserved_before_submit", "confirmed_by_request_lookup"}:
+            return WAIT_FOR_RECEIPT
+        return
     if row["state"] == "uncertain":
         return WAIT_FOR_RECEIPT
+    if row["state"] != "submitted":
+        return
+    sender = reply["home"]
     marker = "gd-" + rid
     key = "location:" + marker
     if sender not in runner.homes or runner._is_paused(sender) or read_reminder(runner.data, sender, key):

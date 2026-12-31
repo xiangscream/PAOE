@@ -99,8 +99,14 @@ def _settle(data: Path, result: dict) -> dict:
     with changes_db(data) as db:
         db.execute("BEGIN IMMEDIATE")
         current = prior_delivery(db, result["agent_id"], result["reminder_key"])
-        if current["state"] == "submitted" or (
-                current["state"] != "uncertain" and result["state"] != "submitted"):
+        if current["state"] == "submitted":
+            # A status lookup can confirm acceptance before the sender returns.
+            # Keep that verdict, but retain the same request's late transport details.
+            if (current.get("reason") != "confirmed_by_request_lookup"
+                    or current["request_id"] != result["request_id"]):
+                return current
+            result = {**result, **current}
+        elif current["state"] != "uncertain" and result["state"] != "submitted":
             return current
         db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
                    (pack(result), result["request_id"]))

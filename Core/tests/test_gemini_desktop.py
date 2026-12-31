@@ -256,6 +256,57 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("只编辑自己工位", prompt)
         self.assertNotIn("只读指定原件", prompt)
 
+    def early_reply(self, receipt, *, concurrent_lookup=False):
+        """Emit the file change while send still owns the initial reservation."""
+        def before_send_returns(target, action, prompt=""):
+            if action == "probe":
+                return "ready"
+            if action == "confirm":
+                return "observed:" + prompt
+            self.assertEqual(action, "send")
+            self.calls.append(prompt)
+            rid = prompt.split()[0].removeprefix("PAOE-")
+            row = read_reminder(self.f.data, self.who, "mail:t6-test-letter")
+            self.assertEqual(row["reason"], "reserved_before_submit")
+            self.assertNotIn("gemini_reply", row)
+            self.todo = self.path / "TODO.md"
+            self.before = self.todo.read_text(encoding="utf-8")
+            with patch("paos_wake_delivery.inject") as outgoing:
+                self.edit("PAOE 回交 已完成\n^gd-" + rid)
+                outgoing.assert_not_called()
+                if concurrent_lookup:
+                    self.f.call("wake", "status", "3002", self.who, "--request-id", rid)
+                    self.runner.step()
+                    outgoing.assert_not_called()
+            return "observed:" + rid if receipt == "submitted" else "unknown"
+
+        self.effect.side_effect = before_send_returns
+        self.route(receipt)
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as outgoing:
+            if receipt == "uncertain":
+                self.runner.step()
+                outgoing.assert_not_called()
+                self.effect.side_effect = lambda target, action, prompt="": (
+                    "ready" if action == "probe" else "observed:" + prompt
+                )
+                self.f.call("wake", "status", "3002", self.who, "--request-id", self.marker[3:])
+            self.runner.step()  # No second file change.
+            outgoing.assert_called_once()
+            self.runner.step()
+            MintRunner(self.f.install).step()
+            outgoing.assert_called_once()
+            self.assertEqual(outgoing.call_args.kwargs["target"]["session_id"], "original")
+            self.assertTrue(outgoing.call_args.kwargs["message"].endswith("#^" + self.marker))
+
+    def test_early_reply_before_send_returns(self):
+        self.early_reply("submitted")
+
+    def test_early_reply_before_timeout_then_confirmation(self):
+        self.early_reply("uncertain")
+
+    def test_early_status_lookup_does_not_hide_the_senders_return_route(self):
+        self.early_reply("submitted", concurrent_lookup=True)
+
     def test_return_to_original_sender_once(self):
         self.route()
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as effect:
