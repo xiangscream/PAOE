@@ -116,7 +116,18 @@
 
     // One mounted source. Toggling a tool off returns to the same article.
     // The input and receipt controls belong to the work, not to the intent.
+    let editingFrom, bookmark
     function select(key) {
+      // Capture the location before hiding the article. A draft already has
+      // its own selection and may no longer match this version of the source.
+      const area=view.body
+      if(mode!=='edit'&&textual&&(!bookmark||bookmark.scroll!==area.scrollTop||bookmark.width!==area.clientWidth))
+        bookmark=readingPoint()
+      if(key==='edit'&&!dirty()){
+        const offset=bookmark?.offset??0
+        if(offset!==editingFrom)input.setSelectionRange(offset,offset)
+        editingFrom=offset
+      }
       mode=key
       for (const b of tools.children)
         b.setAttribute('aria-pressed',String(b.dataset.tool===key))
@@ -131,6 +142,57 @@
       notes.hidden=key!=='history'
       if (key==='history') history().catch(error)
       if (key==='edit') input.focus()
+      else if(bookmark){
+        // The same pixel offset can point to a very different paragraph
+        // after the paper reflows into one of two columns.
+        area.scrollTop+=bookmark.box.getBoundingClientRect().top-area.getBoundingClientRect().top-bookmark.y
+        // Retain the original fractional offset across repeated toggles.
+        // Quantized scrollTop must not become a new bookmark on each switch.
+        bookmark.scroll=area.scrollTop
+        bookmark.width=area.clientWidth
+      }
+    }
+    // Preview blocks follow source order. Only measure the boxes needed to
+    // locate the viewport edge, even in long notes with thousands of rows.
+    function lowerBound(count,before) {
+      let low=0, high=count
+      while(low<high){
+        const mid=Math.floor((low+high)/2)
+        if(before(mid))low=mid+1
+        else high=mid
+      }
+      return low
+    }
+    function readingPoint() {
+      const area=view.body
+      if(!area.scrollTop)return
+      const top=area.getBoundingClientRect().top
+      if(note){
+        const blocks=area.querySelectorAll('[data-source-offset]')
+        const i=lowerBound(blocks.length,n=>blocks[n].getBoundingClientRect().top<=top)
+        const previous=blocks[i-1]
+        const block=previous?.getBoundingClientRect().bottom>top?previous:blocks[i]
+        if(!block)return
+        const offset=Number(block.dataset.sourceOffset)
+        if(block.tagName==='CODE')return textPoint(block.firstChild,top,offset)
+        return {box:block,y:block.getBoundingClientRect().top-top,offset}
+      }
+      return textPoint(area.querySelector('pre').firstChild,top,0)
+    }
+    function textPoint(text,top,offset) {
+      // Plain text and fenced code use a single text node. Locate its first visible
+      // character using the actual line boxes, including wrapped lines.
+      if(!text)return
+      const range=doc.createRange()
+      const index=lowerBound(text.length,i=>{
+        range.setStart(text,i)
+        range.setEnd(text,i+1)
+        return range.getBoundingClientRect().bottom<=top
+      })
+      if(index===text.length)return
+      range.setStart(text,index)
+      range.setEnd(text,index+1)
+      return {box:range,y:range.getBoundingClientRect().top-top,offset:offset+normalize(text.data.slice(0,index)).length}
     }
     async function history() {
       const token=++revision
@@ -195,8 +257,8 @@
         pre.append(right.slice(0,start),mark,end<0?'':right.slice(end))
         const jump=button('首处差异 · 第 '+line+' 行',()=>{
           const last=left.indexOf('\n',start)
-          input.focus()
           input.setSelectionRange(start,last<0?left.length:last)
+          input.focus()
           mark.scrollIntoView({block:'center'})
         })
         heading.append(jump)
@@ -258,6 +320,7 @@
       else tmp.append(el('pre','',d.text))
       const y=view.body.scrollTop
       view.body.replaceChildren(...tmp.childNodes)
+      editingFrom=bookmark=undefined
       view.body.scrollTop=y
     }
     async function readCurrent() {

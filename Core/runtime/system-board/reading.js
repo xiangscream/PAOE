@@ -6,12 +6,17 @@ const date=/^(\d{4}-\d\d-\d\dT\S+|\d+ 月 \d+ 日)/
 
 // A cross-vault preview is read-only. Turn embeds into links before rendering:
 // loading an image, opening a project or executing a code block is not a read.
-function prepare(source,anchor){
+function prepare(source,anchor,offsets){
   const output=[]
-  let fence='',quoted=false
-  for(const line of source.split(/\r?\n/)){
+  let fence='',quoted=false,next=0
+  for(const line of source.split(/\r\n?|\n/)){
+    // Textarea offsets use LF even when the original uses CRLF. Synthetic
+    // separators and hidden block IDs must not shift the following lines.
+    const start=next
+    next+=line.length+1
     const marker=line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/)
     if(fence||marker){
+      if(offsets)offsets[output.length]=start
       if(!fence){
         fence=marker[1]
         output.push(fence)
@@ -33,6 +38,7 @@ function prepare(source,anchor){
       output.push('')
       continue
     }
+    if(offsets)offsets[output.length]=start
     // Leave inline code, autolinks and <paths with spaces> in Markdown intact.
     output.push(line.replace(/(\x60+)[^\x60]*\1|\]\(<[^>\n]+>\)|!\[|<(?=\/?[A-Za-z][\w-]*(?:\s|\/?>))/g,
       token=>token==='!['?'[':token==='<'?'&lt;':token))
@@ -45,7 +51,8 @@ function anchorMarker(id){return 'PAOE'+id+'-jump'}
 async function read(body,note,scope,{el,button,preview,render},history=false){
   if(note.kind!=='md'){body.append(el('div','line',note.text));return}
   const holder=el('div')
-  await render(prepare(note.text,note.anchor),holder)
+  const offsets=!history&&note.sha256?[]:undefined
+  await render(prepare(note.text,note.anchor,offsets),holder,offsets)
   // Let the current project's reader resolve the file, never the System vault.
   for(const link of holder.querySelectorAll('a')){
     const href=link.getAttribute('data-href')||link.getAttribute('href')
@@ -78,6 +85,7 @@ async function read(body,note,scope,{el,button,preview,render},history=false){
         body.append(group)
       }
       const title=el(history&&level===1?'h2':'h3')
+      if(node.dataset.sourceOffset)title.dataset.sourceOffset=node.dataset.sourceOffset
       title.append(...node.childNodes)
       if(history && turn && /^\d{4}-/.test(turn[1]) && title.firstChild?.nodeType===3){
         const raw=turn[1],time=el('time','',raw.slice(0,16).replace('T',' '))
