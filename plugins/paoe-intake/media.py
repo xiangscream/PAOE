@@ -6,9 +6,13 @@ are restricted to regular images belonging to the requested asset.
 """
 import base64
 import json
+import os
+from pathlib import Path
 import re
 import stat
+from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import NAMESPACE_URL, uuid5
 
 from paos_plugin_host import local_path
 
@@ -66,7 +70,11 @@ def _image_path(folder, name):
     if not isinstance(name, str) or not re.fullmatch(
             r'derived/(?:[\w-]+/)*[\w-]+\.(?:jpg|jpeg|png|webp)', name, re.I):
         raise ValueError('只读本份收藏衍生目录中的图片')
-    path = local_path(folder/name)
+    return _regular_image(folder/name)
+
+
+def _regular_image(path):
+    path = local_path(path)
     metadata = path.stat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
         raise PermissionError('只读普通图片文件')
@@ -91,15 +99,48 @@ def image_issues(folder, cover, files=()):
     return issues
 
 
+def _image_bytes(path):
+    with path.open('rb') as source:
+        data = source.read(MAX_BYTES+1)
+    return IMAGES[image_type(data)], data
+
+
 def read_image(folder, name):
     """Recheck on every request. A sync client can add a hard link after listing."""
     path = _image_path(folder, name)
-    with path.open('rb') as source:
-        data = source.read(MAX_BYTES+1)
-    kind = image_type(data)
-    if IMAGES[kind] != IMAGES[path.suffix.lower()[1:]]:
+    mime, data = _image_bytes(path)
+    if mime != IMAGES[path.suffix.lower()[1:]]:
         raise ValueError('图片内容与扩展名不一致')
-    return IMAGES[kind], data
+    return mime, data
+
+
+def _preview_path(folder, item):
+    """Keep card previews outside both the synchronized Assets and Data trees."""
+    key = uuid5(NAMESPACE_URL, folder.as_uri() + '#' + item['synced_at'])
+    return local_path(Path(os.environ['LOCALAPPDATA'])/'PAOE/Cache/intake'/f'{key.hex}.img')
+
+
+def has_preview(folder, item):
+    try:
+        _regular_image(_preview_path(folder, item))
+    except (FileNotFoundError, PermissionError):
+        return False
+    return True
+
+
+def read_preview(folder, item):
+    return _image_bytes(_regular_image(_preview_path(folder, item)))
+
+
+def cache_preview(folder, item, data):
+    """Publish only bytes freshly obtained from the user's own collection card."""
+    image_type(data)
+    path = _preview_path(folder, item)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as workspace:
+        temp = Path(workspace)/'cover'
+        temp.write_bytes(data)
+        temp.replace(path)
 
 
 # The authenticated page is checked by the same reader before and after

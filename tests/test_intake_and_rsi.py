@@ -887,6 +887,86 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(fetch(cover)[0],404)
         self.assertEqual(manifest.read_bytes(),before)
 
+    def test_preview_repairs_only_requested_cards_and_survives_restart(self):
+        backend, _ = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        card = dict(id='card1234', images=['https://sns.xhscdn.com/old.jpg'])
+        original = b'\xff\xd8\xfforiginal'
+        with patch.object(sync, '_collection', return_value=dict(rows=[card])), \
+                patch.object(sync, 'pause'), patch.object(backend.media, 'fetch', return_value=original):
+            item = self.api(INTAKE+'sync', dict(platform='xiaohongshu', limit=1))['items'][0]
+        asset = item['asset_id']
+        folder = self.folder/'Assets/intake/xiaohongshu'/card['id']
+        (self.base/'sync-link').hardlink_to(folder/item['cover_file'])
+        before = desktop.tree(folder)
+        url = 'https://sns.xhscdn.com/card.webp?ticket=private'
+        preview = b'RIFF1234WEBPsample'
+        calls = []
+        def read(ctx, platform, script):
+            calls.append(script)
+            if 'await fetch' in script:
+                return dict(data=base64.b64encode(preview).decode())
+            return dict(rows=[dict(id='other123', cover='https://sns.xhscdn.com/other'),
+                              dict(id=card['id'], cover=url)])
+        route = INTAKE+'xiaohongshu/covers'
+        request = dict(asset_ids=[asset])
+        endpoint = '/api/'+INTAKE+'cover-preview?'+urlencode(dict(asset_id=asset))
+        media = '/api/'+INTAKE+'media?'+urlencode(dict(asset_id=asset, file=item['cover_file']))
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.base/'local')):
+            with patch.object(sync, '_read', side_effect=read), patch.object(sync, 'pause'):
+                self.api(route, dict(request, url=url), status=400)
+                self.assertFalse(calls)
+                result = self.api(route, request)
+                self.assertEqual((result['requested'], result['restored']), (1, 1))
+                self.assertNotIn('private', str(result))
+                self.assertEqual(self.api(route, request)['requested'], 0)
+                self.assertEqual(len(calls), 2)
+                self.assertIn(url, calls[1])
+            self.restart(readonly=True)
+            self.api(route, request, status=403)
+            self.assertEqual(self.request(endpoint, auth=False)[0], 401)
+            self.assertEqual(self.request(endpoint)[2], preview)
+            self.assertEqual(self.request(media)[0], 403)
+            current = self.api(INTAKE+'state')['items'][0]
+            self.assertTrue(current['cover_preview'])
+            self.assertEqual(current['intake_stage'], 'candidate')
+            self.assertFalse((self.folder/'EXM/Intake').exists())
+            self.assertEqual(before, desktop.tree(folder))
+            cached = next((self.base/'local').rglob('*.img'))
+            (self.base/'second-link').hardlink_to(cached)
+            self.assertEqual(self.request(endpoint)[0], 403)
+            self.assertEqual(self.api(INTAKE+'state')['items'][0]['image_issues'],
+                             {item['cover_file']: 'protected'})
+            (self.base/'sync-link').unlink()
+            self.assertFalse(self.api(INTAKE+'state')['items'][0].get('cover_preview'))
+            self.assertEqual(self.request(media)[2], original)
+
+    def test_cover_repair_stops_on_login_and_skips_saved_cards_on_resume(self):
+        backend, _ = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        rows = [dict(id=f'note00{n}', cover=f'https://sns.xhscdn.com/{n}.jpg') for n in range(3)]
+        ids = ['xiaohongshu:'+row['id'] for row in rows]
+        route = INTAKE+'xiaohongshu/covers'
+        jpeg = b'\xff\xd8\xffpicture'
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.base/'local')), \
+                patch.object(sync, '_collection', return_value=dict(rows=rows)), \
+                patch.object(sync, 'pause'), patch.object(backend.media, 'fetch', return_value=jpeg) as fetch:
+            self.api(INTAKE+'sync', dict(platform='xiaohongshu', limit=3))
+            for row in rows:
+                (self.folder/'Assets/intake/xiaohongshu'/row['id']/'derived/cover.jpg').unlink()
+            fetch.reset_mock()
+            fetch.side_effect = [jpeg, sync.NeedsLogin('expired')]
+            partial = self.api(route, dict(asset_ids=ids))
+            self.assertTrue(partial['needs_login'])
+            self.assertEqual((partial['requested'], partial['restored'], fetch.call_count), (3, 1, 2))
+            fetch.side_effect = [b'not an image', jpeg]
+            resumed = self.api(route, dict(asset_ids=ids))
+            self.assertEqual((resumed['requested'], resumed['restored']), (2, 1))
+            self.assertEqual(len(resumed['warnings']), 1)
+            items = self.api(INTAKE+'state')['items']
+            self.assertEqual({i['asset_id'] for i in items if i.get('cover_preview')}, {ids[0], ids[2]})
+            self.assertTrue(all(i['intake_stage']=='candidate' for i in items))
+
     def test_watch_later_and_near_matching_names_require_approval(self):
         backend, _ = self.server.plugins.loaded['paoe-intake']
         sync = backend.sync
@@ -1530,7 +1610,7 @@ class CollectionPageTests(unittest.TestCase):
         <button role="tab" aria-selected="true">收藏</button>
         <section class="note-item">
           <a hidden href="/explore/demo001">hidden</a>
-          <a class="cover" href="/user/profile/me/demo001">封面</a>
+          <a class="cover" href="/user/profile/me/demo001">封面<img data-src="https://sns.xhscdn.com/1.jpg"></a>
         </section>
         <section class="note-item"><a hidden href="/explore/demo002">无可见入口</a></section>
         <script>
@@ -1559,6 +1639,8 @@ class CollectionPageTests(unittest.TestCase):
                     return page.evaluate('async () => {'+sync._GUARD+"const step='start';"+code+'}')
                 listing = evaluate(sync._XHS_CARDS % 'false')
                 self.assertEqual([r['url'] for r in listing['rows']],[url+'/demo001'])
+                self.assertEqual(evaluate(sync._XHS_COVERS % 'false')['rows'],
+                                 [dict(id='demo001', cover='https://sns.xhscdn.com/1.jpg')])
                 self.assertEqual(page.evaluate('window.opened'),[])
                 self.assertEqual(evaluate(sync._XHS_NOTE % '"demo001"')['desc'],'目标正文')
                 self.assertEqual(page.evaluate('window.opened'),['/user/profile/me/demo001'])

@@ -49,6 +49,45 @@ class Details(DesktopCase):
         expect(self.find('.asset-check input')).to_be_checked()
         self.assertFalse(any(k.endswith(('/sync','/hydrate')) for k,_ in self.demo.log))
 
+    def test_explicit_cover_repair_uses_visible_ids_and_keeps_pending_selection(self):
+        item=self.demo.assets[1]
+        cover='derived/cover.webp'
+        item.update(cover_file=cover,intake_stage='candidate',exm_ref='',image_issues={cover:'protected'})
+        self.demo.assets.append(dict(item,asset_id='xiaohongshu:another9',title='另一条收藏'))
+        plugin=self.demo.plugin
+        repairs=[]
+        def restore(key,route,query,data):
+            if route=='xiaohongshu/covers':
+                repairs.append(data)
+                item.update(image_issues={},cover_preview=True)
+                return dict(requested=1,restored=1)
+            return plugin(key,route,query,data)
+        self.demo.plugin=restore
+        self.start()
+        png=base64.b64decode(self.page.evaluate("""()=>{
+            const c=document.createElement('canvas'),g=c.getContext('2d')
+            g.fillStyle='#365e51';g.fillRect(0,0,300,150)
+            g.fillStyle='white';g.font='40px sans-serif';g.fillText('TEST',100,100)
+            return c.toDataURL().split(',')[1]
+        }"""))
+        self.page.route('**/api/plugins/paoe-intake/cover-preview?*',
+                        lambda r:r.fulfill(content_type='image/png',body=png))
+        self.click('收藏与路由')
+        self.find('input[aria-label="查找收藏"]').fill(item['title'])
+        self.find('.asset-check input').check()
+        self.page.set_viewport_size(dict(width=390,height=840))
+        self.shot('repair-before')
+        self.assertFalse(repairs)
+        self.click('从小红书补封面')
+        expect(self.find('.image-notice')).to_be_hidden()
+        self.find('.asset-cover img').evaluate('img=>img.decode()')
+        expect(self.find('.asset-check input')).to_be_checked()
+        self.assertEqual(repairs,[dict(asset_ids=[item['asset_id']])])
+        self.shot('repair-after')
+        self.find('.asset-main').click()
+        self.find('.asset-hero img').evaluate('img=>img.decode()')
+        self.assertFalse(any(k.endswith(('/sync','/hydrate')) for k,_ in self.demo.log))
+
     def test_delayed_cover_and_text_state(self):
         items=self.demo.assets
         items[0].update(cover_file='derived/cover.png',transcript_status='ready',distill_status='pending')

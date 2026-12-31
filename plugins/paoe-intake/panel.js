@@ -66,6 +66,10 @@ async function render(root,host,selected,session){
     await load()
     if(imagesNote.hidden)query.focus({preventScroll:true})
   },'image-recheck'))
+  let repairIds=[]
+  const repair=action('从小红书补封面',restoreCovers)
+  repair.title='从已登录专窗的最近 100 条收藏中，只补当前列表的封面，不读正文、不归档'
+  if(!readonly)imagesNote.append(repair)
   feedback.setAttribute('role','status')
   page.append(head,channels,feedback,bar,selection,imagesNote,list)
   head.inert=true
@@ -294,6 +298,29 @@ async function render(root,host,selected,session){
       updateSelection()
     }
   }
+  async function restoreCovers(){
+    if(submitting||!repairIds.length)return
+    submitting=true
+    head.inert=channels.inert=selection.inert=imagesNote.inert=bar.inert=list.inert=true
+    feedback.textContent='正在从小红书收藏卡片补封面，不读取正文…'
+    try{
+      const result=await post('xiaohongshu/covers',{asset_ids:repairIds})
+      if(host.signal.aborted)return
+      const left=result.requested-result.restored
+      const reason=result.message||(left?'最近 100 条收藏中未找到可用封面':'')
+      if(result.needs_login)accountNote=reason
+      feedback.classList.toggle('attention',!!left)
+      feedback.textContent='已补 '+result.restored+' 张封面'+(left?'，还有 '+left+' 张未补齐。'+reason:'')
+    }catch(e){
+      feedback.classList.add('attention')
+      feedback.textContent=loginError(e.detail,'补封面中断，请检查小红书专窗和本机缓存。')
+    }finally{
+      submitting=false
+      head.inert=channels.inert=selection.inert=imagesNote.inert=bar.inert=list.inert=false
+      if(!host.signal.aborted)await load()
+    }
+    if(!host.signal.aborted&&repair.hidden)query.focus({preventScroll:true})
+  }
   function draw(){
     if(!data)return
     const term=query.value.trim().toLowerCase()
@@ -304,6 +331,10 @@ async function render(root,host,selected,session){
     const candidates=matches.filter(candidate)
     pending.textContent='只看待选 · '+candidates.length
     const items=pending.getAttribute('aria-pressed')==='true'?candidates:matches
+    repairIds=items.filter(item=>item.platform==='xiaohongshu'&&
+      ['protected','missing'].includes(item.image_issues?.[item.cover_file]))
+      .slice(0,100).map(item=>item.asset_id)
+    repair.hidden=!repairIds.length
     choices.clear()
     count.textContent=items.length+' 条'
     list.replaceChildren()
@@ -407,7 +438,9 @@ async function render(root,host,selected,session){
       unavailable('unavailable')
       if(list.contains(frame))showImageCount()
     }
-    image.src='/api/plugins/paoe-intake/media?'+new URLSearchParams({asset_id:item.asset_id,file})
+    image.src=item.cover_preview&&file===item.cover_file
+      ?'/api/plugins/paoe-intake/cover-preview?'+new URLSearchParams({asset_id:item.asset_id})
+      :'/api/plugins/paoe-intake/media?'+new URLSearchParams({asset_id:item.asset_id,file})
     frame.append(image)
   }
   function cover(item,loading='lazy'){

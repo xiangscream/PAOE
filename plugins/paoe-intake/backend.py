@@ -271,6 +271,16 @@ def _enrich(item, args):
     return True
 
 
+def _image_status(folder, item, files=()):
+    cover = item['cover_file']
+    issues = media.image_issues(folder, cover, files)
+    if (item['platform'] == 'xiaohongshu' and issues.get(cover) in ('protected', 'missing')
+            and media.has_preview(folder, item)):
+        item['cover_preview'] = True
+        del issues[cover]
+    item['image_issues'] = issues
+
+
 def _detail(ctx, asset_id):
     folder = _folder(_roots(ctx)[0], asset_id)
     item = _record(folder)
@@ -293,7 +303,7 @@ def _detail(ctx, asset_id):
         files = [f for f in files if not f.startswith('derived/subtitles.')
                  or f in (current, current.removesuffix('.txt')+'.json')]
         item['derived'] = [d for d in item['derived'] if d.get('path') in files]
-    item['image_issues'] = media.image_issues(folder, item['cover_file'], files)
+    _image_status(folder, item, files)
     return dict(ok=True, item=item, note=note, derived=files, asset_dir=str(folder))
 
 
@@ -573,7 +583,7 @@ def _state(ctx):
             if folder.is_dir() and folder.resolve() == folder and (folder/'asset.json').is_file():
                 data = _record(folder)
                 summary = {k: v for k, v in data.items() if k not in ('clips', 'derived', 'xsec_url')}
-                summary['image_issues'] = media.image_issues(folder, data['cover_file'])
+                _image_status(folder, summary)
                 summary['clip_count'] = len(data['clips'])
                 if data.get('derived'):
                     summary['derived_count'] = len(data['derived'])
@@ -598,6 +608,12 @@ def handle(ctx, method, route, args, *, extension):
             return _state(ctx)
         if route == 'item':
             return _detail(ctx, args['asset_id'])
+        if route == 'cover-preview':
+            folder = _folder(_roots(ctx)[0], args['asset_id'])
+            item = _record(folder)
+            if not item or item['platform'] != 'xiaohongshu':
+                raise FileNotFoundError('未找到这份收藏')
+            return media.read_preview(folder, item)
         if route == 'media':
             folder = _folder(_roots(ctx)[0], args['asset_id'])
             if not _record(folder):
@@ -614,7 +630,8 @@ def handle(ctx, method, route, args, *, extension):
             return ctx.qr.start()
         if route == 'bilibili/qr/poll':
             return ctx.qr.poll(ctx, args['login_id'])
-        if route in ('login', 'sync', 'hydrate', 'refresh-subtitles', 'refresh-video', 'xiaohongshu/confirm'):
+        if route in ('login', 'sync', 'hydrate', 'refresh-subtitles', 'refresh-video',
+                     'xiaohongshu/confirm', 'xiaohongshu/covers'):
             if not ctx.sync_lock.acquire(blocking=False):
                 raise ValueError('正在采集，请稍后再试')
             try:
@@ -747,6 +764,8 @@ def _sync(ctx, args, *, route, stack):
             result['exm_file'] = saved['exm_file']
 
     batch = sync.Batch(ctx, root, limit, known, commit, result)
+    if route == 'xiaohongshu/covers':
+        return _restore_covers(batch, args)
     if route == 'refresh-video':
         return _refresh_video(batch, args, stack)
     if route == 'hydrate':
@@ -795,6 +814,31 @@ def _selected(args):
             or any(not isinstance(key, str) for key in ids)):
         raise ValueError('请明确指定 1 到 100 个收藏编号')
     return list(dict.fromkeys(ids))
+
+
+def _restore_covers(batch, args):
+    """Repair selected previews using an already open window. Never save or promote a note."""
+    targets = {}
+    for asset_id in _selected(args):
+        folder = _folder(batch.root, asset_id)
+        item = _record(folder)
+        if not item or folder.parent.name != 'xiaohongshu':
+            raise ValueError('请只选本机已有的小红书收藏')
+        _image_status(folder, item)
+        if item['image_issues'].get(item['cover_file']) in ('protected', 'missing'):
+            targets[folder.name] = (folder, item)
+    result = batch.receipt
+    result.update(platform='xiaohongshu', restored=0, requested=len(targets))
+    try:
+        sync.restore_covers(batch, targets)
+    except sync.NeedsLogin:
+        batch.ctx.accounts['xiaohongshu'] = dict(logged_in=False, needs_login=True)
+        result.update(interrupted=True, needs_login=True, message='请打开小红书专窗并确认登录')
+    except (sync.PageTimeout, ValueError):
+        result.update(interrupted=True, message='请检查小红书专窗中的「我的收藏」是否可用')
+    except OSError:
+        result.update(interrupted=True, message='请检查本机封面缓存目录是否可写')
+    return result
 
 
 def _approve(batch, args, stack):

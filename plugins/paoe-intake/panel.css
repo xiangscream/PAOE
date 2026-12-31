@@ -25,7 +25,8 @@
 .asset-search select {max-width:34%}
 .asset-search .muted {font:var(--paoe-small) var(--paoe-mono);margin-left:8px}
 .asset-row {border-bottom:var(--paoe-sheet-line);gap:0}
-.image-notice {justify-content:space-between;font-size:var(--paoe-small);padding:3px 0}
+.image-notice {flex-wrap:wrap;font-size:var(--paoe-small);padding:3px 0}
+.image-notice [role=status] {margin-right:auto}
 .image-recheck {padding:0 5px;color:var(--paoe-ink);text-decoration:underline;text-underline-offset:3px}
 .asset-main,.asset-list .skeleton-row {
   flex:1;min-width:0;display:grid;grid-template-columns:96px minmax(0,1fr) minmax(90px,27%) 16px;
