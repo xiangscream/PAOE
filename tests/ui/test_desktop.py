@@ -367,19 +367,19 @@ class DesktopTests(DesktopCase):
         expect(self.find('.wake-health')).to_contain_text('尚未绑定')
         self.demo.connections_by_home['S001']=dict(driver='codex',state='ready')
         self.click('验证连通')
-        expect(self.find('.wake-health')).to_contain_text('自动维护中')
+        expect(self.find('.wake-health')).to_contain_text('接收端就绪')
         self.shot('wizard-verified')
         self.click('进入工作区')
         self.click('工作区设置')
         self.click('客户端与会话')
-        expect(self.find('.wake-health')).to_contain_text('自动维护中')
+        expect(self.find('.wake-health')).to_contain_text('接收端就绪')
         self.demo.connections_by_home['S002']=dict(driver='opencode',state='needs_repair',
                                                     reason='本地路径有变。',auto_repairable=True)
         self.find('.wake-form select').select_option('S002')
         expect(self.find('.wake-health')).to_contain_text('连接需处理')
         self.shot('client-fix')
         self.click('一键自动修复')
-        expect(self.find('.wake-health')).to_contain_text('自动维护中')
+        expect(self.find('.wake-health')).to_contain_text('接收端就绪')
         self.demo.connections_by_home['S003']=dict(driver='dsh',state='needs_repair',
                                                     reason='请回原会话续绑。',auto_repairable=False)
         self.find('.wake-form select').select_option('S003')
@@ -397,6 +397,40 @@ class DesktopTests(DesktopCase):
         calls=[v for k,v in self.demo.log if k=='setup/wake']
         self.assertEqual([v['home'] for v in calls if v['action']=='repair'],['S002'])
         self.assertFalse(any(v['action'] in ('bind','trigger') for v in calls))
+
+    def test_connection_observations_are_not_delivery_receipts(self):
+        self.demo.connections_by_home['S001']=dict(driver='dot',state='ready',reason='云桥已订阅，未发消息')
+        self.start()
+        self.click('工作区设置')
+        self.click('客户端与会话')
+        form=self.find('.wake-form')
+        status=form.locator('.wake-health')
+        expect(status).to_contain_text('Dot')
+        expect(form).to_contain_text('云桥已订阅，未发消息')
+        expect(form.locator('button:visible')).to_have_text(['验证连通'])
+        expect(form.locator('details')).to_have_count(0)
+        self.shot('health-dot')
+        self.page.set_viewport_size(dict(width=390,height=820))
+        cases=[('opencode','OpenCode','reachable','可达'),('dsh','DS-H','busy','接收端忙碌'),
+               ('codex','Codex','idle','接收端空闲'),('dot','Dot','auth_error','认证失败'),
+               ('opencode','OpenCode','rate_limited','请求受限'),('codex','Codex','timeout','连接超时'),
+               ('dsh','DS-H','unknown','状态未知')]
+        for i,(driver,name,code,label) in enumerate(cases):
+            home='S002' if i%2==0 else 'S001'
+            reason='本次只检查连接，未发消息。' if i<3 else '未能确认接收端，请检查连接。'
+            self.demo.connections_by_home[home]=dict(driver=driver,reason=reason,status=code,
+                                                       state='ready' if i<3 else 'needs_repair')
+            form.locator('select').select_option(home)
+            expect(status).to_contain_text(label)
+            expect(status).to_contain_text(name)
+            expect(form).to_contain_text(reason)
+            if driver=='dot':
+                expect(form.locator('button:visible')).to_have_text(['验证连通'])
+                expect(form.locator('details')).to_have_count(0)
+            self.assertTrue(form.evaluate('e=>e.scrollWidth<=e.clientWidth'))
+            self.shot('health-'+code)
+        calls=[d['action'] for k,d in self.demo.log if k=='setup/wake']
+        self.assertEqual(calls,['health']*(len(cases)+1))
 
     def test_activity(self):
         self.start()
