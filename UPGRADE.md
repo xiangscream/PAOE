@@ -1,15 +1,18 @@
 # PAOE · 在 Windows 上接回工作
 
-## 0.5.2 · 桌面版升级
+## 0.5.3 · 桌面版升级
 
-Windows 只维护独立桌面版。首次使用请完整解压 `PAOE-Desktop-0.5.2-windows-x64.zip`，双击 `PAOE.vbs`。已有工作区先备份原件和安装登记，停止旧版同名服务，再从新目录运行 `PAOE-Live.vbs`。
+Windows 只维护独立桌面版。首次使用请完整解压 `PAOE-Desktop-0.5.3-windows-x64.zip`，双击 `PAOE.vbs`。已有工作区先备份原件和安装登记，停止旧版同名服务，再从新目录运行 `PAOE-Live.vbs`。
 
+- 从成员栏检查连接。Antigravity App 可按[首次响应确认](Guide/mint-checkpoints.md#antigravity-app-的首次响应确认)选择启用，首次观察只建立基线。收到首轮成功响应后才记录新输入。
+- 收藏页可检查登录状态。用 `PAOE-Intake.cmd list --help` 查看如何只列卡片。桌面清单可复制库外原件的位置。
+- 已登记工位的普通 TODO 变更只记路径和版本。要保存具体的交付内容，继续使用阶段交付。
 - 桌面内置协作画板、Mint、CAT 和 Dot 桥。Obsidian 仍可编辑同一份 Markdown 原稿。旧插件包保留在历史发行。
 - 成员栏分开显示最近输入、已确认的任务和运行状态。新输入排队时不会沿用上一轮的任务。
 - 经授权的 Codex 工位可在登录后首次开工时恢复接收器。在线工位跳过，暂停设置保留。
 - 文件登记遇忙时，到点提醒可先检查。发送前仍须登记请求号。此次不迁库、不清理历史正文。
 
-浏览器摘录另选 `PAOE-Clipper-0.5.2.zip`。源码和复验材料见 `PAOE-System-0.5.2.zip` 与 `FILES.json`。三个压缩包各附 SHA-256 校验文件。
+浏览器摘录另选 `PAOE-Clipper-0.5.3.zip`。源码和复验材料见 `PAOE-System-0.5.3.zip` 与 `FILES.json`。三个压缩包各附 SHA-256 校验文件。
 
 ## 0.5.1 · 从原工作区接续
 

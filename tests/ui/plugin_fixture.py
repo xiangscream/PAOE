@@ -23,7 +23,7 @@ class Plugins(Demo):
         for kind,name,entry,slot in [('intake','收藏与路由','panel','rail'),('rsi','方法与演进','panel','rail'),
                                      ('guapi-corner','瓜皮信息角','widget','corner')]:
             key='paoe-'+kind
-            self.plugins[key]=dict(id=key,name=name,version='0.5.2',description={
+            self.plugins[key]=dict(id=key,name=name,version='0.5.3',description={
                 'intake':'整理收藏、网页摘录和本地视频，按原件记录学习轨迹。',
                 'rsi':'查阅工作流、技能和工具，把实际遇到的问题记到现有摩擦表。',
                 'guapi-corner':'在画板角落查看待判断的线索和建议。'}[kind],
