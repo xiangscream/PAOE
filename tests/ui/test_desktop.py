@@ -519,6 +519,44 @@ class DesktopTests(DesktopCase):
         calls=[d['action'] for k,d in self.demo.log if k=='setup/wake']
         self.assertEqual(calls,['health']*(len(cases)+1))
 
+    def test_reachable_receivers_with_configuration_warnings(self):
+        self.demo.connections_by_home['S001']=dict(driver='codex',state='needs_repair',status='reachable',
+                                                    reason='请从原会话核对启动配置。')
+        self.start()
+        self.click('工作区设置')
+        self.click('客户端与会话')
+        form=self.find('.wake-form')
+        status=form.get_by_role('status',name='连接状态')
+        expect(status).to_contain_text('连接可达，配置待核对')
+        expect(status).not_to_contain_text('连接需处理')
+        expect(form).to_contain_text('请从原会话核对启动配置。')
+        expect(form.locator('.lamp.live')).to_have_count(0)
+        verify=form.get_by_role('button',name='验证连通')
+        verify.focus()
+        self.page.keyboard.press('Enter')
+        expect(verify).to_be_focused()
+        self.page.set_viewport_size(dict(width=320,height=760))
+        for code,caption in [('busy','接收端忙碌'),('idle','接收端空闲')]:
+            self.demo.connections_by_home['S001'].update(driver='opencode',status=code)
+            verify.click()
+            expect(status).to_contain_text(caption+'，配置待核对')
+            expect(form.locator('.clients')).to_be_hidden()
+            self.assertTrue(form.evaluate('e=>e.scrollWidth<=e.clientWidth'))
+        self.shot('config-check')
+        self.assertTrue(all(d['action']=='health' for k,d in self.demo.log if k=='setup/wake'))
+
+    def test_read_only_client_can_check_without_binding_or_repair(self):
+        self.demo.readonly=True
+        self.demo.connections_by_home['S001']=dict(driver='codex',state='needs_repair',status='reachable',
+                                                    reason='请核对客户端配置。',auto_repairable=True)
+        self.start()
+        self.click('工作区设置')
+        self.click('客户端与会话')
+        form=self.find('.wake-form')
+        expect(form).to_contain_text('请核对客户端配置。')
+        expect(form.locator('button:visible')).to_have_text(['验证连通'])
+        expect(form.locator('details')).to_have_count(0)
+
     def test_activity(self):
         self.start()
         node=self.find('.node[data-node=S001]')
