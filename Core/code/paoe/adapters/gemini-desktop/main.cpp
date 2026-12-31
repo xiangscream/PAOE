@@ -103,10 +103,17 @@ Element document(const Client &u, const Text &url) {
 struct Form {
     Element doc, edit, submit;
     ComPtr<IUIAutomationValuePattern> field;
+    Text contents;
 };
-Form inspect(const Client &u, const Text &url, const Text &draft) {
+void requireSame(const Client &u, const Element &first, const Element &current) {
+    BOOL same = FALSE;
+    ok(u->CompareElements(first.Get(),current.Get(),&same));
+    require(same,"changed");
+}
+Form inspect(const Client &u, const Text &url, const Text &draft, const Form *previous = nullptr) {
     Form f;
     f.doc = document(u,url);
+    if (previous) requireSame(u,previous->doc,f.doc);
     Prop dialog;
     dialog.vt = VT_BOOL;
     dialog.boolVal = VARIANT_TRUE;
@@ -134,12 +141,25 @@ Form inspect(const Client &u, const Text &url, const Text &draft) {
         f.edit = edit;
     }
     require(f.edit != nullptr);
+    if (previous) {
+        requireSame(u,previous->edit,f.edit);
+        if (previous->submit) {
+            require(f.submit != nullptr,"changed");
+            requireSame(u,previous->submit,f.submit);
+        }
+    }
     ok(f.edit->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&f.field)));
     require(f.field != nullptr);
     BOOL readonly;
     ok(f.field->get_CurrentIsReadOnly(&readonly));
     require(!readonly);
-    auto actual = value(f.edit, UIA_ValueValuePropertyId);
+    // An unsupported value is not evidence of an empty editor. Read it last.
+    require(value(f.doc,UIA_ValueValuePropertyId)==url,"changed");
+    Prop raw;
+    ok(f.edit->GetCurrentPropertyValueEx(UIA_ValueValuePropertyId,TRUE,&raw));
+    require(raw.vt == VT_BSTR);
+    if (raw.bstrVal) f.contents.assign(raw.bstrVal,SysStringLen(raw.bstrVal));
+    auto actual = f.contents;
     // Chromium exposes the editor's final paragraph terminator as one extra LF.
     if (!actual.empty() && actual.back()==L'\n') actual.pop_back();
     if (draft.empty()) {
@@ -147,6 +167,7 @@ Form inspect(const Client &u, const Text &url, const Text &draft) {
     } else {
         require(f.submit && actual == draft, "changed");
     }
+    if (previous) require(f.contents==previous->contents,"changed");
     return f;
 }
 
@@ -223,13 +244,16 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
     ok(u->AddPropertyChangedEventHandlerNativeArray(initial.doc.Get(),TreeScope_Subtree,nullptr,
                                                     changes.Get(),props,ARRAYSIZE(props)));
     require(!userTurn(u,initial.doc,prompt.substr(0,38)), "changed");
-    checkStop(stop);
     Prop input;
     input.vt = VT_BSTR;
     input.bstrVal = SysAllocString(prompt.c_str());
     require(input.bstrVal != nullptr);
+    // Revalidate after reading stdin, registering handlers and checking history.
+    // UIA has no atomic compare-and-set. Reserve this task for one writer.
+    Form empty = inspect(u,url,L"",&initial);
+    checkStop(stop);
     written = true;
-    ok(initial.field->SetValue(input.bstrVal));
+    ok(empty.field->SetValue(input.bstrVal));
     Form staged;
     auto limit = GetTickCount64()+2400;
     for (;;) {
@@ -240,12 +264,13 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
             if (std::string(r.reason)!="changed" || !changes->until(limit)) throw;
         }
     }
-    BOOL same = FALSE;
-    ok(u->CompareElements(initial.edit.Get(),staged.edit.Get(),&same));
-    require(same,"changed");
+    requireSame(u,empty.doc,staged.doc);
+    requireSame(u,empty.edit,staged.edit);
     ComPtr<IUIAutomationInvokePattern> action;
     ok(staged.submit->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&action)));
     require(action != nullptr);
+    // A concurrent edit after staging must not be sent as the PAOE message.
+    inspect(u,url,prompt,&staged);
     checkStop(stop);
     // The invoke provider can disconnect while the document is updating.
     // Even a failed HRESULT here may have caused the native effect.
