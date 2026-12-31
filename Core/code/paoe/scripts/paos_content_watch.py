@@ -39,6 +39,7 @@ class ContentScope:
         self.data = effective_data_root(descriptor).resolve()
         config = descriptor.get("library_roots_config")
         self.config_files = {self.installation}
+        self.registry_dir = self.data / "project-registry" / "projects"
         if config:
             self.config_files.add(local(config))
         self.blocked = [self.data]
@@ -297,10 +298,9 @@ class ContentWatcher:
             required = {self.data_root / name for name in ("content", "mail", "contact", "mint-paused")}
             if not all(directory.is_dir() for directory in required):
                 directories.add(self.data_root)
-        if self.data_root is not None:
-            registration = self.data_root / "project-registry" / "projects"
-            if registration.is_dir():
-                directories.add(registration)
+        registration = getattr(self.scope, "registry_dir", None)
+        if registration is not None and registration.is_dir():
+            directories.add(registration)
         for config in self.config_files:
             if config.parent.is_dir():
                 directories.add(config.parent)
@@ -411,6 +411,9 @@ class ContentWatcher:
         self.last_rules = signature
 
     def reconcile_root_event(self, root, now):
+        registration = getattr(self.scope, "registry_dir", None)
+        if registration and registration.is_relative_to(root):
+            self.scope_due = now
         if self.mint is not None:
             self.mint.invalidate()
         if root in self.content_roots:
@@ -614,7 +617,8 @@ class ContentWatcher:
                             or (self.data_root is not None and root.is_relative_to(self.data_root))):
                         self.mint.invalidate()
                         self.mint_event = True
-                    if any(config.parent == root or config.is_relative_to(root) for config in self.config_files):
+                    if (root == getattr(self.scope, "registry_dir", None) or
+                            any(config.is_relative_to(root) for config in self.config_files)):
                         self.scope_due = now
                     self.subscriptions_due = now
                     self.schedule_rules_for_root(root, now)

@@ -122,6 +122,26 @@ class ContentWatchTests(unittest.TestCase):
         self.wait_for(lambda: len(rows(added)) == 1, watcher)
         self.assertFalse(rows(private))
 
+    @unittest.skipUnless(os.name == "nt", "Native directory events")
+    def test_lost_registry_notifications_recover_existing_and_future_todo(self):
+        from paos_content_watch_win32 import Overflow
+        watcher = ContentWatcher(self.scope, settle_seconds=0)
+        self.addCleanup(watcher.close)
+        watcher.start()
+        root = next(r for r in watcher.streams if self.scope.registry_dir.is_relative_to(r))
+        for who, error in (("S081", Overflow()), ("S082", OSError("disconnected"))):
+            todo = self.write(f"Workstations/{who}/TODO.md")
+            ProjectRegistry(self.install).add_home("3002", who)
+            with patch.object(watcher.streams[root], "poll", side_effect=error):
+                watcher.step()
+            if root in watcher.retry_at:
+                watcher.retry_at[root] = 0
+            def versions():
+                return [r for r in self.rows() if r["locator"] == str(todo)]
+            self.wait_for(lambda: len(versions()) == 1, watcher)
+            todo.write_text("edited")
+            self.wait_for(lambda: len(versions()) == 2, watcher)
+
     def test_stage_and_watcher_share_each_todo_version(self):
         todo = self.write("Workstations/S031/TODO.md", render_todo(
             home_kind="project_agent", home_id="S031", project_id="3002",
