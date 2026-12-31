@@ -6,7 +6,7 @@ file events, process restarts and uncertain native effects.
 """
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from paos_attention_service import AttentionServiceProblem, read_project_mail_input
@@ -40,7 +40,7 @@ def _record_start(data, row):
                WHERE home=? AND request_id=? AND reminder_key=?
                AND json_extract(receipt,'$.state')='submitted'
                AND json_extract(receipt,'$.assignment_ack_at') IS NULL""",
-            (datetime.now(timezone.utc).isoformat(), row["agent_id"], row["request_id"], row["reminder_key"]),
+            (datetime.now(UTC).isoformat(), row["agent_id"], row["request_id"], row["reminder_key"]),
         )
 
 
