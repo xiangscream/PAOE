@@ -6,8 +6,10 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code/paoe/scripts"))
@@ -317,6 +319,44 @@ class DesktopTests(unittest.TestCase):
 
     def test_confirmed_lookup_cannot_be_revoked_by_late_timeout(self):
         self.early_reply("uncertain", concurrent_lookup=True)
+
+    def test_lookup_crossing_a_timeout_preserves_the_latest_route(self):
+        """The status reader sees a reservation, the sender commits, then the reader finishes."""
+        from paos_wake_delivery import status_view
+
+        checking, committed = Event(), Event()
+
+        def transport(target, action, prompt=""):
+            if action == "confirm":
+                checking.set()
+                self.assertTrue(committed.wait(10))
+                return "observed:" + prompt
+            self.assertEqual(action, "send")
+            self.calls.append(prompt)
+            self.lookup = pool.submit(
+                status_view, self.f.vault, self.f.install, self.who, self.target,
+                request_id=prompt[5:37],
+            )
+            self.assertTrue(checking.wait(10))
+            return "unknown"
+
+        self.effect.side_effect = transport
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                self.route("uncertain")
+            finally:
+                committed.set()
+            final = self.lookup.result(timeout=10)["recent_deliveries"][0]
+        self.assertEqual(final["state"], "submitted")
+        self.assertEqual(final["reply_route"]["session"], "original")
+        self.assertEqual(final["prior_diagnostic"]["error_code"], "delivery_not_confirmed")
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as outgoing:
+            self.edit("PAOE 已接单\n^gd-start-" + self.marker[3:])
+            self.assertTrue(read_reminder(self.f.data, self.who, "mail:t6-test-letter")["assignment_ack_at"])
+            outgoing.assert_not_called()
+            self.edit(self.block)
+            MintRunner(self.f.install).step()
+            outgoing.assert_called_once()
 
     def test_return_to_original_sender_once(self):
         self.route()
