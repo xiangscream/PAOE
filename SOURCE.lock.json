@@ -1,6 +1,6 @@
 {
-  "core_commit": "dab8ff1e0c2127a27b69dfaf4bf47d10a355014a",
-  "core_tree": "d92fd3ac9af4705085107e75063b07ce1f3d5e9b",
+  "core_commit": "19d2c7b9680da5bc76da741a9de2fac2e56a55cb",
+  "core_tree": "299e43f316f779c84c06710108b67f3963614c1b",
   "libraries": "independent registered roots; not bundled",
   "machine_state": "not release source; retain on each machine",
   "platform": "Windows",
