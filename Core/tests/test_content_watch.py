@@ -73,7 +73,8 @@ class ContentWatchTests(unittest.TestCase):
         for name in ("machine-store/secret.md", "Data/x.md", "Workstations/S031/mailbox/x.md",
                      "History/old.md", "archive/x.md", ".git/config", "Works/.save.tmp", "Works/save.tmp"):
             self.write(name)
-        self.rooter.joinpath("TODO.md").write_text("private")
+        self.rooter.joinpath("private.md").write_text("private")
+        self.write("Workstations/S032/TODO.md")
         self.root.joinpath("unregistered.md").write_text("outside")
         self.workflow.joinpath("method.md").write_text("method")
         ContentWatcher(self.scope).reconcile(self.scope.watch_roots)
@@ -81,6 +82,65 @@ class ContentWatchTests(unittest.TestCase):
                          {str(good), str(self.catalog), str(self.workflow / "method.md")})
         ContentWatcher(self.scope).reconcile(self.scope.watch_roots)
         self.assertEqual(len(self.rows()), 3)
+
+    @unittest.skipUnless(os.name == "nt", "Native directory events")
+    def test_registered_todo_live_log_shared_note_and_registration(self):
+        from paos_cli_task import record
+        todo = self.write("Workstations/S031/TODO.md", render_todo(
+            home_kind="project_agent", home_id="S031", project_id="3002",
+            objective="write", next_action="log", tasks=[
+                dict(id="T1", title="personal", state="doing"),
+                dict(id="T2", title="shared", state="doing", body="[意图稿](Works/shared.md)")]))
+        note = self.write("Works/shared.md")
+        rooter = self.rooter / "TODO.md"
+        rooter.write_text("initial")
+        self.assertNotIn(todo.parent, self.scope.watch_roots)
+        watcher = ContentWatcher(self.scope, settle_seconds=0)
+        self.addCleanup(watcher.close)
+        watcher.start()
+
+        def rows(file):
+            return [r for r in self.rows() if r["locator"] == str(file)]
+        def log(task):
+            return record(self.install, argparse.Namespace(home="S031", task=task, body="a change",
+                id="new-"+task, via="test", quote="", mail="", next=None, to=[]))
+        self.assertEqual(len(rows(todo)), 1)
+        self.assertEqual(len(rows(rooter)), 1)
+        log("T1")
+        self.wait_for(lambda: len(rows(todo)) == 2, watcher)
+        self.assertEqual(read_change(self.data, rows(todo)[-1]["seq"])["after"]["state"], "not_captured")
+        self.assertIn("shared.md", log("T2")["location"])
+        self.wait_for(lambda: len(rows(note)) == 2, watcher)
+        self.assertEqual(len(rows(todo)), 2)
+        private = self.write("Workstations/S031/CONTACT.md")
+        rooter.write_text("manual")
+        self.wait_for(lambda: len(rows(rooter)) == 2, watcher)
+        added = self.write("Workstations/S032/TODO.md")
+        watcher.step()
+        self.assertFalse(rows(added))
+        ProjectRegistry(self.install).add_home("3002", "S032")
+        self.wait_for(lambda: len(rows(added)) == 1, watcher)
+        self.assertFalse(rows(private))
+
+    def test_stage_and_watcher_share_each_todo_version(self):
+        todo = self.write("Workstations/S031/TODO.md", render_todo(
+            home_kind="project_agent", home_id="S031", project_id="3002",
+            objective="write", next_action="log", tasks=[dict(id="T1", title="one", state="doing")]))
+        self.write("Works/out.md")
+        watcher = ContentWatcher(self.scope)
+        watcher.reconcile(self.scope.watch_roots)
+        first = original_version(todo)
+        home = dict(home_id="S031", home_kind="project_agent", home_path=str(todo.parent),
+                    project_root=str(self.project), project_id="3002")
+        deliver(self.data, home, task_id="T1", operation="first", artifacts=["Works/out.md"],
+                intents=["Workstations/S031/TODO.md"], result="ready", next_action="review",
+                waiting="", current=False)
+        watcher.reconcile(self.scope.watch_roots)
+        watcher.reconcile([todo])
+        versions = [r["version"] for r in self.rows() if r["locator"] == str(todo)]
+        # Stage references the old bytes, then writes a new stage marker.
+        self.assertEqual(versions, [first, original_version(todo)])
+        self.assertNotEqual(*versions)
 
     def test_stopped_changes_reconciled_and_stage_deliver_deduplicates_both_orders(self):
         artifact, intent = self.write("Works/out.md"), self.write("Works/intent.md", "intent")

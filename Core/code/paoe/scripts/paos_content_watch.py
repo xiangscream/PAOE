@@ -13,6 +13,7 @@ import time
 from paos_content import (JournalBusy, changes_db, mint_journal_wait, observer_notifications,
                           observer_seq, record_version, original_version)
 from paos_agents_common import project_roots
+from paos_registry import ProjectRegistry
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_library import load_library_roots
 from paos_workstation import posix_windows_drive_locator
@@ -58,6 +59,15 @@ class ContentScope:
         for file in self.files:
             if not file.is_file() or file.is_relative_to(self.data):
                 raise ValueError(f"Invalid registered tool catalog: {file}")
+        # A Home is private. Subscribe through the existing recursive project
+        # stream, but admit only the exact registered TODO, even on rescan.
+        registry = ProjectRegistry(self.installation)
+        for pid, root in projects.items():
+            if root in self.roots:
+                self.files.update(root / "Workstations" / who / "TODO.md"
+                                  for who in registry.read_record(pid)["homes"])
+        if descriptor.get("rooter_home"):
+            self.files.add(local(descriptor["rooter_home"]) / "TODO.md")
         self.watch_roots = sorted(self.roots | {f.parent for f in self.files})
         self.watch_roots = [r for r in self.watch_roots
                             if not any(r != other and r.is_relative_to(other) for other in self.watch_roots)]
@@ -67,7 +77,7 @@ class ContentScope:
         if path.is_relative_to(self.data):
             return False
         if path in self.files:
-            return not path.is_symlink()
+            return path.resolve() == path and not path.is_symlink()
         if any(path.is_relative_to(b) for b in self.blocked):
             return False
         for root in self.roots:
@@ -102,16 +112,17 @@ class ContentScope:
                 if defer and defer(selected, exc):
                     return
                 raise
-        # A file-only tool catalog subscription must not walk its containing Home.
+        # os.walk deliberately prunes Workstations. Check named exceptions
+        # directly, without ever walking a private Home or following a junction.
+        for file in self.files:
+            if file.is_relative_to(selected):
+                try:
+                    if self.allows(file) and file.is_file():
+                        yield file
+                except OSError as exc:
+                    if not defer or not defer(file, exc):
+                        raise
         if selected not in self.roots and not self.allows(selected):
-            for file in self.files:
-                if file.is_relative_to(selected):
-                    try:
-                        if file.is_file():
-                            yield file
-                    except OSError as exc:
-                        if not defer or not defer(file, exc):
-                            raise
             return
         def fail(error):
             raise error
@@ -286,6 +297,10 @@ class ContentWatcher:
             required = {self.data_root / name for name in ("content", "mail", "contact", "mint-paused")}
             if not all(directory.is_dir() for directory in required):
                 directories.add(self.data_root)
+        if self.data_root is not None:
+            registration = self.data_root / "project-registry" / "projects"
+            if registration.is_dir():
+                directories.add(registration)
         for config in self.config_files:
             if config.parent.is_dir():
                 directories.add(config.parent)
@@ -436,6 +451,7 @@ class ContentWatcher:
             self.emit({"event": "config_error", "error": str(exc), "retry_seconds": 1})
             return False
         old_roots, new_roots = self.content_roots, set(scope.watch_roots)
+        added_files = scope.files - self.scope.files
         self.scope, self.content_roots = scope, new_roots
         self.config_files = set(getattr(scope, "config_files", ()))
         previous_data = self.data_root
@@ -455,6 +471,9 @@ class ContentWatcher:
                         if not any(path == root or path.is_relative_to(root) for root in old_roots - new_roots)}
         self.read_delays = {path: delay for path, delay in self.read_delays.items()
                             if not any(path == root or path.is_relative_to(root) for root in old_roots - new_roots)}
+        # Registering a seat can leave the project root unchanged.
+        for file in added_files:
+            self.pending[file] = now + self.settle_seconds
         for root in sorted(new_roots - old_roots):
             try:
                 self.connect(root)
