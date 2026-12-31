@@ -487,6 +487,18 @@ class SessionStartGuardTests(unittest.TestCase):
                 launch.assert_not_called()
                 self.environment = environment
 
+    def test_receiver_keeps_owner_and_drops_other_host_markers(self):
+        self.environment.update(DSH_SESSION_ID="upstream", OPENCODE_SESSION_ID="inherited")
+        before = self.environment.copy()
+        result, launch = self.prepare()
+        self.assertIn("receiver_prepare_ready:", result)
+        child = self.child_environment(launch)
+        self.assertEqual(child["CODEX_THREAD_ID"], "own-thread")
+        self.assertEqual(child["CODEX_APP_TOOLS_PIPE_PATH"], "own-fixture-pipe")
+        self.assertNotIn("DSH_SESSION_ID", child)
+        self.assertNotIn("OPENCODE_SESSION_ID", child)
+        self.assertEqual(before, self.environment)
+
     def test_native_hook_owner_is_scoped_to_preparation_and_child(self):
         self.environment.pop("CODEX_THREAD_ID")
         original = self.environment.copy()
