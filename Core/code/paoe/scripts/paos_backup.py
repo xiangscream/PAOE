@@ -13,9 +13,11 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import zipfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Iterable
@@ -23,6 +25,7 @@ from typing import Iterable
 SCHEMA = "paos-install-backup/v1"
 MANIFEST_NAME = "paos-backup-manifest.json"
 PRIVATE_PREFIX = "private-data/"
+SQLITE_SUFFIXES = (".sqlite", ".sqlite3")
 
 
 class BackupError(RuntimeError):
@@ -101,6 +104,26 @@ def _iter_private_files(private_root: Path) -> tuple[list[Path], list[str], list
     return files, directories, skipped_links
 
 
+def _write_database(archive: zipfile.ZipFile, path: Path, member: str, scratch: Path) -> None:
+    """Take a consistent per-database snapshot, closing both handles before compression."""
+    def check_lock(status, remaining, total):
+        # Connection.backup retries busy/locked forever, even after the busy timeout.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise BackupError(f"数据库正忙，未生成备份：{member}")
+
+    with tempfile.TemporaryDirectory(dir=scratch) as folder:
+        snapshot = Path(folder) / "snapshot.sqlite"
+        try:
+            with (
+                closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source,
+                closing(sqlite3.connect(snapshot)) as target,
+            ):
+                source.backup(target, progress=check_lock)
+        except sqlite3.Error as error:
+            raise BackupError(f"数据库备份失败：{member}：{error}") from error
+        archive.write(snapshot, member)
+
+
 def create_backup(repo_root: Path, output: Path, *, data_root: Path | None = None) -> dict[str, object]:
     repo_root = repo_root.resolve()
     if not repo_root.is_dir():
@@ -119,14 +142,19 @@ def create_backup(repo_root: Path, output: Path, *, data_root: Path | None = Non
         raise BackupError(f"备份目标已存在，拒绝覆盖：{output}")
 
     files, directories, skipped_links = _iter_private_files(private_root)
-    total_bytes = sum(path.stat().st_size for path in files)
+    # A later checkpoint can change these files independently of the snapshot.
+    sidecars = {
+        path.with_name(path.name + suffix)
+        for path in files if path.suffix.lower() in SQLITE_SUFFIXES
+        for suffix in ("-wal", "-shm", "-journal")
+    }
+    files = [path for path in files if path not in sidecars]
     manifest: dict[str, object] = {
         "schema": SCHEMA,
         "created_at": _utc_now(),
         "source_commit": _source_commit(repo_root),
         "release_tag": os.environ.get("PAOS_RELEASE_TAG") or None,
         "file_count": len(files),
-        "total_bytes": total_bytes,
         "skipped_links": skipped_links,
         "scope": {
             "included": "files physically stored under private-data/",
@@ -149,15 +177,19 @@ def create_backup(repo_root: Path, output: Path, *, data_root: Path | None = Non
         with zipfile.ZipFile(
             temp_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True
         ) as archive:
+            for directory in directories:
+                archive.writestr(f"{PRIVATE_PREFIX}{directory.rstrip('/')}/", b"")
+            for path in files:
+                member = PRIVATE_PREFIX + path.relative_to(private_root).as_posix()
+                if path.suffix.lower() in SQLITE_SUFFIXES:
+                    _write_database(archive, path, member, output.parent)
+                else:
+                    archive.write(path, member)
+            manifest["total_bytes"] = sum(info.file_size for info in archive.infolist())
             archive.writestr(
                 MANIFEST_NAME,
                 json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             )
-            for directory in directories:
-                archive.writestr(f"{PRIVATE_PREFIX}{directory.rstrip('/')}/", b"")
-            for path in files:
-                relative = path.relative_to(private_root).as_posix()
-                archive.write(path, f"{PRIVATE_PREFIX}{relative}")
 
         with zipfile.ZipFile(temp_path, "r") as archive:
             bad = archive.testzip()
