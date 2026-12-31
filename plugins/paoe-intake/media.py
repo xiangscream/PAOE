@@ -61,8 +61,8 @@ def image_type(data):
     raise ValueError('图片需使用 JPEG、PNG 或 WebP')
 
 
-def read_image(folder, name):
-    """Serve an authenticated desktop image. Reject links, hidden paths and alternate streams."""
+def _image_path(folder, name):
+    """Check the local image boundary without opening the image."""
     if not isinstance(name, str) or not re.fullmatch(
             r'derived/(?:[\w-]+/)*[\w-]+\.(?:jpg|jpeg|png|webp)', name, re.I):
         raise ValueError('只读本份收藏衍生目录中的图片')
@@ -70,6 +70,30 @@ def read_image(folder, name):
     metadata = path.stat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
         raise PermissionError('只读普通图片文件')
+    return path
+
+
+def image_issues(folder, cover, files=()):
+    """Report current preview restrictions, never persist them in the asset."""
+    names = [name for name in files if name.startswith('derived/images/')]
+    if cover:
+        names.append(cover)
+    issues = {}
+    for name in names:
+        try:
+            _image_path(folder, name)
+        except PermissionError:
+            issues[name] = 'protected'
+        except (FileNotFoundError, NotADirectoryError):
+            issues[name] = 'missing'
+        except ValueError:
+            issues[name] = 'unsupported'
+    return issues
+
+
+def read_image(folder, name):
+    """Recheck on every request. A sync client can add a hard link after listing."""
+    path = _image_path(folder, name)
     with path.open('rb') as source:
         data = source.read(MAX_BYTES+1)
     kind = image_type(data)

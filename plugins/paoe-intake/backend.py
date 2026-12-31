@@ -293,6 +293,7 @@ def _detail(ctx, asset_id):
         files = [f for f in files if not f.startswith('derived/subtitles.')
                  or f in (current, current.removesuffix('.txt')+'.json')]
         item['derived'] = [d for d in item['derived'] if d.get('path') in files]
+    item['image_issues'] = media.image_issues(folder, item['cover_file'], files)
     return dict(ok=True, item=item, note=note, derived=files, asset_dir=str(folder))
 
 
@@ -572,6 +573,7 @@ def _state(ctx):
             if folder.is_dir() and folder.resolve() == folder and (folder/'asset.json').is_file():
                 data = _record(folder)
                 summary = {k: v for k, v in data.items() if k not in ('clips', 'derived', 'xsec_url')}
+                summary['image_issues'] = media.image_issues(folder, data['cover_file'])
                 summary['clip_count'] = len(data['clips'])
                 if data.get('derived'):
                     summary['derived_count'] = len(data['derived'])

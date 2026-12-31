@@ -850,6 +850,43 @@ class PluginTests(unittest.TestCase):
         with patch.object(self.server.plugins, 'request', return_value=('text/html', b'<script>')):
             self.assertEqual(get('derived/cover.jpg')[0], 400)
 
+    def test_image_protection_is_visible_without_reading_or_changing_previews(self):
+        data=self.api(INTAKE+'add',dict(input=LINK))
+        folder=Path(data['asset_dir'])
+        asset=data['item']['asset_id']
+        manifest=folder/'asset.json'
+        cover='derived/cover.jpg'
+        photo='derived/images/001.jpg'
+        (folder/photo).parent.mkdir()
+        jpeg=b'\xff\xd8\xff\xe0'+bytes(100)
+        for name in (cover,photo):
+            (folder/name).write_bytes(jpeg)
+        entry=json.loads(manifest.read_text('utf-8-sig'))
+        entry['cover_file']=cover
+        manifest.write_text(json.dumps(entry),encoding='utf8')
+        before=manifest.read_bytes()
+        self.restart(readonly=True)
+        def summary():
+            return self.api(INTAKE+'state')['items'][0]
+        def detail():
+            return self.api(INTAKE+'item?'+urlencode(dict(asset_id=asset)))['item']
+        def fetch(name):
+            return self.request('/api/'+INTAKE+'media?'+urlencode(dict(asset_id=asset,file=name)))
+        self.assertFalse(summary().get('image_issues'))
+        for name in (cover,photo):
+            (folder/(Path(name).stem+'.link')).hardlink_to(folder/name)
+        self.assertEqual(summary()['image_issues'],{cover:'protected'})
+        self.assertEqual(detail()['image_issues'],{cover:'protected',photo:'protected'})
+        for name in (cover,photo):
+            self.assertEqual(fetch(name)[0],403)
+            (folder/(Path(name).stem+'.link')).unlink()
+            self.assertEqual(fetch(name)[2],jpeg)
+        self.assertFalse(detail().get('image_issues'))
+        (folder/cover).unlink()
+        self.assertEqual(summary()['image_issues'],{cover:'missing'})
+        self.assertEqual(fetch(cover)[0],404)
+        self.assertEqual(manifest.read_bytes(),before)
+
     def test_watch_later_and_near_matching_names_require_approval(self):
         backend, _ = self.server.plugins.loaded['paoe-intake']
         sync = backend.sync

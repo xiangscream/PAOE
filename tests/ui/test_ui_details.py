@@ -9,6 +9,46 @@ from plugin_fixture import Plugins
 class Details(DesktopCase):
     fixture=Plugins
 
+    def test_protected_media_waits_for_local_recheck_and_keeps_the_selection(self):
+        item=self.demo.assets[0]
+        cover='derived/cover.png'
+        photo='derived/images/001.png'
+        item.update(cover_file=cover,intake_stage='candidate',exm_ref='',
+                    image_issues={cover:'protected',photo:'protected'})
+        plugin=self.demo.plugin
+        def with_album(key,route,query,data):
+            result=plugin(key,route,query,data)
+            if key=='paoe-intake' and route=='item':result['derived']=[cover,photo]
+            return result
+        self.demo.plugin=with_album
+        self.start()
+        images=[]
+        png=base64.b64decode(self.page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]"))
+        def image(route):
+            images.append(parse_qs(urlsplit(route.request.url).query)['file'][0])
+            route.fulfill(content_type='image/png',body=png)
+        self.page.route('**/api/plugins/paoe-intake/media?*',image)
+        self.click('收藏与路由')
+        expect(self.find('.image-notice')).to_contain_text('1 张封面暂不可读')
+        expect(self.find('.asset-cover[role=img]')).to_have_accessible_name('封面 · 受保护')
+        self.find('.asset-main').first.click()
+        expect(self.find('.panel')).to_contain_text('封面受保护')
+        self.find('.panel .attachments summary').click()
+        expect(self.find('.gallery-cell')).to_contain_text('图 1 · 受保护')
+        self.shot('cover-protected')
+        self.click('关闭')
+        self.click('只看待选 · 1')
+        self.find('.asset-check input').check()
+        expect(self.find('.asset-cover img')).to_have_count(0)
+        self.assertFalse(images)
+        item['image_issues']={}
+        self.click('重新检查')
+        expect(self.find('.image-notice')).to_be_hidden()
+        self.find('.asset-cover img').evaluate('img=>img.decode()')
+        self.assertEqual(images,[cover])
+        expect(self.find('.asset-check input')).to_be_checked()
+        self.assertFalse(any(k.endswith(('/sync','/hydrate')) for k,_ in self.demo.log))
+
     def test_delayed_cover_and_text_state(self):
         items=self.demo.assets
         items[0].update(cover_file='derived/cover.png',transcript_status='ready',distill_status='pending')
