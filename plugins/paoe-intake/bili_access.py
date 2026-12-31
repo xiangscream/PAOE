@@ -35,6 +35,25 @@ class NeedsLogin(RuntimeError):
     """Stop this batch. Do not retry login or a platform challenge."""
 
 
+class RequestBlocked(RuntimeError):
+    """Stop all collection workers without invalidating a saved session."""
+
+
+def _endpoint(host, path):
+    # Do not put URLs, query strings or media identifiers in user-facing errors.
+    if host == PASSPORT:
+        return '扫码'
+    if host != API:
+        return '媒体'
+    if path.startswith('/x/web-interface/nav'):
+        return '登录检查'
+    if path.startswith('/x/v3/fav/'):
+        return '收藏列表'
+    if '/toview' in path:
+        return '稍后再看'
+    return '内容'
+
+
 class _Blob(ctypes.Structure):
     _fields_ = [('size', win.DWORD), ('data', ctypes.c_void_p)]
 
@@ -102,6 +121,7 @@ class HTTP:
         self._threads = local()
         self._connections = []
         self.stop = Event()
+        self.failure = None
         self._context = ssl.create_default_context()
 
     def close(self):
@@ -109,13 +129,17 @@ class HTTP:
             connection.close()
         self._session = None
 
-    def refused(self):
+    def refused(self, host, path, reason, code='', *, expired=False):
+        kind = NeedsLogin if expired else RequestBlocked
+        suffix = f'（{code}）' if code else ''
+        self.failure = kind, f'B 站{_endpoint(host, path)}：{reason}{suffix}'
         self.stop.set()
-        raise NeedsLogin('B 站登录已失效或需要安全验证。请确认登录状态后再继续')
+        raise kind(self.failure[1]) from None
 
     def _get(self, host, path):
         if self.stop.is_set():
-            self.refused()
+            kind, message = self.failure or (NeedsLogin, 'B 站需要重新登录')
+            raise kind(message)
         headers = {'Accept': '*/*', 'Referer': 'https://www.bilibili.com/'}
         if host == API and self._session:
             headers['Cookie'] = 'SESSDATA=' + self._session
@@ -129,25 +153,27 @@ class HTTP:
         try:
             conn.request('GET', path, headers=headers)
             with conn.getresponse() as response:
-                if response.status in (401, 403, 412, 429):
-                    conn.close()
-                    self.refused()
                 if response.status != 200:
                     conn.close()
-                    raise ValueError(f'B 站读取失败 HTTP {response.status}')
+                    if response.status not in (401, 403, 412, 429):
+                        raise ValueError(f'B 站{_endpoint(host, path)}：响应异常（HTTP {response.status}）')
+                    reason = {401: '需要验证', 403: '访问受限', 412: '访问受限',
+                              429: '请求过多'}[response.status]
+                    self.refused(host, path, reason, f'HTTP {response.status}')
                 body = response.read(media.MAX_BYTES+1)
                 if len(body) > media.MAX_BYTES:
                     conn.close()
                     raise ValueError('B 站单份响应超过 5 MiB')
                 return body, response.headers
-        except (OSError, HTTPException) as exc:
+        except (OSError, HTTPException):
             conn.close()
-            raise ValueError('B 站连接未完成，已保留此前写入的内容') from exc
+            self.refused(host, path, '网络连接失败')
 
     def json(self, path, *, passport=False):
-        raw, headers = self._get(PASSPORT if passport else API, path)
+        host = PASSPORT if passport else API
+        raw, headers = self._get(host, path)
         if 'json' not in headers.get('Content-Type', '').lower():
-            self.refused()
+            self.refused(host, path, '响应异常')
         try:
             envelope = json.loads(raw)
         except (UnicodeError, json.JSONDecodeError) as exc:
@@ -155,9 +181,13 @@ class HTTP:
         if not isinstance(envelope, dict) or type(envelope.get('code')) is not int:
             raise ValueError('B 站响应缺少状态')
         data = envelope.get('data')
-        if envelope['code'] in (-101, -111, -352, -403, -412) or (
-                isinstance(data, dict) and data.get('v_voucher')):
-            self.refused()
+        code = envelope['code']
+        if isinstance(data, dict) and data.get('v_voucher'):
+            self.refused(host, path, '需要验证', code)
+        if code == -101:
+            self.refused(host, path, '未登录', code, expired=True)
+        if code in (-111, -352, -403, -412):
+            self.refused(host, path, '需要验证' if code in (-111, -352) else '访问受限', code)
         if envelope['code']:
             raise ValueError(f"B 站读取失败，返回码 {envelope['code']}")
         if not isinstance(data, dict):
@@ -194,6 +224,8 @@ class QRLogin:
         http = HTTP()
         try:
             return http.json(QR+path, passport=True)
+        except (RequestBlocked, NeedsLogin) as exc:
+            raise ValueError(str(exc)) from exc
         finally:
             http.close()
 

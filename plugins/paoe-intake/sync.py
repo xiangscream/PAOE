@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from paos_desktop_api import chrome_path
 from paos_plugin_host import local_path
 
-from . import bili_access, bili_video, media, xhs_video
+from . import login_window, bili_access, bili_video, media, xhs_video
 from .bili_access import NeedsLogin
 
 PAGES = {'xiaohongshu': 'https://www.xiaohongshu.com/explore'}
@@ -56,15 +56,44 @@ def login(ctx, platform, *, background=False):
     profile = _profile(ctx, platform)
     exe = _browser()
     profile.mkdir(parents=True, exist_ok=True)
-    flags = ['--headless=new'] if background else ['--new-window']
+    if not background and _release_orphan(ctx, platform, exe, profile) == 'visible':
+        return dict(ok=True, platform=platform, launched=True,
+                    logged_in=ctx.accounts[platform]['logged_in'],
+                    message='专用窗口已打开，请切换到该窗口检查登录。')
+    flags = ['--headless=new', login_window.MARKER] if background else ['--new-window']
     process = subprocess.Popen([exe, '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
                                 '--no-first-run', '--no-default-browser-check', *flags, PAGES[platform]],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if background:
         return process
-    return dict(ok=True, platform=platform, profile_dir=str(profile), launched=True,
+    for _ in range(8):
+        if login_window.state(exe, profile, PAGES[platform]) == 'visible':
+            break
+        sleep(0.2)
+    else:
+        raise ValueError(login_window.NOT_READY)
+    return dict(ok=True, platform=platform, launched=True,
                 logged_in=ctx.accounts[platform]['logged_in'],
                 message='已打开专用窗口。登录后回到收藏页检查状态。')
+
+
+def _release_orphan(ctx, platform, exe, profile):
+    """Never delete profile files. Close only the verified headless listener."""
+    state = login_window.state(exe, profile, PAGES[platform])
+    if state in ('absent', 'visible'):
+        return state
+    try:
+        port, nonce = _browser_endpoint(ctx, platform)
+        if login_window.state(exe, profile, PAGES[platform], port) != 'owned':
+            raise ValueError(login_window.BUSY)
+        _exchange(port, nonce, None, timeout=4)
+    except (OSError, NeedsLogin, PageTimeout) as exc:
+        raise ValueError(login_window.BUSY) from exc
+    for _ in range(6):
+        if login_window.state(exe, profile, PAGES[platform]) == 'absent':
+            return
+        sleep(0.2)
+    raise ValueError(login_window.BUSY)
 
 
 def _json(port, path):
@@ -79,7 +108,7 @@ def _json(port, path):
         conn.close()
 
 
-def _target(ctx, platform, *, previous=None):
+def _browser_endpoint(ctx, platform):
     """A stale port file cannot attach the reader to a newly reused port."""
     file = _profile(ctx, platform)/'DevToolsActivePort'
     if file.resolve() != file:
@@ -95,6 +124,16 @@ def _target(ctx, platform, *, previous=None):
         info = _json(port, '/json/version')
         if urlsplit(info.get('webSocketDebuggerUrl', '')).path != lines[1]:
             raise NeedsLogin('登录窗已变化，请重新打开')
+        return port, lines[1]
+    except ConnectionRefusedError as exc:
+        raise WindowClosed('专用窗口已关闭，请重新打开') from exc
+    except (ConnectionError, TimeoutError) as exc:
+        raise NeedsLogin('专用窗口没有响应，请检查登录和验证状态') from exc
+
+
+def _target(ctx, platform, *, previous=None):
+    port, _ = _browser_endpoint(ctx, platform)
+    try:
         tabs = _json(port, '/json/list')
     except ConnectionRefusedError as exc:
         raise WindowClosed('专用窗口已关闭，请重新打开') from exc
@@ -130,23 +169,30 @@ def resume_profile(ctx, platform, stack, receipt):
         return
     except WindowClosed:
         process = login(ctx, platform, background=True)
+    # Even failed startup and an early challenge must release our browser.
+    stack.callback(_close_started, ctx, platform, process, receipt)
     for _ in range(32):
         sleep(0.25)
         try:
-            port, _ = _target(ctx, platform)
-            path = local_path(_profile(ctx, platform)/'DevToolsActivePort')
-            nonce = path.read_text('utf-8').splitlines()[1]
-            stack.callback(_finish_background, ctx, platform, process, port, nonce, receipt)
+            _target(ctx, platform)
             return
         except WindowClosed:
             continue
     raise NeedsLogin('专用窗口尚未就绪，请确认登录后再同步')
 
 
+def _close_started(ctx, platform, process, receipt):
+    try:
+        port, nonce = _browser_endpoint(ctx, platform)
+        if login_window.state(_browser(), _profile(ctx, platform), PAGES[platform], port) != 'owned':
+            return
+        _finish_background(ctx, platform, process, port, nonce, receipt)
+    except (NeedsLogin, OSError, ValueError):
+        receipt['warnings'].append(dict(item_id=platform, message='未确认后台窗口退出，请检查专用浏览器'))
+
+
 def _finish_background(ctx, platform, process, port, nonce, receipt):
     """Close this invocation's headless instance only, never an existing window."""
-    if process.poll() is not None:
-        return
     try:
         version = _json(port, '/json/version')
         if urlsplit(version.get('webSocketDebuggerUrl', '')).path != nonce:
@@ -538,7 +584,7 @@ def bilibili(batch, chosen):
 _XHS_IDENTITY = r"""
 const profile = path => /^\/user\/profile\/[\w-]+\/?$/.test(path);
 const myLink = () => all(document,
-    'li.user.side-bar-component a.link-wrapper, nav a[href], aside a[href], .side-bar a[href], [role="navigation"] a[href]'
+    'li.user.side-bar-component a.link-wrapper, .bottom-menu-component a.bottom-channel[href], nav a[href], aside a[href], .side-bar a[href], [role="navigation"] a[href]'
 ).find(a => {
     if (!a.href || a.closest('section.note-item,.note-container')) return false;
     const url=new URL(a.href);
@@ -563,14 +609,14 @@ def confirm_xhs(ctx):
         result = _read(ctx, 'xiaohongshu', _XHS_IDENTITY + 'return {logged_in:true};')
         if result.get('logged_in') is not True:
             raise ValueError('专用窗口未返回登录确认，请重新检查')
-    except NeedsLogin as exc:
-        account = dict(logged_in=False, needs_login=True)
-        message = str(exc)
-    else:
-        account = dict(logged_in=True, needs_login=False)
-        message = '小红书已登录，可以同步收藏'
+    except NeedsLogin:
+        return dict(ok=True, platform='xiaohongshu', confirmed=False, needs_login=False,
+                    logged_in=ctx.accounts['xiaohongshu']['logged_in'],
+                    message='未确认小红书登录，请在专用窗口检查本人入口或安全验证')
+    account = dict(logged_in=True, needs_login=False)
     ctx.accounts['xiaohongshu'] = account
-    return dict(ok=True, platform='xiaohongshu', message=message, **account)
+    return dict(ok=True, platform='xiaohongshu', confirmed=True,
+                message='小红书已登录，可以同步收藏', **account)
 
 
 _XHS_OWNER = _XHS_IDENTITY + r"""
