@@ -244,8 +244,10 @@ class Reader:
             raise ValueError('仅打开本库中的普通文件')
         if path.is_absolute():
             matches=[p for p,r in self.roots.items() if path.is_relative_to(r/'Works')]
-            if len(matches)!=1:
-                raise ValueError('原件未能定位到唯一登记库')
+            if not matches:
+                raise ValueError('此原件在登记库的 Works 之外，请复制原位置后在本机查看')
+            if len(matches)>1:
+                raise ValueError('多个项目登记了这个作品目录，请核对项目登记')
             pid=matches[0]
         else:
             if pid not in self.roots:raise ValueError('缺少目标库登记')
@@ -286,7 +288,7 @@ class Reader:
                 suffix=doc['url'].removeprefix(file.as_uri())
                 return dict(kind='relocated',pid=doc['pid'],name=doc['name'],
                             url=path.as_uri()+suffix,path=str(path))
-            raise ValueError('原件暂不可读，请核对来源库及文件位置')
+            raise ValueError('原位置没有可读文件，请核对文件是否已移走或更名')
         if doc['kind'] in ('md','txt','html','htm'):
             meta = paos_work_guard.snapshot(file)
             meta.pop('bom')

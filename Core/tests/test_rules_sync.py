@@ -16,7 +16,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "code" / "paoe" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from paos_agents_common import CommonError, END, START, inspect_document, managed_section, source_block
-from paos_content import list_changes
+from paos_content import list_changes, original_version, read_change
 from paos_content_watch_cli import add_watch_parser, execute_watch
 from paos_content_watch_win32 import api
 from paos_installation import write_installation_descriptor
@@ -139,8 +139,10 @@ class RulesSyncTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows native notifications")
     def test_normal_save_atomic_replace_new_registry_and_restart(self):
-        private = self.rooter / "TODO.md"
-        private.write_bytes(b"Rooter original")
+        todo = self.rooter / "TODO.md"
+        todo.write_bytes(b"Rooter original")
+        private = self.rooter / "private.md"
+        private.write_bytes(b"Not a registered TODO")
         finish = self.start()
         self.template("AGENTS.md", "运行时直接保存")
         self.wait_for(lambda: self.row("rooter", "AGENTS.md", "updated"))
@@ -168,10 +170,15 @@ class RulesSyncTests(unittest.TestCase):
         self.assert_narrow_update(self.rooter, "WORK-LEAD.md", "停机期间的新稿")
         self.assertIn("停机期间的新稿", (newcomer / "WORK-LEAD.md").read_text(encoding="utf-8"))
         self.assertTrue(finish()["ok"])
-        self.assertEqual(private.read_bytes(), b"Rooter original")
-        locators = [row["locator"] for row in list_changes(self.data, 0, 500)["changes"]]
-        for prefix in (self.data, self.rooter, self.templates):
-            self.assertFalse(any(Path(locator).is_relative_to(prefix) for locator in locators))
+        self.assertEqual(todo.read_bytes(), b"Rooter original")
+        self.assertEqual(private.read_bytes(), b"Not a registered TODO")
+        rows = list_changes(self.data, 0, 500)["changes"]
+        for prefix in (self.data, self.templates):
+            self.assertFalse(any(Path(r["locator"]).is_relative_to(prefix) for r in rows))
+        # Rules sync and restart must not duplicate the single registered TODO version.
+        rooter = [r for r in rows if Path(r["locator"]).is_relative_to(self.rooter)]
+        self.assertEqual([(r["locator"], r["version"]) for r in rooter], [(str(todo), original_version(todo))])
+        self.assertEqual(read_change(self.data, rooter[0]["seq"])["after"]["state"], "not_captured")
 
     @unittest.skipUnless(os.name == "nt", "Windows native file sharing")
     def test_real_target_conflict_and_lock_do_not_block_healthy_targets(self):

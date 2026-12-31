@@ -11,7 +11,8 @@ class Extensions(DesktopCase):
         self.start()
         self.click('方法与演进')
         rows=self.find('.method-row')
-        expect(rows).to_have_count(5)
+        expect(rows).to_have_count(4)
+        expect(self.find('.method-tabs button').first).to_contain_text('4')
         self.shot('rsi-methods')
         self.shot('rsi-methods-v2')
         query=self.page.get_by_label('查找方法或摩擦')
@@ -22,8 +23,8 @@ class Extensions(DesktopCase):
         self.shot('rsi-original')
         self.click('关闭')
         query.fill('')
-        self.find('.method-tools select').select_option('retired')
-        expect(rows).to_have_count(1)
+        expect(self.find('.method-tools select')).to_be_hidden()
+        expect(self.find('.method-list')).not_to_contain_text('已退役')
         self.click('技能')
         expect(rows.first).to_contain_text('近 30 天')
         self.shot('rsi-skills')
@@ -102,10 +103,13 @@ class Extensions(DesktopCase):
         self.page.get_by_label('链接或本地视频路径').fill('https://example.org/field')
         self.page.get_by_label('标题（选填）').fill('镜头同步方法')
         self.page.get_by_label('关联项目').select_option('1101')
-        self.page.get_by_label('同时放进瓜皮的建议列表').check()
+        self.page.get_by_label('同时加入建议列表').check()
         self.shot('intake-add')
         self.click('保存到收藏')
         expect(rows.first).to_contain_text('镜头同步方法')
+        delivery,=[d for path,d in self.demo.log if path.endswith('/add')]
+        self.assertEqual(delivery['project_hint'],'1101')
+        self.assertIs(delivery['route_to_guapi'],True)
         self.page.get_by_label('查找收藏').fill('声音采集')
         expect(rows).to_have_count(1)
 
@@ -248,3 +252,20 @@ class Extensions(DesktopCase):
             expect(self.find(slot)).to_have_count(1)
         self.click('协作画板')
         expect(self.find('.work')).to_have_count(3)
+
+    def test_method_search_only_includes_active_catalog(self):
+        overview=self.demo.overview
+        def catalog():
+            data=overview()
+            for key in ('skills','workflows'):
+                data[key].append(dict(data[key][0],title='旧版远景工作法',status='retired'))
+                data[key].append(dict(data[key][0],title='旧版远景实验',status='draft'))
+            return data
+        self.demo.overview=catalog
+        self.start()
+        self.click('方法与演进')
+        for name in ['工作流','技能']:
+            self.click(name)
+            expect(self.find('.method-row')).to_have_count(4)
+            self.page.get_by_label('查找方法或摩擦').fill('旧版远景')
+            expect(self.find('.method-row')).to_have_count(0)

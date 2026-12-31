@@ -10,6 +10,12 @@ Windows 双击入口把控制权交给[启动器](../../desktop/paoe_launcher.py
 
 独立窗口从[浏览器适配器](../../runtime/system-board/host/standalone.js)发请求并调工作进程，沿 [reader.py](../../runtime/system-board/reader.py) 读取登记和任务。想弄清一处批注落在哪儿，先找这个入口发送的操作名，再追到原来的收件代码。
 
+## Antigravity 如何确认最近输入
+
+[原生 Hook](scripts/paos_native_presence_hook.py) 保留原会话状态和共用稿入口。可选的[首次响应确认](scripts/paos_antigravity_activity.py)在同一工位锁内保存一个游标，复用 [work_input](scripts/paos_activity.py) 记账。[元数据读取](scripts/paos_antigravity_steps.py)只查绑定会话末尾 32 步，立即关闭只读连接。完整输入、回复和原始会话号不进游标或活动文件。
+
+先看[自动重试与反例](../../tests/test_antigravity_activity.py)。重复调用前事件保留原候选，迟到的调用后事件能越过后续工具步骤核对首响。另一条用户输入已出现时放弃关联。
+
 ## 先跑一笔真实的 CLI 调用
 
 在仓库根目录运行。测试会临时创建项目、两个工位和一封信，结束后删除临时目录。无需安装 PAOE，也不会给真人发消息。

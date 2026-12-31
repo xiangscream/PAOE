@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from paos_desktop_api import chrome_path
 from paos_plugin_host import local_path
 
-from . import bili_access, bili_video, media, xhs_video
+from . import login_window, bili_access, bili_video, media, xhs_video
 from .bili_access import NeedsLogin
 
 PAGES = {'xiaohongshu': 'https://www.xiaohongshu.com/explore'}
@@ -56,15 +56,44 @@ def login(ctx, platform, *, background=False):
     profile = _profile(ctx, platform)
     exe = _browser()
     profile.mkdir(parents=True, exist_ok=True)
-    flags = ['--headless=new'] if background else ['--new-window']
+    if not background and _release_orphan(ctx, platform, exe, profile) == 'visible':
+        return dict(ok=True, platform=platform, launched=True,
+                    logged_in=ctx.accounts[platform]['logged_in'],
+                    message='专用窗口已打开，请切换到该窗口检查登录。')
+    flags = ['--headless=new', login_window.MARKER] if background else ['--new-window']
     process = subprocess.Popen([exe, '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
                                 '--no-first-run', '--no-default-browser-check', *flags, PAGES[platform]],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if background:
         return process
-    return dict(ok=True, platform=platform, profile_dir=str(profile), launched=True,
+    for _ in range(8):
+        if login_window.state(exe, profile, PAGES[platform]) == 'visible':
+            break
+        sleep(0.2)
+    else:
+        raise ValueError(login_window.NOT_READY)
+    return dict(ok=True, platform=platform, launched=True,
                 logged_in=ctx.accounts[platform]['logged_in'],
                 message='已打开专用窗口。登录后回到收藏页检查状态。')
+
+
+def _release_orphan(ctx, platform, exe, profile):
+    """Never delete profile files. Close only the verified headless listener."""
+    state = login_window.state(exe, profile, PAGES[platform])
+    if state in ('absent', 'visible'):
+        return state
+    try:
+        port, nonce = _browser_endpoint(ctx, platform)
+        if login_window.state(exe, profile, PAGES[platform], port) != 'owned':
+            raise ValueError(login_window.BUSY)
+        _exchange(port, nonce, None, timeout=4)
+    except (OSError, NeedsLogin, PageTimeout) as exc:
+        raise ValueError(login_window.BUSY) from exc
+    for _ in range(6):
+        if login_window.state(exe, profile, PAGES[platform]) == 'absent':
+            return
+        sleep(0.2)
+    raise ValueError(login_window.BUSY)
 
 
 def _json(port, path):
@@ -79,7 +108,7 @@ def _json(port, path):
         conn.close()
 
 
-def _target(ctx, platform, *, previous=None):
+def _browser_endpoint(ctx, platform):
     """A stale port file cannot attach the reader to a newly reused port."""
     file = _profile(ctx, platform)/'DevToolsActivePort'
     if file.resolve() != file:
@@ -95,6 +124,16 @@ def _target(ctx, platform, *, previous=None):
         info = _json(port, '/json/version')
         if urlsplit(info.get('webSocketDebuggerUrl', '')).path != lines[1]:
             raise NeedsLogin('登录窗已变化，请重新打开')
+        return port, lines[1]
+    except ConnectionRefusedError as exc:
+        raise WindowClosed('专用窗口已关闭，请重新打开') from exc
+    except (ConnectionError, TimeoutError) as exc:
+        raise NeedsLogin('专用窗口没有响应，请检查登录和验证状态') from exc
+
+
+def _target(ctx, platform, *, previous=None):
+    port, _ = _browser_endpoint(ctx, platform)
+    try:
         tabs = _json(port, '/json/list')
     except ConnectionRefusedError as exc:
         raise WindowClosed('专用窗口已关闭，请重新打开') from exc
@@ -130,23 +169,48 @@ def resume_profile(ctx, platform, stack, receipt):
         return
     except WindowClosed:
         process = login(ctx, platform, background=True)
+    # Even failed startup and an early challenge must release our browser.
+    stack.callback(_close_started, ctx, platform, process, receipt)
     for _ in range(32):
         sleep(0.25)
         try:
-            port, _ = _target(ctx, platform)
-            path = local_path(_profile(ctx, platform)/'DevToolsActivePort')
-            nonce = path.read_text('utf-8').splitlines()[1]
-            stack.callback(_finish_background, ctx, platform, process, port, nonce, receipt)
+            _target(ctx, platform)
             return
         except WindowClosed:
             continue
     raise NeedsLogin('专用窗口尚未就绪，请确认登录后再同步')
 
 
+def _close_started(ctx, platform, process, receipt):
+    try:
+        # A failed startup can unwind before Edge publishes the port file.
+        # Wait for that file only, never for a successful login or page load.
+        profile = _profile(ctx, platform)
+        file = profile/'DevToolsActivePort'
+        # An old port can take seconds to reject a connection on Windows.
+        # Do not reconnect to that same endpoint on each readiness check.
+        previous = None
+        for _ in range(12):
+            content = file.read_bytes() if file.is_file() and file.resolve() == file else b''
+            if content and content != previous:
+                previous = content
+                try:
+                    port, nonce = _browser_endpoint(ctx, platform)
+                    break
+                except WindowClosed:
+                    continue
+            sleep(0.25)
+        else:
+            raise ValueError(login_window.NOT_READY)
+        if login_window.state(_browser(), profile, PAGES[platform], port) != 'owned':
+            raise ValueError(login_window.BUSY)
+        _finish_background(ctx, platform, process, port, nonce, receipt)
+    except (NeedsLogin, OSError, ValueError):
+        receipt['warnings'].append(dict(item_id=platform, message='未确认后台窗口退出，请检查专用浏览器'))
+
+
 def _finish_background(ctx, platform, process, port, nonce, receipt):
     """Close this invocation's headless instance only, never an existing window."""
-    if process.poll() is not None:
-        return
     try:
         version = _json(port, '/json/version')
         if urlsplit(version.get('webSocketDebuggerUrl', '')).path != nonce:
@@ -361,7 +425,7 @@ class Batch:
                 metadata['images'] = list(images)
 
 
-def _list_videos(batch, selected):
+def _sync_videos(batch, selected):
     listings = _favorites(batch.http, selected)
     batch.ctx.accounts['bilibili'] = dict(logged_in=True, user=listings['user'])
     groups = [row for row in listings['folders'] if row['selected']]
@@ -370,18 +434,23 @@ def _list_videos(batch, selected):
     if not groups:
         batch.receipt.update(needs_selection=True, message='请重新选择当前账号下的收藏夹')
         return []
+    return _list_videos(batch.http, groups, batch.limit, batch.known if batch.early else None)
+
+
+def _list_videos(http, groups, limit, known=None):
+    """List cards from already selected folders. No detail requests or writes."""
     videos = {}
     for folder in groups:
         page, consecutive = 1, 0
         while True:
             if folder['id'] == 'toview':
-                data = _later(batch.http)
+                data = _later(http)
             else:
                 media_id = int(folder['id'])
-                data = _bili(batch.http,
+                data = _bili(http,
                              f'/x/v3/fav/resource/list?media_id={media_id}&pn={page}&ps=20&order=mtime',
                              bili_video.videos)
-            for row in data['rows'][:batch.limit]:
+            for row in data['rows'][:limit]:
                 bv = row.get('bvid') or ''
                 if row.get('type') != 2 or not re.fullmatch('BV[A-Za-z0-9]{10}', bv):
                     continue
@@ -390,13 +459,13 @@ def _list_videos(batch, selected):
                 automatic = folder['id'] != 'toview' and folder['title'] == '吃的'
                 if automatic or bv not in videos:
                     videos[bv] = (row, folder['title'])
-                consecutive = consecutive+1 if batch.early and batch.known('bilibili', bv, automatic) else 0
+                consecutive = consecutive+1 if known and known('bilibili', bv, automatic) else 0
                 if consecutive >= 2:
                     break
-            if consecutive >= 2 or not data.get('more') or not data['rows'] or page*20 >= batch.limit:
+            if consecutive >= 2 or not data.get('more') or not data['rows'] or page*20 >= limit:
                 break
             page += 1
-    return sorted(videos.values(), key=lambda x: x[0].get('time') or 0, reverse=True)[:batch.limit]
+    return sorted(videos.values(), key=lambda x: x[0].get('time') or 0, reverse=True)[:limit]
 
 
 def _subtitles(batch, bv, detail, stage, metadata):
@@ -498,7 +567,7 @@ def _fetch_one(batch, row, folder, stage):
 def bilibili(batch, chosen):
     """At most four HTTP reads in flight. Keep ordered, per-item commits."""
     upcoming = []
-    for row, folder in _list_videos(batch, chosen):
+    for row, folder in _sync_videos(batch, chosen):
         if batch.known('bilibili', row['bvid'], folder == '吃的'):
             batch.skip(row['bvid'])
         else:
@@ -538,7 +607,7 @@ def bilibili(batch, chosen):
 _XHS_IDENTITY = r"""
 const profile = path => /^\/user\/profile\/[\w-]+\/?$/.test(path);
 const myLink = () => all(document,
-    'li.user.side-bar-component a.link-wrapper, nav a[href], aside a[href], .side-bar a[href], [role="navigation"] a[href]'
+    'li.user.side-bar-component a.link-wrapper, .bottom-menu-component a.bottom-channel[href], nav a[href], aside a[href], .side-bar a[href], [role="navigation"] a[href]'
 ).find(a => {
     if (!a.href || a.closest('section.note-item,.note-container')) return false;
     const url=new URL(a.href);
@@ -563,14 +632,14 @@ def confirm_xhs(ctx):
         result = _read(ctx, 'xiaohongshu', _XHS_IDENTITY + 'return {logged_in:true};')
         if result.get('logged_in') is not True:
             raise ValueError('专用窗口未返回登录确认，请重新检查')
-    except NeedsLogin as exc:
-        account = dict(logged_in=False, needs_login=True)
-        message = str(exc)
-    else:
-        account = dict(logged_in=True, needs_login=False)
-        message = '小红书已登录，可以同步收藏'
+    except NeedsLogin:
+        return dict(ok=True, platform='xiaohongshu', confirmed=False, needs_login=False,
+                    logged_in=ctx.accounts['xiaohongshu']['logged_in'],
+                    message='未确认小红书登录，请在专用窗口检查本人入口或安全验证')
+    account = dict(logged_in=True, needs_login=False)
     ctx.accounts['xiaohongshu'] = account
-    return dict(ok=True, platform='xiaohongshu', message=message, **account)
+    return dict(ok=True, platform='xiaohongshu', confirmed=True,
+                message='小红书已登录，可以同步收藏', **account)
 
 
 _XHS_OWNER = _XHS_IDENTITY + r"""
@@ -632,7 +701,7 @@ const nextPage = async () => {
 };
 """
 
-_XHS_CARDS = _XHS_OWNER + r"""
+_XHS_CARD_START = _XHS_OWNER + r"""
 if (%s) {
     if (!await nextPage()) return needs();
 }
@@ -640,14 +709,22 @@ const rows=[];
 for (const card of cards()) {
     const link=linkOf(card), id=noteID(link);
     if (!id) continue;
-    rows.push({id,url:link.href, title:text(card.querySelector('.title, .note-title')),
+    const title=text(card.querySelector('.title, .note-title'));
+"""
+_XHS_CARD_DETAILS = r"""
+    rows.push({id,url:link.href,title,
         author:text(card.querySelector('.author .name, .author-name, .nickname')),
         summary:text(card.querySelector('.desc, .note-desc, .content')), tags:tags(card),
         images:images(card,'.cover img,.note-image,.swiper img')});
+"""
+_XHS_CARD_END = r"""
 }
 if (!rows.length && !empty()) return {error:'未找到可确认的收藏卡片，请等我的收藏加载完成后再试'};
 return {rows,user:text(document.querySelector('.user-name, .user-nickname')),empty:empty()};
 """
+
+_XHS_CARDS = _XHS_CARD_START + _XHS_CARD_DETAILS + _XHS_CARD_END
+_XHS_LIST = _XHS_CARD_START + 'rows.push({id,title});' + _XHS_CARD_END
 
 _XHS_NOTE = _XHS_OWNER + r"""
 const key=%s;
@@ -813,31 +890,60 @@ def xhs_detail(batch, card):
     return detail.get('stop', False)
 
 
-def xiaohongshu(batch):
-    """Finish each card before the next scroll, preserving progress on verification."""
-    seen, consecutive = set(), 0
-    for page in range(batch.limit):
-        data = _collection(batch.ctx, _XHS_CARDS % ('true' if page else 'false'))
+def _xhs_rows(ctx, limit, script):
+    """Keep the platform order and skip repeated cards across scrolls."""
+    seen = set()
+    for page in range(limit):
+        data = _collection(ctx, script % ('true' if page else 'false'))
         if not isinstance(data.get('rows'), list):
-            raise ValueError('小红书没有返回收藏列表，已保存的候选仍在本机')
-        batch.ctx.accounts['xiaohongshu'] = dict(logged_in=True, user=data.get('user', ''))
+            raise ValueError('小红书没有返回收藏列表')
+        ctx.accounts['xiaohongshu'] = dict(logged_in=True, user=data.get('user', ''))
         previous = len(seen)
         for row in data['rows']:
             key = row.get('id', '')
             if key in seen or not re.fullmatch('[a-zA-Z0-9_-]{6,64}', key):
                 continue
             seen.add(key)
-            if batch.known('xiaohongshu', key, False):
-                batch.skip(key)
-                consecutive += 1
-                if batch.early and consecutive >= 2:
-                    return
-            else:
-                consecutive = 0
-                with _staging(batch.root) as stage:
-                    url, meta = _candidate(batch, 'xiaohongshu', key, row, '我的收藏', stage)
-                    batch.save(url, meta, stage)
-            if len(seen) >= batch.limit:
+            yield row
+            if len(seen) >= limit:
                 return
         if len(seen) == previous:
             return
+
+
+def xiaohongshu(batch):
+    """Finish each card before the next scroll, preserving progress on verification."""
+    consecutive = 0
+    for row in _xhs_rows(batch.ctx, batch.limit, _XHS_CARDS):
+        key = row['id']
+        if batch.known('xiaohongshu', key, False):
+            batch.skip(key)
+            consecutive += 1
+            if batch.early and consecutive >= 2:
+                return
+        else:
+            consecutive = 0
+            with _staging(batch.root) as stage:
+                url, meta = _candidate(batch, 'xiaohongshu', key, row, '我的收藏', stage)
+                batch.save(url, meta, stage)
+
+
+def recent(ctx, platform, folder_id, limit):
+    if platform == 'bilibili':
+        with bili_access.session(ctx) as http:
+            folders = _favorites(http, [folder_id])['folders']
+            chosen = [f for f in folders if f['selected']]
+            if not chosen:
+                raise ValueError('当前账号没有这个收藏夹，请核对收藏夹 ID')
+            rows = _list_videos(http, chosen, limit)
+        for row, title in rows:
+            bv = row['bvid']
+            yield dict(platform=platform, id=bv, title=row['title'], folder=title,
+                       folder_id=folder_id, time=_date(row['time']) or None,
+                       url='https://www.bilibili.com/video/'+bv)
+    else:
+        # No credential or signed URL leaves the dedicated browser.
+        for row in _xhs_rows(ctx, limit, _XHS_LIST):
+            yield dict(platform=platform, id=row['id'], title=row.get('title') or '',
+                       folder='我的收藏', time=None,
+                       url='https://www.xiaohongshu.com/explore/'+row['id'])

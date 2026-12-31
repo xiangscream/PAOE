@@ -81,7 +81,10 @@ def directory(text: str, registered: set[str], numbers: dict[str, str] | None) -
 def active_member(owner: str, project_root: str | Path, runtime: str) -> bool:
     """Use the same explicit TEAM exclusions for login recovery and activity."""
     row = read_directory(Path(project_root) / "TEAM.md", {owner}, None).get(owner)
-    labels = {"codex": ("Codex",), "opencode": ("OpenCode",), "dsh": ("DSH", "DeepSeek Harness")}
+    labels = {"codex": ("Codex",), "opencode": ("OpenCode",), "dsh": ("DSH", "DeepSeek Harness"),
+              "antigravity": ("Antigravity App", "Antigravity Desktop")}
+    if runtime == "antigravity" and row and row["harness"].rstrip("。") == "Antigravity":
+        labels[runtime] = ("Antigravity",)
     return bool(row and row["harness"].startswith(labels.get(runtime, ()))
                 and not row["status"].startswith(("已交接", "暂停", "退役", "已退役", "备用", "未启用", "已停用"))
                 and "人工联系" not in row["status"])

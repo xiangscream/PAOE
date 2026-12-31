@@ -5,7 +5,7 @@ export default function register({registerRailView}){
 }
 
 const sections={workflow:'工作流',skill:'技能',tool:'工具',friction:'摩擦与改进'}
-const states={active:'在用',retired:'已退役',open:'待处理',resolved:'已解决',unknown:'未标状态'}
+const states={active:'在用',open:'待处理',resolved:'已解决',unknown:'未标状态'}
 const label=value=>states[value]||value||states.unknown
 
 async function render(root,host){
@@ -38,12 +38,17 @@ async function render(root,host){
   data=await host.loading(list,fetchPlugin('overview'),5)
   page.inert=false
   switchTo(kind)
+  // Counts and search use the same active catalog. Tool status is free text.
+  function catalog(key){
+    const items=data[key+'s']
+    return key==='tool'?items:items.filter(item=>item.status==='active')
+  }
   function switchTo(key){
     kind=key
     group=query.value=''
     const log=key==='friction',tool=key==='tool'
     for(const [id,tab] of tabs){
-      const count=id==='friction'?data.frictions.total:data[id+'s'].length
+      const count=id==='friction'?data.frictions.total:catalog(id).length
       tab.replaceChildren(sections[id],el('span','code',String(count)))
       tab.setAttribute('aria-label',sections[id])
       tab.setAttribute('aria-pressed',String(key===id))
@@ -52,10 +57,11 @@ async function render(root,host){
     query.placeholder=log?'查找问题':tool?'查找工具':'查找方法'
     query.title=log?'按问题、工位或主题查询':tool?'按名称、用途或维护者查询':'按名称、标签或用途查询'
     filter.replaceChildren()
+    filter.hidden=!log&&!tool
     // A tool's status is a verification note. Keep the entire note on its
     // original, never use it as an inferred state or a list of options.
     filter.setAttribute('aria-label',tool?'按维护者筛选':'按状态筛选')
-    const values=log?['open','resolved','unknown']:tool?[...new Set(data.tools.map(r=>r.maintainer))]:['active','retired']
+    const values=log?['open','resolved','unknown']:tool?[...new Set(data.tools.map(r=>r.maintainer))]:[]
     for(const id of ['',...values.filter(Boolean)]){
       const item=el('option','',tool?(id||'全部维护者'):(id?label(id):'全部状态'))
       item.value=id
@@ -98,7 +104,7 @@ async function render(root,host){
       show(rows,topics.find(t=>t.theme===group).items)
     }else{
       list.className='method-list'
-      show(list,data[kind+'s'].filter(matches))
+      show(list,catalog(kind).filter(matches))
     }
   }
   function show(box,items){

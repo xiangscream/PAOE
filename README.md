@@ -8,7 +8,7 @@
 
 ## Quick Start
 
-[下载 0.5.2](https://github.com/xiangscream/PAOE/releases/tag/system-v0.5.2) · Windows 初次使用选 Desktop，浏览器摘录另选 Clipper。System 压缩包供阅读源码和复现构建。
+[下载 0.5.3](https://github.com/xiangscream/PAOE/releases/tag/system-v0.5.3) · Windows 初次使用选 Desktop，浏览器摘录另选 Clipper。System 压缩包供阅读源码和复现构建。
 
 ### Windows 独立版 · 第一次打开
 

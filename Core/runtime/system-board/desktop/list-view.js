@@ -27,7 +27,7 @@
       heading.append(icon(glyph),text,el('small','',String(entries.length)))
       section.append(heading)
       for (const {person,task} of entries) {
-        const row=button('',()=>taskOpen(person,task,key==='review'),'task-row')
+        const row=button('',()=>taskOpen(person,task),'task-row')
         const text=el('span','task-text'),owner=el('span','task-owner')
         text.append(el('strong','',task.id==='ONBOARD'?'接入工位 · '+person.staff:task.title))
         if (task.waiting||task.plan) text.append(el('span','muted',task.waiting||task.plan))

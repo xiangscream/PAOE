@@ -61,7 +61,7 @@ def _write_locked(path: Path, data: bytes, *, create_only: bool = False,
         stage.unlink(missing_ok=True)
 
 
-def focus_task(doc: dict[str, Any], target: dict[str, Any]) -> None:
+def focus_task(doc: dict[str, Any], target: dict[str, Any], *, explicit=False) -> None:
     """Move an unambiguous legacy wait before changing the task pointer."""
     current = doc["current"]
     refs = current["context_refs"]
@@ -70,6 +70,11 @@ def focus_task(doc: dict[str, Any], target: dict[str, Any]) -> None:
         return
     previous = next((t for t in doc["tasks"] if ids == [t["id"]]), None)
     waiting = current["waiting"]
+    # An explicit focus change may discard an unowned display copy only
+    # when the exact waiting text already survives on an open task.
+    if explicit and waiting and (not previous or previous["state"] in {"done","cancelled"}):
+        if any(t["waiting"] == waiting and t["state"] not in {"done","cancelled"} for t in doc["tasks"]):
+            waiting = ""
     if waiting:
         if not previous or previous["state"] in {"done", "cancelled"}:
             _bad("Current 等待归属不清，请先核对原任务。")
@@ -156,7 +161,7 @@ def update_task(home: dict[str, Any], task_id: str, *, plan: str | None = None,
         snapshot = {**doc, "tasks": [dict(item) for item in doc["tasks"]], "current": dict(current)}
         task.update(updates)
         if focus:
-            focus_task(doc, task)
+            focus_task(doc, task, explicit=True)
         if plan is not None and (focus or live_focus == [anchor]):
             current["next_action"] = task["plan"] or task["title"]
         # Compare the actual proposed Current values, including writes caused

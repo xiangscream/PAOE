@@ -32,7 +32,7 @@ def paths(target, owner=None, data=None):
         if not location:
             return None
         log = Path(posix_windows_drive_locator(location) + '.lifecycle.jsonl')
-    elif runtime in ('opencode', 'dsh') and data and owner:
+    elif runtime in ('opencode', 'dsh', 'antigravity') and data and owner:
         if owner in ('.', '..') or Path(owner).name != owner:
             return None
         log = data / 'runtime' / (runtime + '-context') / owner / 'events.jsonl'
@@ -128,6 +128,9 @@ def latest(owner, target, project_root, data=None, *, for_write=False):
     files = paths(target, owner, data)
     if not files or not eligible(owner, project_root, target['runtime']):
         return None
+    # Antigravity confirms input after a response. It cannot attribute a task edit.
+    if for_write and target['runtime'] == 'antigravity':
+        return None
     log, stop = files
     if stop and stop.exists():
         return None
@@ -206,11 +209,24 @@ def context_input(installation, event):
         return _log_input(files, owner, session, mid)
 
 
+SESSION_KEYS = (('codex', 'CODEX_THREAD_ID'), ('opencode', 'OPENCODE_SESSION_ID'), ('dsh', 'DSH_SESSION_ID'))
+
+
+def child_environment(runtime=None, *, source=None):
+    """A background worker has no interactive identity. A host retains only its own."""
+    env = dict(os.environ if source is None else source)
+    for host, key in SESSION_KEYS:
+        if host != runtime:
+            env.pop(key, None)
+    if runtime != 'codex':
+        env.pop('CODEX_APP_TOOLS_PIPE_PATH', None)
+    return env
+
+
 def focus_ticket(installation):
     """Pin the input before a task edit; a delayed finish cannot claim new input."""
     from paos_installation import load_installation_descriptor, effective_data_root
-    signals = [(host, os.environ[key]) for host, key in (
-        ('codex', 'CODEX_THREAD_ID'), ('opencode', 'OPENCODE_SESSION_ID'), ('dsh', 'DSH_SESSION_ID'))
+    signals = [(host, os.environ[key]) for host, key in SESSION_KEYS
         if os.environ.get(key)]
     if len(signals) != 1:
         return None

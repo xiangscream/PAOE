@@ -1,4 +1,5 @@
 """Offline panel return paths. All account, login and collection replies are fixtures."""
+from pathlib import Path
 from playwright.sync_api import expect
 from plugin_fixture import Plugins
 from test_desktop import DesktopCase
@@ -196,3 +197,48 @@ class XhsReturn(DesktopCase):
             })"""))
             self.shot('xhs-'+skin+'-narrow')
         self.assertEqual([p for p,_ in self.posts],[CONFIRM]*(2*len(skins)))
+
+    def test_confirmed_reopen_and_inconclusive_check(self):
+        self.demo.xhs_logged_in=True
+        self.open_panel()
+        self.click('打开小红书窗口')
+        expect(self.channel).to_contain_text('专窗已打开')
+        self.shot('reopened')
+        notice='未确认小红书登录，请在专用窗口检查本人入口或安全验证。'
+        self.page.route(BASE+CONFIRM,lambda r:r.fulfill(json=dict(YES,confirmed=False,message=notice)))
+        self.click('检查登录')
+        expect(self.channel).to_contain_text('本次未确认')
+        expect(self.status).to_have_text('上次检查已登录')
+        expect(self.sync).to_be_visible()
+        self.shot('uncertain')
+        self.page.set_viewport_size(dict(width=360,height=800))
+        self.channel.scroll_into_view_if_needed()
+        self.shot('uncertain-360')
+        self.assertTrue(self.channel.evaluate('el=>el.scrollWidth<=el.clientWidth'))
+
+    def test_double_click_sends_one_open(self):
+        self.open_panel()
+        launch=[]
+        self.page.route(BASE+'login',lambda route:launch.append(route))
+        with self.page.expect_request(BASE+'login'):
+            self.channel.get_by_role('button',name='打开小红书登录').dblclick()
+        launch[0].fulfill(json=dict(ok=True,launched=True))
+        expect(self.channel).to_contain_text('完成登录')
+        self.assertEqual(self.posts,[('login',dict(platform='xiaohongshu'))])
+
+    def test_busy_launch_and_private_error(self):
+        self.open_panel()
+        busy='正在采集，请稍后再试'
+        locked='小红书专窗被占用，请关闭专用窗口后重试'
+        pending='小红书专窗未就绪，请稍后再试'
+        cases=[(400,locked,locked),(400,pending,pending),(400,busy,busy),
+               (500,str(Path.cwd()/'private/token=secret'),'未能打开小红书专窗')]
+        for code,raw,shown in cases:
+            self.page.route(BASE+'login',lambda r:r.fulfill(status=code,json=dict(ok=False,error=raw)),times=1)
+            self.click('打开小红书登录')
+            expect(self.channel).to_contain_text(shown)
+            expect(self.channel).not_to_contain_text('secret')
+            self.assertIn('status of '+str(code),self.issues.pop())
+            self.return_events()
+            self.shot('launch-'+str(code))
+        self.assertEqual([p for p,_ in self.posts],['login']*len(cases))

@@ -252,7 +252,7 @@ class PluginTests(unittest.TestCase):
     def test_login_is_separate_visible_and_never_counts_as_read(self):
         backend, ctx = self.server.plugins.loaded['paoe-intake']
         sync = backend.sync
-        with patch.object(sync, '_browser', return_value='msedge.exe'), patch.object(sync.subprocess, 'Popen') as p:
+        with patch.object(sync, '_browser', return_value='msedge.exe'), patch.object(sync.login_window,'state',side_effect=['absent','visible']), patch.object(sync.subprocess, 'Popen') as p:
             platform = 'xiaohongshu'
             self.assertTrue(self.api(INTAKE+'login', dict(platform=platform))['launched'])
             expected = self.data/'runtime/intake-browser'/platform
@@ -277,6 +277,97 @@ class PluginTests(unittest.TestCase):
             self.assertTrue(self.api(INTAKE+'sync', dict(platform='xiaohongshu'))['needs_login'])
             exchange.assert_not_called()
 
+    def test_login_lock_visible_reuse_and_unverified_owner(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        args = dict(platform='xiaohongshu')
+        with patch.object(sync, '_browser', return_value='fixture.exe'), \
+                patch.object(sync.login_window, 'state', return_value='visible') as state, \
+                patch.object(sync.subprocess, 'Popen') as launch, patch.object(sync, '_exchange') as close:
+            with ctx.sync_lock:
+                self.api(INTAKE+'login', args, status=400)
+            state.assert_not_called()
+            self.assertTrue(self.api(INTAKE+'login', args)['launched'])
+            state.return_value = 'busy'
+            with patch.object(sync, '_browser_endpoint', return_value=(1234, '/devtools/browser/a')):
+                self.api(INTAKE+'login', args, status=400)
+            close.assert_not_called()
+            launch.assert_not_called()
+
+    def test_login_closes_only_owned_headless_then_checks_window(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        with patch.object(sync, '_browser', return_value='fixture.exe'), \
+                patch.object(sync.login_window, 'state', side_effect=['busy','owned','absent','visible','visible']), \
+                patch.object(sync, '_browser_endpoint', return_value=(1234, '/devtools/browser/a')), \
+                patch.object(sync.subprocess, 'Popen') as launch, patch.object(sync, '_exchange') as close:
+            for _ in range(2):
+                self.assertTrue(sync.login(ctx, 'xiaohongshu')['launched'])
+            launch.assert_called_once()
+            close.assert_called_once_with(1234, '/devtools/browser/a', None, timeout=4)
+        with patch.object(sync, '_browser', return_value='fixture.exe'), \
+                patch.object(sync.login_window, 'state', return_value='absent'), \
+                patch.object(sync.subprocess, 'Popen'), patch.object(sync, 'sleep'):
+            with self.assertRaisesRegex(ValueError, '未就绪'):
+                sync.login(ctx, 'xiaohongshu')
+
+    def test_background_early_failure_still_runs_cleanup(self):
+        from contextlib import ExitStack
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        name = 'xiaohongshu'
+        (sync._profile(ctx,name)/'Default').mkdir(parents=True)
+        with patch.object(sync, '_target', side_effect=[sync.WindowClosed(),sync.NeedsLogin()]), \
+                patch.object(sync, 'login') as start, patch.object(sync, 'sleep'), \
+                patch.object(sync, '_close_started') as release:
+            with self.assertRaises(sync.NeedsLogin), ExitStack() as stack:
+                sync.resume_profile(ctx,name,stack,{})
+            release.assert_called_once_with(ctx,name,start.return_value,{})
+
+    def test_cleanup_waits_for_browser_endpoint_even_if_page_failed(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        receipt = dict(warnings=[])
+        profile = sync._profile(ctx,'xiaohongshu')
+        profile.mkdir(parents=True)
+        file = profile/'DevToolsActivePort'
+        file.write_bytes(b'old')
+        with patch.object(sync, '_browser', return_value='fixture.exe'), \
+                patch.object(sync, 'sleep', side_effect=lambda _: file.write_bytes(b'new')), \
+                patch.object(sync, '_browser_endpoint', side_effect=[sync.WindowClosed(),(1234,'nonce')]), \
+                patch.object(sync.login_window, 'state', return_value='owned'), \
+                patch.object(sync, '_finish_background') as finish:
+            sync._close_started(ctx, 'xiaohongshu', 'launcher', receipt)
+            finish.assert_called_once_with(ctx, 'xiaohongshu', 'launcher', 1234, 'nonce', receipt)
+            self.assertFalse(receipt['warnings'])
+
+    def test_bili_restrictions_are_not_expired_sessions(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        access = backend.bili_access
+        path = '/x/v3/fav/resource/list?private=secret'
+        for code, reason in [(-101,'未登录'),(-352,'需要验证'),(-412,'访问受限')]:
+            client = access.HTTP()
+            with patch.object(client, '_get', return_value=(
+                    json.dumps(dict(code=code)), {'Content-Type':'application/json'})):
+                kind = access.NeedsLogin if code == -101 else access.RequestBlocked
+                with self.assertRaisesRegex(kind, reason) as failure:
+                    client.json(path)
+                self.assertNotIn('secret',str(failure.exception))
+        with patch.object(access,'HTTPSConnection') as conn:
+            for code, reason in [(403,'访问受限'),(412,'访问受限'),(429,'请求过多')]:
+                client = access.HTTP()
+                conn.return_value.getresponse.return_value.__enter__.return_value.status = code
+                with self.assertRaisesRegex(access.RequestBlocked, reason) as failure:
+                    client.json(path)
+                self.assertNotIn('secret',str(failure.exception))
+            conn.return_value.request.side_effect = TimeoutError()
+            with self.assertRaisesRegex(access.RequestBlocked, '网络连接失败'):
+                access.HTTP().json(path)
+        ctx.accounts['bilibili'] = dict(logged_in=True)
+        with patch.object(backend.sync,'folders',side_effect=access.RequestBlocked('网络连接失败')):
+            self.api(INTAKE+'bilibili/folders',status=400)
+        self.assertTrue(ctx.accounts['bilibili']['logged_in'])
+
     def test_xhs_confirmation_is_explicit_and_keeps_the_result_on_reopen(self):
         backend, ctx = self.server.plugins.loaded['paoe-intake']
         sync = backend.sync
@@ -285,7 +376,7 @@ class PluginTests(unittest.TestCase):
             return self.api(INTAKE+'state')['accounts']['xiaohongshu']['logged_in']
         with patch.object(sync, '_read', return_value={'logged_in':True}) as read, \
              patch.object(sync, '_browser', return_value='msedge.exe'), \
-             patch.object(sync.subprocess, 'Popen') as launch:
+             patch.object(sync.login_window, 'state', return_value='visible'), patch.object(sync.subprocess, 'Popen') as launch:
             self.assertFalse(state())
             self.api(path, {'url':'https://invalid.example/'}, status=400)
             with ctx.sync_lock:
@@ -306,11 +397,11 @@ class PluginTests(unittest.TestCase):
             self.assertTrue(state())
             read.side_effect = sync.NeedsLogin('需要验证')
             denied = self.api(path, {})
-            self.assertTrue(denied['needs_login'])
-            self.assertEqual(denied['message'], '需要验证')
-            self.assertFalse(state())
+            self.assertFalse(denied['needs_login'])
+            self.assertFalse(denied['confirmed'])
+            self.assertTrue(state())
         with patch.object(sync,'login') as open_window:
-            self.assertTrue(self.api(path, {})['needs_login'])
+            self.assertFalse(self.api(path, {})['confirmed'])
             open_window.assert_not_called()
         self.assertFalse((self.folder/'Assets').exists())
         self.assertFalse((self.folder/'EXM/Intake').exists())
@@ -1086,9 +1177,9 @@ class PluginTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 client._get(access.API, '/x/web-interface/nav')
             response.status = 412
-            with self.assertRaises(access.NeedsLogin):
+            with self.assertRaisesRegex(access.RequestBlocked, "HTTP 412"):
                 client._get(access.API, '/x/web-interface/nav')
-            with self.assertRaises(access.NeedsLogin):
+            with self.assertRaisesRegex(access.RequestBlocked, "HTTP 412"):
                 client._get(access.API, '/x/web-interface/nav')
             self.assertEqual(connection.request.call_count, 4)
 
@@ -1177,6 +1268,62 @@ class PluginTests(unittest.TestCase):
         self.assertIn('[00:01] 原轨样本',text.read_text('utf8'))
         self.assertEqual(len(verified['derived']),2)
         self.api(INTAKE+'refresh-subtitles', dict(asset_ids=[key,'xiaohongshu:sample00']),status=400)
+
+    def test_list_only_exact_folder_stops_before_known_id_without_storage(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        access = backend.bili_access
+        before = desktop.tree(self.folder)
+        def request(path):
+            if path == '/x/web-interface/nav':
+                return dict(mid=9,isLogin=True), None
+            if path.endswith('list-all?up_mid=9'):
+                return dict(list=[dict(id=45,title='人吃的'),dict(id=46,title='吃的')]), None
+            self.assertEqual(path, '/x/v3/fav/resource/list?media_id=46&pn=1&ps=20&order=mtime')
+            return dict(medias=[dict(type=2,bvid='BV1234567890',title='新收藏',fav_time=1700000100,
+                                     cover='private-cover',intro='private-intro'),
+                                dict(type=2,bvid='BV1234567891',title='旧收藏',fav_time=1700000000)]), None
+        with patch.object(access, '_load_session', return_value='fixture'), \
+                patch.object(access.HTTP, 'json', side_effect=request), \
+                patch.object(backend.sync, '_candidate', side_effect=AssertionError), \
+                patch.object(backend, '_save', side_effect=AssertionError):
+            result = backend.list_cards(ctx, 'bilibili','46',30,'BV1234567891')
+            self.assertTrue(result['boundary_found'])
+            self.assertEqual([row['title'] for row in result['items']], ['新收藏'])
+            self.assertEqual(result['items'][0]['folder'], '吃的')
+            self.assertNotIn('private-',str(result))
+            for wrong in [None,'吃的','47']:
+                with self.assertRaises(ValueError):
+                    backend.list_cards(ctx,'bilibili',wrong,30,None)
+        self.assertEqual(before,desktop.tree(self.folder))
+
+    def test_list_only_xhs_projects_public_fields_with_no_detail_or_media(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        before = desktop.tree(self.folder)
+        first = dict(id='card0001',title='甲',url='https://www.xiaohongshu.com/explore/card0001?secret=abc',
+                     images=['secret'],summary='secret',author='secret')
+        with patch.object(backend.sync,'_collection', side_effect=[
+                dict(rows=[first]), dict(rows=[first,dict(id='card0002',title='乙')])]) as scan, \
+                patch.object(backend.sync,'_candidate', side_effect=AssertionError), \
+                patch.object(backend.sync,'_staging', side_effect=AssertionError):
+            result = backend.list_cards(ctx,'xiaohongshu',None,2,'card0003')
+        self.assertTrue(result['limit_reached'])
+        self.assertFalse(result['boundary_found'])
+        self.assertEqual([row['id'] for row in result['items']],['card0001','card0002'])
+        self.assertNotIn('secret',str(result))
+        self.assertIsNone(result['items'][0]['time'])
+        self.assertNotIn('images:images',scan.call_args.args[1])
+        self.assertEqual(before,desktop.tree(self.folder))
+
+    def test_list_command_is_json_and_does_not_create_a_library(self):
+        import subprocess
+        cmd = [sys.executable,'-B','-X','utf8',str(ROOT/'paoe-intake/cli.py'),
+               '--installation-file',str(self.install),'list','--platform','bilibili',
+               '--folder-id','123','--limit','1','--json']
+        before = desktop.tree(self.folder)
+        result = subprocess.run(cmd, capture_output=True, encoding='utf8',timeout=20)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertIn('扫码',json.loads(result.stdout)['message'])
+        self.assertEqual(before,desktop.tree(self.folder))
 
     def test_command_uses_the_selected_workspace_and_never_expands_approval(self):
         import subprocess
@@ -1450,6 +1597,9 @@ class CollectionPageTests(unittest.TestCase):
                 self.assertEqual(check(), {'logged_in':True})
                 self.assertEqual(page.url, url)
                 self.assertFalse(page.evaluate('!!window.clicked'))
+                page.set_viewport_size(dict(width=787,height=700))
+                page.set_content('<div class="bottom-menu-component"><a class="bottom-channel" href="/user/profile/me">我</a></div>')
+                self.assertEqual(check(), {'logged_in':True})
                 page.evaluate("document.body.insertAdjacentHTML('afterbegin','<div class=login-modal>登录</div>')")
                 self.assertTrue(check()['needs_login'])
                 page.set_content('<section class="note-item"><nav>'+html+'</nav></section>')

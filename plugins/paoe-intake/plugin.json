@@ -1,7 +1,7 @@
 {
   "id": "paoe-intake",
   "name": "收藏与路由",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "整理收藏、网页摘录和本地视频，按原件记录学习轨迹。",
   "backend": "backend.py",
   "frontend": "panel.js",

@@ -31,6 +31,8 @@
     settings:'M3 7h10m4 0h4M3 17h4m4 0h10M13 4h4v6h-4zM7 14h4v6H7z',
     services:'M2 12h5l3-8 4 16 3-8h5',
     file:'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h5',
+    edit:'M4 16 16 4l4 4L8 20H4zM13 7l4 4',
+    comment:'M3 4h18v13H9l-6 4zM7 9h10m-10 4h6',
     review:'M4 4h16v16H4zM12 4v16',
     active:'M14 2 5 13h6l-1 9 9-12h-6z',
     waiting:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',

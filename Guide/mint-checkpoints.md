@@ -101,3 +101,11 @@ Codex 和 Antigravity 按需接入。以桌面程序的主体目录为起点，�
 | [Antigravity](https://antigravity.google/docs/hooks/) | PreInvocation 的 invocationNum 为 0 | 同一会话同步 Stop 且 fullyIdle 为真 | `python/python.exe -B Core/code/paoe/scripts/paos_native_presence_hook.py --installation-file 安装描述 --runtime antigravity` |
 
 先在一个工位用实际回合核对开工与停轮，确认活跃时直接提醒一次，休眠后不重复，再扩到其他工位。Antigravity 没有两端共用的回合号，只在能保证同一会话按顺序同步执行回调时启用。缺失结束事件时核原会话，别按持续时长推断休眠。
+
+### Antigravity App 的首次响应确认
+
+经采用后，在现有 Antigravity 组的 PreInvocation 和 Stop 命令后加 `--confirm-input`，另给 PostInvocation 配置同一命令与参数。保留其他组和原超时。撤回时恢复原配置。仅在 App 已绑定、在队且未停止的会话启用。不同宿主、CLI 会话和测试工作区不能共用这个绑定。
+
+第一次观察或轨迹变化只建立基线。之后只有显式新输入和同次执行的首次成功模型响应同时可核，最近输入才显示确认时间。长输出会晚显示。暂停、在途、仅有错误、尚在排队、SDK 注入、Sidecar 系统消息、数据库忙或格式未知都不据此登记。自动重试成功也只记一次。已有会话状态、读信与任务认领仍分别核对。
+
+原会话验收时先留基线，再由本人发一条短请求。用 `paos --json task activity --summary` 核对登记时间。只有确认时间才说明本次输入已得到首次响应，不能据此推断现在仍在工作。没有记录时先查绑定、STOP、Hook 和数据库是否可读，不补发原请求。

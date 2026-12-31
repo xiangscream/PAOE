@@ -608,26 +608,27 @@ def handle(ctx, method, route, args, *, extension):
             folder = _detail(ctx, args['asset_id'])['asset_dir']
             os.startfile(folder)
             return dict(ok=True, asset_dir=folder)
-        if route == 'login':
-            platform = args['platform']
-            if platform == 'bilibili':
-                raise ValueError('请使用桌面上的「扫码登录 B 站」')
-            # Opening a window says nothing about the existing login.
-            return sync.login(ctx, platform)
         if route == 'bilibili/qr/start':
             return ctx.qr.start()
         if route == 'bilibili/qr/poll':
             return ctx.qr.poll(ctx, args['login_id'])
-        if route in ('sync', 'hydrate', 'refresh-subtitles', 'refresh-video', 'xiaohongshu/confirm'):
+        if route in ('login', 'sync', 'hydrate', 'refresh-subtitles', 'refresh-video', 'xiaohongshu/confirm'):
             if not ctx.sync_lock.acquire(blocking=False):
-                raise ValueError('正在同步，请等本次完成')
+                raise ValueError('正在采集，请稍后再试')
             try:
                 # CLI and desktop must not drive the same tab concurrently.
                 with ExitStack() as stack:
                     try:
-                        stack.enter_context(edit_file(_settings(ctx).with_name('collection'), timeout=0))
+                        stack.enter_context(edit_file(_inside(ctx.data/'intake-collection'), timeout=0))
                     except BusyWriter as exc:
-                        raise ValueError('桌面或命令行正在采集，请等本次完成') from exc
+                        raise ValueError('正在采集，请稍后再试') from exc
+                    if route == 'login':
+                        if args['platform'] == 'bilibili':
+                            raise ValueError('请使用桌面上的「扫码登录 B 站」')
+                        try:
+                            return sync.login(ctx, args['platform'])
+                        except OSError as exc:
+                            raise ValueError(sync.login_window.NOT_READY) from exc
                     if route == 'xiaohongshu/confirm':
                         if args:
                             raise ValueError('只检查本人专用窗口，不需要传入参数')
@@ -661,11 +662,39 @@ def _folders(ctx):
         return dict(ok=True, folders=[], needs_login=False, message='只读预览不连接浏览器')
     try:
         result = sync.folders(ctx, read_json(_settings(ctx)).get('bilibili_folders', []))
+    except bili_access.RequestBlocked as exc:
+        raise ValueError(str(exc)) from exc
     except sync.NeedsLogin as exc:
         ctx.accounts['bilibili'] = dict(logged_in=False, needs_login=True)
         return dict(ok=True, folders=[], needs_login=True, message=str(exc))
     ctx.accounts['bilibili'] = dict(logged_in=True, user=result['user'])
     return result
+
+
+def list_cards(ctx, platform, folder_id, limit, after_id):
+    """CLI only. Share the collection lock, never enter sync or create an asset."""
+    if platform not in ('bilibili', 'xiaohongshu') or not 1 <= limit <= 100:
+        raise ValueError('请选择平台和 1 到 100 条的读取范围')
+    if platform == 'bilibili':
+        if not re.fullmatch('[1-9][0-9]*', folder_id or ''):
+            raise ValueError('B 站需要一个准确的数字收藏夹 ID')
+    elif folder_id is not None:
+        raise ValueError('小红书不使用收藏夹 ID')
+    rows = []
+    found = False
+    try:
+        # Use the existing data directory for the mutex. A list request must
+        # not initialize settings, create a browser profile or launch Edge.
+        with edit_file(_inside(ctx.data/'intake-collection'), timeout=0):
+            for row in sync.recent(ctx, platform, folder_id, limit):
+                if row['id'] == after_id:
+                    found = True
+                    break
+                rows.append(row)
+    except BusyWriter as exc:
+        raise ValueError('正在采集，请稍后再试') from exc
+    return dict(ok=True, items=rows, boundary_found=found if after_id else None,
+                limit_reached=len(rows) == limit)
 
 
 def _sync(ctx, args, *, route, stack):
@@ -747,7 +776,7 @@ def _sync(ctx, args, *, route, stack):
             ctx.accounts[name] = dict(logged_in=False, needs_login=True)
             result.update(needs_login=True, interrupted=True, platform=name, message=str(exc))
             return result
-        except (ValueError, sync.PageTimeout) as exc:
+        except (ValueError, sync.PageTimeout, bili_access.RequestBlocked) as exc:
             result.update(interrupted=True, platform=name, message=str(exc))
             return result
         if result['interrupted']:
@@ -807,7 +836,7 @@ def _approve(batch, args, stack):
         except sync.NeedsLogin as exc:
             batch.ctx.accounts[platform] = dict(logged_in=False, needs_login=True)
             result.update(needs_login=True, interrupted=True, platform=platform, message=str(exc))
-        except (ValueError, sync.PageTimeout) as exc:
+        except (ValueError, sync.PageTimeout, bili_access.RequestBlocked) as exc:
             result.update(interrupted=True, platform=platform, message=str(exc))
         if key in result['promoted_ids']:
             result['pending_ids'].remove(key)
@@ -947,6 +976,6 @@ def _refresh(batch, args, stack):
     except sync.NeedsLogin as exc:
         batch.ctx.accounts['bilibili'] = dict(logged_in=False, needs_login=True)
         result.update(needs_login=True, interrupted=True, platform='bilibili', message=str(exc))
-    except (ValueError, sync.PageTimeout) as exc:
+    except (ValueError, sync.PageTimeout, bili_access.RequestBlocked) as exc:
         result.update(interrupted=True, platform='bilibili', message=str(exc))
     return result

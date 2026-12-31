@@ -101,6 +101,19 @@ class DesktopTests(unittest.TestCase):
         params = dict(system_root=str(self.folder), projects=[dict(path=str(self.project))])
         return self.api('setup/init', {**params, **updates})['state']
 
+    def test_checklist_locates_only_registered_works(self):
+        self.init()
+        self.file.write_text("work", encoding="utf8")
+        self.assertEqual(self.rpc("preview",self.ref)["path"],str(self.file))
+        outside = self.base/"Development/Checks/S070.md"
+        outside.parent.mkdir(parents=True)
+        outside.write_text("private",encoding="utf8")
+        for ref, message in [(str(outside), "复制原位置"), (outside.as_uri(),"复制原位置"),
+                             ("Works/moved.md", "移走"), ("../Checks/test.txt","Works")]:
+            reply = self.api("rpc", dict(op="preview",value=dict(pid="1001",ref=ref)),status=400)
+            self.assertIn(message,reply["error"])
+            self.assertNotIn("private",str(reply))
+
     def test_auth_session_one_use_origin_host_and_unauthenticated_reads(self):
         self.assertEqual(self.server.server_address[0], '127.0.0.1')
         health = self.api('health', auth=False)
@@ -594,6 +607,43 @@ class DesktopTests(unittest.TestCase):
         path.write_text(json.dumps(record), encoding='utf8')
         self.assertEqual(self.wake('health')['items'][0]['state'], 'needs_repair')
 
+    def test_transport_status_is_not_a_repair_or_delivery(self):
+        from urllib.error import HTTPError, URLError
+        from paos_desktop_health import _probe, _retained_router
+        from paos_codex_hook_install import selected_groups
+        from paos_activity import child_environment
+        self.init()
+        env = dict(CODEX_THREAD_ID='parent', OPENCODE_SESSION_ID='other', DSH_SESSION_ID='other',
+                   CODEX_APP_TOOLS_PIPE_PATH='pipe', PATH='keep')
+        self.assertEqual(child_environment(source=env),dict(PATH='keep'))
+        self.assertEqual(child_environment('codex',source=env),
+                         dict(PATH='keep',CODEX_THREAD_ID='parent',CODEX_APP_TOOLS_PIPE_PATH='pipe'))
+        target = dict(runtime='opencode',session_id='ses_123',base_url='http://127.0.0.1:4321')
+        for error,status in [(HTTPError('',401,'',{},None),'auth_error'),
+                             (HTTPError('',429,'',{},None),'rate_limited'),
+                             (URLError(TimeoutError()),'timeout'),(TimeoutError(),'timeout'),
+                             (ConnectionRefusedError(),'unknown')]:
+            with patch('runtime_transports.base.request',side_effect=error):
+                self.assertEqual(_probe(target,self.install)[0],status)
+        with patch('paos_desktop_services._run',return_value=dict(staff='S033',subscription=True)) as run:
+            self.assertEqual(_probe(dict(runtime='dot',session_id='S033'),self.install),('reachable',''))
+            self.assertEqual(run.call_args.args[2],['health'])
+            self.assertEqual(_probe(dict(runtime='dot',session_id='S034'),self.install)[0],'unknown')
+        home = Path.home()
+        install=home/'.paos/installation.json'
+        router=home/'System/Core/code/personal-agent-os/scripts/paos_codex_selected_hook.py'
+        router.parent.mkdir(parents=True)
+        router.write_text('runpy.run_path(str(scripts / Path(__file__).name), run_name="__main__")')
+        groups = selected_groups(['test-first','test-second'], install, None, router)
+        hooks = {event:[group] for event,group in groups.items()}
+        with patch('paos_desktop_health.effective_system_root',return_value=home/'System'), \
+                patch('paos_desktop_health._paths',return_value=(None,None)), \
+                patch('paos_desktop_health._settings',return_value=hooks):
+            self.assertTrue(_retained_router(install,{},'test-second'))
+            self.assertFalse(_retained_router(install,{},'not-selected'))
+            router.unlink()
+            self.assertFalse(_retained_router(install,{},'test-second'))
+
     def test_health_never_wakes_then_board_notifies_exactly_once_before_claim(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         self.init()
@@ -615,8 +665,13 @@ class DesktopTests(unittest.TestCase):
 
             def do_GET(self):
                 calls.append(self.path)
-                status = (dict(ok=True, pid=os.getpid(), service=True) if self.path == '/health' else
-                          dict(id='ses_123', directory='test-folder'))
+                if self.path == '/health':
+                    status = dict(ok=self.headers.get('Authorization')=='Bearer '+'isolated-grant'*3,
+                                  pid=os.getpid(), service=True)
+                elif self.path == '/api/session/active':
+                    status = dict(data={'ses_123': dict(type='running')})
+                else:
+                    status = dict(data=dict(id='ses_123', location=dict(directory='test-folder')))
                 body = json.dumps(status).encode()
                 self.send_response(200)
                 self.send_header('Content-Length', str(len(body)))
@@ -645,7 +700,8 @@ class DesktopTests(unittest.TestCase):
         health = self.api('setup/wake', dict(action='health'))
         self.assertEqual([item['state'] for item in health['items']], ['ready','ready'])
         self.assertNotIn('private-value', str(health))
-        self.assertCountEqual(calls, ['/api/session/ses_123', '/health'])
+        self.assertCountEqual(calls, ['/api/session/ses_123', '/api/session/active', '/health'])
+        self.assertCountEqual([item['status'] for item in health['items']], ['busy','reachable'])
         self.assertFalse(messages)
 
         # The original incident was one board comment with a registered

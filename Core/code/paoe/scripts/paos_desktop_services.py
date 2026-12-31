@@ -11,6 +11,7 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from paos_activity import child_environment
 from paos_installation import effective_data_root, load_installation_descriptor
 from paos_local_writer import edit_file
 from paos_plugin_worker import Worker
@@ -52,7 +53,7 @@ def _run(installation, script, arguments, body='', *, private=False):
     entry = [script] if script.parent == SCRIPTS else [
         '-c', "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
               "sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name='__main__')", str(SCRIPTS), script]
-    env = dict(os.environ, PAOS_INSTALLATION_FILE=str(installation))
+    env = dict(child_environment(), PAOS_INSTALLATION_FILE=str(installation))
     env.pop('PAOS_LIBRARY_ROOTS_CONFIG', None)
     result = subprocess.run([PYTHON, '-B', '-X', 'utf8', *entry, *arguments], env=env,
                             input=body, encoding='utf-8', capture_output=True,

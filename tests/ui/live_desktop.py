@@ -97,8 +97,8 @@ def exercise(browser, backend, wake):
     find = page.locator
     def click(name):
         page.get_by_role('button', name=name, exact=True).click()
-    def tab(name):
-        page.get_by_role('tab', name=name, exact=True).click()
+    def tool(name):
+        find('.review-tools').get_by_role('button', name=name, exact=True).click()
 
     work = backend.folder/'我的工作区'
     a, b = backend.folder/'山谷来信', backend.folder/'春季影展'
@@ -164,6 +164,7 @@ def exercise(browser, backend, wake):
             find('.art').first.screenshot(path=backend.skin/'assets/portrait.png',animations='disabled')
             find('.work').get_by_text('对照',exact=True).click()
             expect(find('.md-preview')).to_contain_text('清晨五点半')
+            tool('批注')
             comment = find('.comment textarea')
             comment.fill('请保留环境声的原始素材。')
             position=find('.scene').get_attribute('style')
@@ -182,7 +183,7 @@ def exercise(browser, backend, wake):
             find('.appearance select').select_option('swiss-light')
             expect(find('#app')).to_have_attribute('data-skin','swiss-light')
             expect(find('.art .bongo-desk').first).to_be_attached()
-            tab('快捷编辑')
+            tool('编辑')
             editor = page.get_by_label('编辑原稿')
             draft = original.replace('桥下','桥下和码头')
             editor.fill(draft)
@@ -200,7 +201,7 @@ def exercise(browser, backend, wake):
             click('保存原稿')
             expect(find('.edit-actions .muted')).to_have_text('已保存')
             assert file.read_text(encoding='utf8')==merged
-            tab('对照')
+            tool('对照')
             expect(comment).to_have_value('请保留环境声的原始素材。')
             expect(find('.intent')).to_contain_text('先在桥下收音')
             expect(find('.intent')).not_to_contain_text('尚未关联独立稿')
@@ -292,7 +293,7 @@ def exercise(browser, backend, wake):
         page.locator('.work').get_by_text('对照',exact=True).click()
         expect(page.locator('.md-preview')).to_contain_text('桥下和码头')
         expect(page.locator('.comment')).to_have_count(0)
-        expect(page.get_by_role('tab',name='快捷编辑')).to_have_count(0)
+        expect(page.locator('.review-tools').get_by_role('button',name='编辑')).to_have_count(0)
         shot(page,'live-readonly')
         page.close()
     print('OK: two projects, CLI, added bitmap skin, edit conflict and preservation, Mint, memory, CAT refusal and two silent messages, read-only restart')

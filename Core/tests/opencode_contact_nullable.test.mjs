@@ -69,7 +69,7 @@ test('native execution pairs survive fast endings, interruption and model failur
   assert.equal(new Set(calls.map(args => args[3])).size, 3)
   for (let i = 0; i < calls.length; i += 2) {
     assert.equal(calls[i][2], 'active')
-    assert.deepEqual(calls[i + 1], [target, 'ses_ok', i === 0 ? 'sleeping' : 'ended_error', calls[i][3], 'opencode'])
+    assert.deepEqual(calls[i + 1].slice(0,5), [target, 'ses_ok', i === 0 ? 'sleeping' : 'ended_error', calls[i][3], 'opencode'])
   }
 })
 
@@ -122,4 +122,40 @@ test('a fresh OpenCode input polls Mint independently of the cached frame, tools
   assert.equal(count,4)
   const log=await readFile(join(data,'runtime/opencode-context',target.home,'events.jsonl'),'utf8')
   assert.doesNotMatch(log,/MARKER_/)
+})
+
+test('adapter children inherit only the current host identity', async t => {
+  const {childEnvironment} = await import('../code/paoe/adapters/dsh/paos-core.mjs')
+  const env = {CODEX_THREAD_ID:'parent',CODEX_APP_TOOLS_PIPE_PATH:'pipe',DSH_SESSION_ID:'ds',OPENCODE_SESSION_ID:'oc'}
+  const prior = process.env
+  process.env = {...prior,...env}
+  try {
+    for (const host of ['opencode','dsh']) {
+      const child=childEnvironment(host)
+      assert.equal(child.CODEX_THREAD_ID,undefined)
+      assert.equal(child.CODEX_APP_TOOLS_PIPE_PATH,undefined)
+      assert.equal(child.OPENCODE_SESSION_ID,host==='opencode'?'oc':undefined)
+      assert.equal(child.DSH_SESSION_ID,host==='dsh'?'ds':undefined)
+    }
+    assert.equal(process.env.CODEX_THREAD_ID,'parent')
+  } finally { process.env=prior }
+})
+
+test('presence timeout releases the queue and invalid protocol is not retried', async t => {
+  const {executionPresence}=await import('../code/paoe/adapters/opencode/index.mjs')
+  const errors=[]
+  t.mock.method(console,'error',(...args)=>errors.push(args.at(-1)))
+  const realTimer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(cb,ms)=>realTimer(cb,ms===8000?10:ms))
+  const state={target}
+  const calls=[]
+  const core={presence:async (_,sid,edge,key,host,signal)=>{
+    calls.push(edge)
+    if(edge==='active') await new Promise(()=>{}) // even a hung adapter cannot stall the next edge
+    else throw new SyntaxError('not JSON')
+  }}
+  executionPresence(core,state,'ses_ok','session.execution.started')
+  await executionPresence(core,state,'ses_ok','session.execution.succeeded')
+  assert.deepEqual(calls,['active','sleeping'])
+  assert.deepEqual(errors,['timeout','protocol_error'])
 })

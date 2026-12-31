@@ -7,6 +7,18 @@ export default function register({registerRailView}){
 }
 
 const platforms={bilibili:'B 站',xiaohongshu:'小红书',youtube:'YouTube',web:'网页',local:'本地视频'}
+// Transport errors can contain a local path or a login ticket. Only show
+// the collection service's public diagnostics, never the raw exception.
+const publicHints=new Set([
+  '正在采集，请稍后再试','桌面或命令行正在采集，请等本次完成','正在同步，请等本次完成',
+  '小红书专窗未就绪，请稍后再试','小红书专窗被占用，请关闭专用窗口后重试',
+  '专用窗口没有响应，请回到原窗口后再检查登录','请先安装 Edge 或 Chrome',
+])
+const biliHint=/^B 站(?:登录检查|收藏列表|稍后再看|扫码|内容|媒体)：(?:访问受限|请求过多|需要验证|网络连接失败|响应异常|未登录)(?:（(?:HTTP \d{3}|-\d+)）)?$/u
+function loginError(body,otherwise){
+  return [body?.error,body?.message].find(text=>typeof text==='string'&&
+    (publicHints.has(text)||biliHint.test(text)))||otherwise
+}
 const candidate=item=>item.intake_stage==='candidate'
 const date=value=>value?value.slice(0,10).replaceAll('-','.'):''
 async function render(root,host,selected,session){
@@ -60,7 +72,7 @@ async function render(root,host,selected,session){
   }
   // Only a deliberate login can arm one return. Focus and visibility
   // often arrive together, and either may precede the launch response.
-  let launching=false,waitingForReturn=false,returned=false,accountNote=''
+  let inconclusive=false,launching=false,waitingForReturn=false,returned=false,accountNote=''
   const doc=root.ownerDocument
   if(!readonly){
     doc.defaultView.addEventListener('focus',onReturn,{signal:host.signal})
@@ -81,13 +93,15 @@ async function render(root,host,selected,session){
       const opened=await post('login',{platform:'xiaohongshu'})
       if(!opened.launched){
         waitingForReturn=false
-        accountNote=opened.message||'未能打开专用窗口。已有窗口可直接检查登录。'
-      }else if(!known){
+        accountNote=loginError(opened,'未打开专窗，请稍后重试。')
+      }else if(known){
+        accountNote='小红书专窗已打开。'
+      }else{
         accountNote='在专用窗口完成登录，返回这里会自动检查一次。'
       }
     }catch(error){
       waitingForReturn=false
-      accountNote=error.detail?.message||'未能打开专用窗口。已有窗口可直接检查登录。'
+      accountNote=loginError(error.detail,'未能打开小红书专窗，请稍后重试。')
     }finally{launching=false}
     if(host.signal.aborted)return
     if(returned&&waitingForReturn&&!doc.hidden)return checkLogin()
@@ -99,13 +113,14 @@ async function render(root,host,selected,session){
     // A pending confirmation belongs to this plugin instance. A newly
     // mounted view can observe the answer without posting a second check.
     session.check=post('xiaohongshu/confirm',{}).then(result=>{
+      if(result.confirmed===false)return result
       if(result.logged_in||result.needs_login){
         session.last={logged_in:result.logged_in,needs_login:result.needs_login}
       }
       return result
     },err=>{
       // The desktop returns busy as a 400 with a reason. Preserve the last confirmed state.
-      return {message:err.status===400?err.message:err.detail?.message||'暂时无法检查登录，请稍后重试。'}
+      return {message:loginError(err.detail,'暂时无法检查登录，请稍后重试。')}
     })
       .finally(()=>{session.check=null})
     showChannels()
@@ -114,8 +129,10 @@ async function render(root,host,selected,session){
   async function showResult(check){
     const result=await check
     if(host.signal.aborted)return
-    if(result.logged_in||result.needs_login)data.accounts.xiaohongshu=session.last
-    accountNote=result.logged_in?'':result.message||'还未确认登录，请在专用窗口查看。'
+    inconclusive=result.confirmed===false
+    if(!inconclusive&&(result.logged_in||result.needs_login))data.accounts.xiaohongshu=session.last
+    accountNote=inconclusive?'本次未确认，请在专窗查看「我」或完成安全验证后再检查。':
+      result.logged_in?'':result.message||'还未确认登录，请在专用窗口查看。'
     showChannels()
   }
   await load()
@@ -151,10 +168,10 @@ async function render(root,host,selected,session){
       // A rejected session must take precedence even if the file remains.
       const expired=account.needs_login
       const ready=!expired&&(account.logged_in||(b&&account.has_saved_login))
-      const state=expired?(b?'需要重新登录':'登录未确认'):account.logged_in?((b&&account.user)||'已登录'):
-        ready?'可直接同步':'登录待确认'
+      const state=expired?(b?'需要重新登录':'登录未确认'):account.logged_in?(b&&account.user?'已登录 · '+account.user:'已登录'):
+        ready?'已登录 · 本机记录':'登录待确认'
       row.append(el('h2','',platforms[platform]))
-      const status=el('span',ready?'muted':'account-attention',state)
+      const status=el('span',ready?'muted':'account-attention',!b&&inconclusive&&ready?'上次检查已登录':state)
       status.setAttribute('role','status')
       row.append(status)
       const count=account.selected_folders?.length||0
@@ -250,7 +267,8 @@ async function render(root,host,selected,session){
       }catch(e){
         failure=e
         feedback.classList.add('attention')
-        feedback.textContent=(promoting?'归档':platforms[platform]+'同步')+'中断 · '+e.message
+        feedback.textContent=(promoting?'归档':platforms[platform]+'同步')+'中断 · '+
+          (platform==='bilibili'&&!promoting?loginError(e.detail,'请稍后再试。'):e.message)
       }
       if(host.signal.aborted)return
       try{
@@ -305,7 +323,7 @@ async function render(root,host,selected,session){
       const title=el('strong','',item.title)
       title.title=item.title
       copy.append(title,el('span','muted',byline(item)))
-      const uses=item.suggested_uses.map(u=>u.label)
+      const uses=candidate(item)?[]:item.suggested_uses.map(u=>u.label)
       const info=el('div','tags')
       if(uses.length){
         const suggestion=el('span','asset-target clip','可能用于 '+uses[0]+(uses.length>1?' +'+(uses.length-1):''))
@@ -437,8 +455,12 @@ async function render(root,host,selected,session){
     }
     if(item.platform==='local')body.append(el('p','path','视频原件　'+item.original_ref))
     if(item.suggested_uses.length){
-      body.append(el('h3','','可能的用途'))
-      for(const use of item.suggested_uses)body.append(el('p','',use.label+' · '+use.reason))
+      const uses=candidate(item)?el('details'):body
+      if(uses!==body){
+        uses.append(el('summary','','查看可能的用途'))
+        body.append(uses)
+      }else body.append(el('h3','','可能的用途'))
+      for(const use of item.suggested_uses)uses.append(el('p','',use.label+' · '+use.reason))
     }
     body.append(location)
     const images=derived.filter(file=>/^derived\/images\/[^/]+\.(?:png|webp|jpe?g)$/i.test(file))
@@ -488,12 +510,12 @@ async function render(root,host,selected,session){
     dialog.onclose=()=>dialog.remove()
     page.append(dialog)
     dialog.showModal()
-    async function prepare(request){
+    async function prepare(request,diagnose){
       try{
         const result=await host.loading(content,request,2)
         return dialog.open?result:null
       }catch(e){
-        if(dialog.open)error.textContent=e.message
+        if(dialog.open)error.textContent=diagnose?diagnose(e):e.message
         return null
       }
     }
@@ -563,9 +585,8 @@ async function render(root,host,selected,session){
         current=login_id
         deadline=setTimeout(expire,Math.min(expires_in,180)*1000)
         tick=setTimeout(check,2000)
-      }catch{
-        // Never echo login request details or tickets in a diagnostic.
-        if(open())pause('二维码获取失败，请检查连接后重试。')
+      }catch(e){
+        if(open())pause(loginError(e.detail,'二维码获取失败，请检查连接后重试。'))
       }
     }
     async function check(){
@@ -574,8 +595,8 @@ async function render(root,host,selected,session){
       let response
       try{
         response=await post('bilibili/qr/poll',{login_id:id})
-      }catch{
-        if(open()&&current===id)pause('登录状态查询中断，请刷新二维码。')
+      }catch(e){
+        if(open()&&current===id)pause(loginError(e.detail,'登录状态查询中断，请刷新二维码。'))
         return
       }
       // A late response cannot confirm a replacement code or restart a closed dialog.
@@ -600,12 +621,12 @@ async function render(root,host,selected,session){
   }
   async function folders(syncAfter=false){
     const {content,confirm,dialog,prepare}=popup('选择 B 站收藏夹')
-    const result=await prepare(fetchPlugin('bilibili/folders'))
+    const result=await prepare(fetchPlugin('bilibili/folders'),e=>loginError(e.detail,'无法读取收藏夹，请稍后重试。'))
     if(!result)return
     if(result.needs_login||!result.folders.length){
       content.append(el('p','muted',result.message||'没有可选的收藏夹。'))
       if(result.needs_login){
-        // Dismissing the chooser must not leave a stale "可直接同步" behind it.
+        // Dismissing the chooser must not leave a stale login label behind it.
         data.accounts.bilibili.needs_login=true
         showChannels()
         content.append(button('扫码登录 B 站',()=>{
@@ -682,7 +703,7 @@ async function render(root,host,selected,session){
     }
     const row=el('label','check'),route=el('input')
     route.type='checkbox'
-    row.append(route,'同时放进瓜皮的建议列表')
+    row.append(route,'同时加入建议列表')
     content.append(row)
     confirm('保存到收藏',async()=>{
       if(!input.reportValidity())return

@@ -12,6 +12,7 @@ import sys
 from uuid import uuid4
 
 from codex_login_check import inspect_owner
+from paos_activity import child_environment
 from paos_installation import effective_data_root, load_installation_descriptor, resolve_installation_path
 from paos_local_writer import edit_file
 from wakeup_native.codex_app_tools import CodexDesktop
@@ -84,7 +85,7 @@ def launch_once(owner, session):
                     [sys.executable, "-B", "-X", "utf8", __file__, owner, key],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
-                    env=dict(os.environ, CODEX_THREAD_ID=session, PAOS_INSTALLATION_FILE=str(path)),
+                    env=dict(child_environment('codex'), CODEX_THREAD_ID=session, PAOS_INSTALLATION_FILE=str(path)),
                 )
             except OSError:
                 journal.unlink()
