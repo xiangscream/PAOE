@@ -3,9 +3,19 @@ import { appendFile, mkdir, readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 
 // Invoke Python directly on Windows as well. All CLI parameters remain separate arguments.
-function callPython(executable, args, signal, event) {
+export function childEnvironment(runtime) {
+  const env = { ...process.env }
+  delete env.CODEX_THREAD_ID
+  delete env.CODEX_APP_TOOLS_PIPE_PATH
+  if (runtime !== 'dsh') delete env.DSH_SESSION_ID
+  if (runtime !== 'opencode') delete env.OPENCODE_SESSION_ID
+  return env
+}
+
+function callPython(executable, args, signal, event, runtime) {
+  signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { windowsHide: true, stdio: [event ? 'pipe' : 'ignore', 'pipe', 'pipe'], signal })
+    const child = spawn(executable, args, { env: childEnvironment(runtime), windowsHide: true, stdio: [event ? 'pipe' : 'ignore', 'pipe', 'pipe'], signal })
     if (event) {
       child.stdin.on('error', reject)
       child.stdin.end(JSON.stringify(event))
@@ -33,7 +43,8 @@ function callPython(executable, args, signal, event) {
 }
 
 export class PaosCore {
-  constructor(config) {
+  constructor(config, runtime = 'dsh') {
+    this.runtime = runtime
     if (!config.installation || !isAbsolute(config.installation)) throw new Error('PAOE installation descriptor required')
     this.config = config
   }
@@ -55,7 +66,7 @@ export class PaosCore {
       ? join(plugin, 'python', 'python.exe') : 'python')
     return callPython(python, [
       '-X', 'utf8', '-B', join(source_root, 'scripts', script), ...args,
-    ], signal, event)
+    ], signal, event, this.runtime)
   }
 
   cli(args, signal) {
@@ -77,12 +88,12 @@ export class PaosCore {
   }
 
   // Mint allocates the generation. Never substitute the host turn number.
-  async presence(target, session, state, turnId, runtime = 'dsh') {
+  async presence(target, session, state, turnId, runtime = 'dsh', signal) {
     const args = ['mint', 'presence', target.home, '--runtime', runtime, '--session', session,
       '--state', state, '--turn-id', turnId]
-    const row = await this.cli(args)
+    const row = await this.cli(args, signal)
     if (row.session !== session || row.state !== state || !Number.isInteger(row.generation)) {
-      throw new Error('Invalid Mint presence receipt')
+      throw Object.assign(new Error('Invalid Mint presence receipt'), { code: 'protocol_error' })
     }
     return row.generation
   }

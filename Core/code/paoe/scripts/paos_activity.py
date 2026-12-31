@@ -206,11 +206,24 @@ def context_input(installation, event):
         return _log_input(files, owner, session, mid)
 
 
+SESSION_KEYS = (('codex', 'CODEX_THREAD_ID'), ('opencode', 'OPENCODE_SESSION_ID'), ('dsh', 'DSH_SESSION_ID'))
+
+
+def child_environment(runtime=None, *, source=None):
+    """A background worker has no interactive identity. A host retains only its own."""
+    env = dict(os.environ if source is None else source)
+    for host, key in SESSION_KEYS:
+        if host != runtime:
+            env.pop(key, None)
+    if runtime != 'codex':
+        env.pop('CODEX_APP_TOOLS_PIPE_PATH', None)
+    return env
+
+
 def focus_ticket(installation):
     """Pin the input before a task edit; a delayed finish cannot claim new input."""
     from paos_installation import load_installation_descriptor, effective_data_root
-    signals = [(host, os.environ[key]) for host, key in (
-        ('codex', 'CODEX_THREAD_ID'), ('opencode', 'OPENCODE_SESSION_ID'), ('dsh', 'DSH_SESSION_ID'))
+    signals = [(host, os.environ[key]) for host, key in SESSION_KEYS
         if os.environ.get(key)]
     if len(signals) != 1:
         return None

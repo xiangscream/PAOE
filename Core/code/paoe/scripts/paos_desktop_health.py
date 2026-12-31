@@ -9,11 +9,14 @@ from http.client import HTTPException
 import json
 from pathlib import Path
 import re
+import shlex
+import subprocess
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 from paos_agents_common import inspect_target, source_block, update_target
-from paos_codex_enroll import hook_health
-from paos_codex_hook_install import replace_checked
+from paos_codex_enroll import hook_health, _paths, _settings, _installed
+from paos_codex_hook_install import replace_checked, selected_groups
 from paos_contact import _codex_receiver_view, _dsh_receiver_view, load_native_targets
 from paos_data_paths import contact_store_path
 from paos_desktop_setup import records
@@ -22,14 +25,42 @@ from paos_local_writer import edit_file
 from paos_setup import launcher_bytes
 from paos_wake_delivery import target_for_home
 from paos_wake_setup import SCRIPTS, local_file, local_origin, station
-from runtime_transports import base, opencode
+from runtime_transports import base, opencode, dsh, dot
 
 
-def _receiver(target):
-    """Use only the local, read-only identity endpoint of the selected transport."""
+def _http_error(code):
+    if code in (401, 403):
+        return 'auth_error', '原接收端拒绝授权，请核对原授权'
+    if code == 429:
+        return 'rate_limited', '接收端限流，请稍后检查'
+    if code in (408, 504):
+        return 'timeout', '接收端超时，请稍后检查'
+    return 'unknown', f'接收端返回 HTTP {code}'
+
+
+def _dot(installation, session):
+    # The bridge owns cloud credentials. Never issue a reminder as a probe.
+    from paos_desktop_services import _run
+    path = dot.adapter_path(installation).with_name('configure.py')
+    result = _run(installation, path, ['health'], private=True)
+    if result.get('code'):
+        return _http_error(result['code'])
+    if result.get('timeout'):
+        return 'timeout', 'Dot 云桥查询超时'
+    if result.get('staff') != session:
+        return 'unknown', 'Dot 云桥登记与目标工位不符'
+    if result.get('subscription') is not True:
+        return 'unknown', 'Dot 云桥尚未确认订阅'
+    return 'reachable', ''
+
+
+def _receiver(target, installation):
+    """Return transport evidence independently of any local maintenance action."""
     driver, session = target['runtime'], target['session_id']
     auth = token = None
     expected_pid = None
+    if driver == 'dot':
+        return _dot(installation, session)
     if driver == 'opencode':
         address = local_origin(target['base_url'])
         if target.get('api_version') == 2:
@@ -38,48 +69,109 @@ def _receiver(target):
         elif target.get('api_version', 1) == 1:
             path = '/session/' + quote(session, safe='')
         else:
-            return '请核对已绑定的 OpenCode 版本'
+            return 'unknown', '请核对已绑定的 OpenCode 版本'
     elif driver == 'dsh':
         local_file(target['receiver_file'])
         state = _dsh_receiver_view(target)
         if not state['prepared']:
-            return '请从原 DSH 客户端核对接收插件'
+            return 'unknown', '请从原 DSH 客户端核对接收插件'
         expected_pid = state['pid']
-        address, path = local_origin(state['url']), '/health'
+        address, token = dsh.read_config(target)
+        path = '/health'
     elif driver in ('antigravity', 'codex'):
         if driver == 'codex':
             runtime = local_file(target['extension']['receiver_runtime_file'])
             state = _codex_receiver_view(target)
             if not state['prepared']:
-                return '请在原 Codex 会话恢复接收，保留原绑定'
+                return 'unknown', '请在原 Codex 会话恢复接收，保留原绑定'
             expected_pid = state['pid']
         else:
             runtime = local_file(target['runtime_file'])
         record = json.loads(runtime.read_bytes())
         if driver == 'antigravity' and record.get('targets') != [session]:
-            return 'Antigravity 接收器与原会话不符'
+            return 'unknown', 'Antigravity 接收器与原会话不符'
         if driver == 'codex' and record.get('session_id') != session:
-            return 'Codex 接收器与原会话不符'
+            return 'unknown', 'Codex 接收器与原会话不符'
         address, path, token = local_origin(record['endpoint']), '/status', record['token']
         if not isinstance(token, str) or not token:
-            return '请从原客户端重建接收入口'
+            return 'auth_error', '请从原客户端核对接收授权'
     else:
-        return '请从该客户端核对原生接收状态'
+        return 'unknown', '请从该客户端核对原生接收状态'
     reply, code = base.request({'timeout_seconds': 1.5}, address, 'GET', path,
                                token=token, authorization=auth)
-    if code != 200 or not isinstance(reply, dict):
-        return '原客户端未返回接收状态'
+    if code != 200:
+        return _http_error(code)
+    if not isinstance(reply, dict):
+        return 'unknown', '原客户端未返回接收状态'
     if expected_pid is not None and reply.get('pid') != expected_pid:
-        return '接收进程已变化，请从原会话确认'
+        return 'unknown', '接收进程已变化，请从原会话确认'
     if driver == 'dsh':
         if reply.get('ok') is not True or reply.get('service') is not True:
-            return 'DSH 接收插件尚未就绪'
+            return 'unknown', 'DSH 接收插件尚未就绪'
     elif driver == 'opencode':
-        if reply.get('id') != session or not str(reply.get('directory') or '').strip():
-            return 'OpenCode 原会话或工作目录不符'
+        v2 = target.get('api_version') == 2
+        row = reply.get('data') if v2 else reply
+        if not isinstance(row, dict) or row.get('id') != session:
+            return 'unknown', 'OpenCode 原会话不符'
+        location = row.get('location') if v2 else row
+        directory = location.get('directory') if isinstance(location, dict) else None
+        if not isinstance(directory, str) or not directory.strip():
+            return 'unknown', 'OpenCode 工作目录未确认'
+        if v2:
+            active, code = base.request({'timeout_seconds': 1.5}, address, 'GET',
+                                        '/api/session/active', authorization=auth)
+            if code != 200:
+                return _http_error(code)
+            states = active.get('data') if isinstance(active, dict) else None
+            current = states.get(session, {'type':'idle'}) if isinstance(states, dict) else None
+            if not isinstance(current, dict) or current.get('type') not in ('running','idle'):
+                return 'unknown', 'OpenCode 执行状态未确认'
+            return ('busy' if current['type']=='running' else 'idle'), ''
     elif reply.get('session_id') != session or reply.get('stopped'):
-        return '接收器已停止或原会话不符'
-    return ''
+        return 'unknown', '接收器已停止或原会话不符'
+    return 'reachable', ''
+
+
+def _probe(target, installation):
+    try:
+        return _receiver(target, installation)
+    except HTTPError as exc:
+        exc.close()
+        return _http_error(exc.code)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return 'timeout', '检查超时，请稍后重试'
+    except URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            return 'timeout', '检查超时，请稍后重试'
+        return 'unknown', '无法连接原客户端'
+    except (OSError, HTTPException, ValueError, KeyError, base.InjectionError):
+        return 'unknown', '本机原接收器未能核实，请检查原客户端和接收配置'
+
+
+def _retained_router(installation, cfg, session):
+    """Recognize the original installed forwarder without executing or trusting it."""
+    if installation != Path.home()/'.paos/installation.json':
+        return False
+    router = effective_system_root(cfg)/'Core/code/personal-agent-os/scripts/paos_codex_selected_hook.py'
+    if not router.is_file() or router.resolve()!=router:
+        return False
+    source = router.read_text('utf-8-sig')
+    if 'runpy.run_path(str(scripts / Path(__file__).name)' not in source:
+        return False
+    current = _settings(_paths(installation)[0])
+    for group in current.get('UserPromptSubmit', []):
+        for hook in group.get('hooks', []):
+            command = hook.get('command', '')
+            if router.name not in command:
+                continue
+            parts = [arg.strip('"') for arg in shlex.split(command, posix=False)]
+            sessions = [v for k,v in zip(parts,parts[1:]) if k == '--session']
+            if session not in sessions or not Path(parts[0]).is_file():
+                continue
+            url = parts[-1] if parts[-2]=='--cat-url' else None
+            if _installed(current, selected_groups(sessions, installation, url, router, python=parts[0])):
+                return True
+    return False
 
 
 def _launcher(installation):
@@ -128,7 +220,7 @@ def _maintenance(installation, project, root, target):
         if result.status == 'stale':
             actions['更新未被手改的 AGENTS 公共区'] = partial(update_target, result, common)
     reason = ''
-    if target['runtime'] == 'codex':
+    if target['runtime'] == 'codex' and not _retained_router(installation, cfg, target['session_id']):
         reason, packet = hook_health(installation, target['session_id'])
         if packet:
             actions['恢复原接收 Hook，按客户端提示审阅'] = partial(_restore_hook, installation, packet)
@@ -141,7 +233,7 @@ def _stopped(target):
 
 def _inspect(installation, row, who, target, *, repair):
     project = row['id']
-    item = dict(project_id=project, home=who, driver='', state='unbound', reason='尚未绑定', stopped=False,
+    item = dict(project_id=project, home=who, driver='', status='unknown', state='unbound', reason='尚未绑定', stopped=False,
                 auto_repairable=False)
     if not target:
         return item, []
@@ -161,14 +253,12 @@ def _inspect(installation, row, who, target, *, repair):
                 restore()
         result, _ = _inspect(installation, row, who, target, repair=False)
         return result, list(actions)
-    try:
-        issue = _receiver(target)
-    except (OSError, HTTPException, ValueError, KeyError, base.InjectionError):
-        issue = '本机原接收器未能核实，请检查原客户端和接收配置'
+    item['status'], issue = _probe(target, installation)
     item['auto_repairable'] = bool(actions)
-    item['reason'] = next(iter(actions), '') or issue or reason
+    item['reason'] = issue or reason or next(iter(actions), '')
     if not item['reason']:
-        item.update(state='ready', reason='接收端已就绪，未发消息')
+        label = '云桥已订阅' if item['driver']=='dot' else '接收端已就绪'
+        item.update(state='ready', reason=label+'，未发消息')
     return item, []
 
 
@@ -193,7 +283,7 @@ def inspect_homes(installation, request, *, repair=False):
                 if repair:
                     raise
                 item = dict(project_id=row['id'], home=who, driver=(target or {}).get('runtime', ''),
-                            state='needs_repair', reason='请核对本机入口和绑定资料', stopped=False, auto_repairable=False)
+                            state='needs_repair', status='unknown', reason='请核对本机入口和绑定资料', stopped=False, auto_repairable=False)
                 changes = []
             items.append(item)
             repaired.extend(changes)

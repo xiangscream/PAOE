@@ -74,6 +74,19 @@ def main() -> None:
         result = dict(
             configured=bool(saved), site_url=saved.get("site_url", ""), staff=saved.get("staff", "")
         )
+    elif action == "health":
+        from urllib.error import HTTPError, URLError
+        saved = config(install)
+        try:
+            answer = client(saved, timeout=4)("/relay/status", {})
+            result = dict(staff=saved["staff"], subscription=answer.get("subscribed"))
+        except HTTPError as exc:
+            exc.close()
+            result = dict(code=exc.code)
+        except (TimeoutError, URLError) as exc:
+            if isinstance(exc, URLError) and not isinstance(exc.reason, TimeoutError):
+                raise
+            result = dict(timeout=True)
     elif action == "check":
         answer = client(config(install))("/relay/status", {})
         result = dict(connected=True, subscription=answer.get("subscribed"))

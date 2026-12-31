@@ -62,6 +62,28 @@ async function readFrame(core, state, signal) {
   return { task: phase.task_id, locals, roles, text }
 }
 
+// Bound each queued edge separately. Aborting the actual CLI also prevents
+// a late child from overwriting the state of a subsequent execution.
+async function reportPresence(core, target, sessionID, presence, key) {
+  const controller = new AbortController()
+  let timeout
+  const deadline = new Promise((_,reject) => {
+    timeout = setTimeout(() => {
+      controller.abort()
+      reject(controller.signal.reason)
+    },8000)
+  })
+  try {
+    await Promise.race([core.presence(target, sessionID, presence, key, 'opencode', controller.signal), deadline])
+  } catch (error) {
+    const kind = controller.signal.aborted ? 'timeout'
+      : error instanceof SyntaxError || error.code === 'protocol_error' ? 'protocol_error' : 'unavailable'
+    console.error('PAOE OpenCode presence:', target.home, kind)
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 // An execution may fail before the first model request. Pair its edges
 // independently of CAT and task status. A fast end must await its own start.
 export function executionPresence(core, state, sessionID, type) {
@@ -75,13 +97,12 @@ export function executionPresence(core, state, sessionID, type) {
   const presence = start ? 'active'
     : type === 'session.execution.succeeded' ? 'sleeping' : 'ended_error'
   state.pendingPresence = (state.pendingPresence ?? Promise.resolve())
-    .then(() => core.presence(state.target, sessionID, presence, key, 'opencode'))
-    .catch(error => console.error('PAOE OpenCode presence:', state.target.home, error.message))
+    .then(() => reportPresence(core, state.target, sessionID, presence, key))
   return state.pendingPresence
 }
 
 async function install(ctx, options) {
-  const core = new PaosCore(options)
+  const core = new PaosCore(options, 'opencode')
   const selected = new Map()
   for (const [sessionID, target] of Object.entries(options.sessions ?? {})) {
     if (!sessionID.startsWith('ses_') || !target.project || !/^S\d{3}$/.test(target.home)) {

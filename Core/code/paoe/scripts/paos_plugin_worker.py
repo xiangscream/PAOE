@@ -25,6 +25,7 @@ from typing import Iterator
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from paos_activity import child_environment
 from paos_content_watch_win32 import api, close_event, set_event, INFINITE
 from paos_installation import effective_data_root, load_installation_descriptor
 
@@ -108,7 +109,7 @@ class Worker:
             "--installation-file",
             str(self.installation),
         ]
-        env = dict(os.environ, PAOS_INSTALLATION_FILE=str(self.installation))
+        env = dict(child_environment(), PAOS_INSTALLATION_FILE=str(self.installation))
         env.pop("PAOS_LIBRARY_ROOTS_CONFIG", None)
         with log.open("wb") as diagnostics:
             proc = subprocess.Popen(

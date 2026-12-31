@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from codex_receiver_session_start import registered_target, prepare_current, observe_hook_entry, hook_notice
+from paos_activity import child_environment
 from paos_installation import load_installation_descriptor, resolve_installation_path, InstallationProblem
 from paos_attention_service import AttentionServiceProblem
 from paos_home import HomeProblem
@@ -35,7 +36,7 @@ def call_context(installation: Path, args: list[str]) -> dict:
         [sys.executable, '-X', 'utf8', str(SCRIPTS / 'paos.py'),
          '--installation-file', str(installation), '--json', 'context', *args],
         stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', timeout=8,
-        env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, check=False,
+        env={**child_environment('codex'), 'PYTHONIOENCODING': 'utf-8'}, check=False,
     )
     if not result.stdout and result.stderr:
         raise HookProblem(result.stderr.strip())

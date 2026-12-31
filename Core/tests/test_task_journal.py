@@ -42,6 +42,26 @@ class Journal(unittest.TestCase):
         self.assertFalse(doc['current']['waiting'])
         self.assertEqual(doc['current']['context_refs'], ['task:T2'])
 
+    def test_focus_releases_only_a_preserved_wait_mirror(self):
+        from paos_todo import fingerprint_todo
+        self.start()
+        self.start()
+        doc = read_todo(self.path)
+        doc['tasks'][0].update(state='waiting', waiting='等送审')
+        doc['current'].update(context_refs=[], waiting='唯一线索')
+        write_todo(self.path, doc, expected_fingerprint=fingerprint_todo(self.path))
+        before = self.path.read_bytes()
+        self.call('update', B, 'T2', '--focus', '--plan', '下一步', ok=False)
+        self.assertEqual(before,self.path.read_bytes())
+        doc['current']['waiting']='等送审'
+        write_todo(self.path, doc, expected_fingerprint=fingerprint_todo(self.path))
+        self.call('update', B, 'T2', '--focus', '--plan', '下一步')
+        doc = read_todo(self.path)
+        self.assertEqual(doc['current']['context_refs'],['task:T2'])
+        self.assertEqual(doc['current']['next_action'],'下一步')
+        self.assertFalse(doc['current']['waiting'])
+        self.assertEqual([t['waiting'] for t in doc['tasks']],['等送审',''])
+
     def test_new_cannot_guess_which_task_owns_a_wait(self):
         from paos_todo import fingerprint_todo
         self.start()

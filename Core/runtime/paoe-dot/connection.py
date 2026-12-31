@@ -100,7 +100,7 @@ def bridge_proxy(host):
     return ProxyHandler(proxies)
 
 
-def client(settings: dict):
+def client(settings: dict, *, timeout=25):
     """Use one authenticated HTTPS API; never attach its credentials to a redirect."""
     url = settings["site_url"].rstrip("/")
     if urlsplit(url).scheme != "https":
@@ -119,7 +119,7 @@ def client(settings: dict):
         req = Request(
             url + path, data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers
         )
-        with opener.open(req, timeout=25) as response:
+        with opener.open(req, timeout=timeout) as response:
             if response.headers.get_content_type() != "application/json":
                 raise RuntimeError("站点返回了登录页，请核对站点访问权限")
             return json.load(response)

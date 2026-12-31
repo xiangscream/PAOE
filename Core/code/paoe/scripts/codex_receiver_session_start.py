@@ -13,6 +13,7 @@ import sys
 from contextlib import nullcontext
 from uuid import uuid4
 
+from paos_activity import child_environment
 from paos_attention_service import AttentionServiceProblem, _registry_projects_root
 from paos_contact import load_native_targets
 from paos_local_writer import edit_file
@@ -140,7 +141,7 @@ def prepare_current(*, observe_input=False, event=None, update=False, installati
         return "receiver_prepare_skipped: registered_receiver_locators_not_absolute"
     if stop.exists():
         return "receiver_prepare_skipped: original_STOP_present"
-    receiver_environment = dict(os.environ if receiver_environment is None else receiver_environment)
+    receiver_environment = child_environment('codex', source=receiver_environment)
     try:
         transport_file = publish_current(descriptor, receiver_environment)
     except TransportProblem as exc:
