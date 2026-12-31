@@ -33,7 +33,7 @@ class DesktopCase(unittest.TestCase):
         p.set_default_timeout(4000)
         self.find=p.locator
         self.click=lambda label:p.get_by_role('button',name=label,exact=True).click()
-        self.tab=lambda label:p.get_by_role('tab',name=label,exact=True).click()
+        self.tool=lambda label:self.find('.review-tools').get_by_role('button',name=label,exact=True).click()
 
     def forbid(self,route):
         self.issues.append('external request '+route.request.url)
@@ -59,7 +59,7 @@ class DesktopCase(unittest.TestCase):
     def work(self):
         self.find('.work').filter(has_text='山谷来信').get_by_text('对照',exact=True).click()
         expect(self.find('.story')).to_contain_text('挪到清晨')
-        expect(self.find('.comment')).to_be_visible()
+        expect(self.find('.comment')).to_be_hidden()
 
 
 class DesktopTests(DesktopCase):
@@ -179,7 +179,7 @@ class DesktopTests(DesktopCase):
                       '<!-- 行内代码 -->','<!-- 缩进示例 -->','<!-- 未闭合','<b>纯文字</b>'):
             expect(preview).to_contain_text(value)
         expect(preview.locator('b')).to_have_count(0)
-        self.tab('快捷编辑')
+        self.tool('编辑')
         expect(self.page.get_by_label('编辑原稿')).to_have_value(source)
         self.assertFalse(self.demo.mutations)
 
@@ -193,21 +193,22 @@ class DesktopTests(DesktopCase):
         expect(self.find('.md-preview table tr')).to_have_count(4)
         expect(self.find('.md-preview input:checked')).to_have_count(1)
         expect(self.find('.collaborators')).to_have_text('S001 活跃中')
+        self.tool('批注')
         self.find('.audience input').first.check()
         comment=self.find('.comment textarea')
         comment.fill('请保留桥下的环境声。')
         self.shot('split-drawer')
-        self.tab('快捷编辑')
+        self.tool('编辑')
         edited=NOTES.replace('录桥下','录桥下和沿岸')
         field=p.get_by_label('编辑原稿')
         field.fill(edited)
         self.demo.text=LATEST
         self.demo.notify('file_changed',dict(pid=PROJECT,ref=WORK))
         expect(self.find('.warning')).to_be_visible()
-        self.tab('对照')
+        self.tool('对照')
         expect(comment).to_have_value('请保留桥下的环境声。')
         self.shot('split-drawer-stale')
-        self.tab('快捷编辑')
+        self.tool('编辑')
         self.click('保存原稿')
         expect(self.find('.edit-disk pre')).to_contain_text('07:35')
         expect(field).to_have_value(edited)
@@ -218,7 +219,7 @@ class DesktopTests(DesktopCase):
         self.click('关闭')
         self.work()
         expect(comment).to_have_value('请保留桥下的环境声。')
-        self.tab('快捷编辑')
+        self.tool('编辑')
         expect(field).to_have_value(edited)
         expect(self.find('.edit-disk pre')).to_be_visible()
         self.click('已核对，保留左侧修改')
@@ -228,28 +229,30 @@ class DesktopTests(DesktopCase):
         expect(self.find('.edit-actions .muted')).to_have_text('已保存')
         self.assertEqual(self.demo.mutations[-1]['base_sha256'],digest(LATEST))
         self.assertEqual(self.demo.text,merged)
-        self.tab('阅读')
+        self.tool('编辑')
         expect(self.find('.md-preview')).to_contain_text('桥下和沿岸')
-        self.tab('批注与回执')
+        self.tool('批注')
         self.click('发给 1 人')
         expect(self.find('.comment .line')).to_contain_text('已入箱')
-        self.tab('对照')
-        self.tab('批注与回执')
+        self.tool('对照')
+        self.tool('批注')
         self.click('查看回执')
         expect(self.find('.receipts')).to_contain_text('已入箱')
         self.assertEqual(len(self.demo.comments),1)
         self.assertEqual(self.demo.comments[0]['to'],['S001'])
         self.shot('receipt')
+        original_width=self.find('.panel').bounding_box()['width']
         bar=self.find('.gutter').bounding_box()
         p.mouse.move(bar['x']+2,bar['y']+150)
         p.mouse.down()
         p.mouse.move(bar['x']+152,bar['y']+150)
         p.mouse.up()
-        self.assertLess(self.find('.panel').bounding_box()['width'],690)
+        self.assertAlmostEqual(self.find('.panel').bounding_box()['width'],original_width-150,delta=5)
 
     def test_return_and_reconnect(self):
         self.start()
         self.work()
+        self.tool('批注')
         comment=self.find('.comment textarea')
         comment.fill('先留这句，稍后再发。')
         self.click('查看路线')
@@ -260,7 +263,7 @@ class DesktopTests(DesktopCase):
         self.click('原稿已更新 · 点击刷新')
         expect(self.find('.md-preview')).to_contain_text('07:35')
         expect(comment).to_have_value('先留这句，稍后再发。')
-        self.tab('快捷编辑')
+        self.tool('编辑')
         field=self.page.get_by_label('编辑原稿')
         original=LATEST+'本地草稿。\n'
         field.fill(original)
@@ -278,9 +281,9 @@ class DesktopTests(DesktopCase):
         self.page.once('dialog',lambda d:d.accept())
         self.click('采用右侧原稿')
         expect(field).to_have_value(self.demo.text)
-        self.tab('阅读')
+        self.tool('编辑')
         expect(self.find('.md-preview')).to_contain_text('08:50')
-        self.tab('对照')
+        self.tool('对照')
         expect(comment).to_have_value('先留这句，稍后再发。')
         self.assertFalse(self.demo.mutations or self.demo.comments)
 
@@ -493,7 +496,7 @@ class DesktopTests(DesktopCase):
             self.click('任务清单')
             self.shot('list-'+str(width))
             self.find('.task-row').first.click()
-            self.tab('对照')
+            self.tool('对照')
             expect(self.find('.story')).to_contain_text('挪到清晨')
             self.shot('compare-'+str(width))
             if width<=960:
@@ -576,7 +579,7 @@ class DesktopTests(DesktopCase):
         self.find('.work').first.get_by_text('对照').click()
         expect(self.find('.md-preview')).to_be_visible()
         expect(self.find('.comment')).to_have_count(0)
-        expect(self.page.get_by_role('tab',name='快捷编辑')).to_have_count(0)
+        expect(self.find('.review-tools').get_by_role('button',name='编辑')).to_have_count(0)
         self.click('关闭')
         self.click('本地服务')
         expect(self.find('.service-row button')).to_have_count(0)
@@ -641,6 +644,79 @@ class DesktopTests(DesktopCase):
         expect(article.locator('del')).to_have_text('old')
         self.assertFalse(self.page.evaluate('window.BAD'))
         self.assertFalse(any('javascript:' in title for title in article.locator('button').evaluate_all('(bs)=>bs.map(b=>b.title)')))
+
+    def test_single_document_tools(self):
+        self.demo.text=NOTES+'\n\n'+'\n\n'.join('文稿第 '+str(i)+' 段' for i in range(80))
+        self.start()
+        self.click('任务清单')
+        self.find('.task-row').first.click()
+        doc=self.find('.reading>article')
+        expect(doc).to_be_visible()
+        expect(self.find('.panel [role=tab]')).to_have_count(0)
+        expect(self.find('.review-tools button')).to_have_text(['对照','编辑','批注'])
+        expect(self.find('.review-tools [aria-pressed=true]')).to_have_count(0)
+        doc.evaluate('el=>{el.scrollTop=280; window.sourceArticle=el}')
+        self.shot('read')
+        for width in (1440,820,390,320):
+            self.page.set_viewport_size(dict(width=width,height=800))
+            for tool,selector in [('对照','.reading>details'),('批注','.annotations')]:
+                self.tool(tool)
+                side=self.find(selector)
+                expect(side).to_be_visible()
+                expect(doc).to_be_visible()
+                expect(self.find('.review-tools [aria-pressed=true]')).to_have_text(tool)
+                self.assertTrue(self.find('.doc-status').evaluate('e=>e.scrollWidth<=e.clientWidth'))
+                self.assertTrue(doc.evaluate('el=>el===window.sourceArticle && el.scrollTop>0'))
+                self.assertTrue(self.find('.reading').evaluate('e=>e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight+1'))
+                if width<730:
+                    a,c=doc.bounding_box(),side.bounding_box()
+                    self.assertLessEqual(a['y']+a['height'],c['y']+1)
+                    self.assertGreater(a['height'],240)
+                    self.assertGreater(c['height'],240)
+                if tool=='批注':
+                    self.find('.comment textarea').fill('保留阅读位置。')
+                    self.shot('annotate-'+str(width))
+                self.tool(tool)
+                expect(side).to_be_hidden()
+                expect(self.find('.review-tools [aria-pressed=true]')).to_have_count(0)
+        self.tool('批注')
+        expect(self.find('.comment textarea')).to_have_value('保留阅读位置。')
+        self.assertFalse(self.demo.comments)
+
+    def test_list_outside_work_keeps_reference_and_task(self):
+        ref='D:/Example/Checks/审阅稿 S070.md'
+        self.demo.people[3]['tasks'][0]['artifact_ref']=ref
+        rpc=self.demo.rpc
+        calls=[]
+        def request(op,value):
+            calls.append((op,value))
+            if op=='preview' and value.get('ref')==ref:
+                raise ValueError('此原件在登记库的 Works 之外，请复制原位置后在本机查看')
+            result=rpc(op,value)
+            if op=='intent':
+                result[0]['body']='任务原文只在这里。'
+            return result
+        self.demo.rpc=request
+        self.page.add_init_script("Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>window.copied=t}})")
+        self.start()
+        self.click('任务清单')
+        self.find('.task-row').filter(has_text='S004').click()
+        expect(self.find('.source-location code')).to_have_text(ref)
+        self.assertIn('status of 400',self.issues.pop())
+        expect(self.find('.source-location')).to_contain_text('登记库的 Works 之外')
+        expect(self.find('.panel')).not_to_contain_text('外开')
+        self.shot('location')
+        self.click('复制原位置')
+        expect(self.find('.source-location')).to_contain_text('已复制')
+        self.assertEqual(self.page.evaluate('window.copied'),ref)
+        self.click('查看任务正文')
+        expect(self.find('.story')).to_contain_text('任务原文只在这里。')
+        expect(self.find('.panel')).not_to_contain_text('挪到清晨')
+        self.shot('location-task')
+        self.assertIn(('intent',dict(task='S004/T1')),calls)
+        self.click('←')
+        expect(self.find('.source-location code')).to_have_text(ref)
+        self.assertNotIn('open',[op for op,_ in calls])
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

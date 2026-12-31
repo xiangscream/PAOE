@@ -66,12 +66,37 @@ function mount(root,api){
    project=id;selected.clear();linked=null;traced.clear();hovered=keyboard='';ui?.selection(0)
    if(data){render();fit()}
  }
- function taskOpen(person,t,compare=false){
+ function taskOpen(person,t){
    if(t.id==='ONBOARD'&&ui?.wake)return ui.wake(person)
    const task=person.id+'/'+t.id
-   if(t.present)return preview(person.pid,t.present,'',{pid:person.pid,work:t.work,task},compare)
-   if(t.artifact_ref)return preview(person.pid,t.artifact_ref)
-   return showIntent({task},t.title)
+   const ref=t.present||t.artifact_ref
+   if(!ref)return showIntent({task},t.title)
+   const scope=t.present?{pid:person.pid,work:t.work,task}:null
+   // Keep the recorded reference literal. Only a resolved preview can launch a file.
+   return preview(person.pid,ref,'',scope,false,reason=>{
+     const view=overlay(t.title,true)
+     const location=el('code','path',ref)
+     const copy=button('复制原位置',async()=>{
+       await win.navigator.clipboard.writeText(ref)
+       copy.textContent='已复制'
+     },'secondary')
+     const actions=el('div','row')
+     actions.append(copy,button('查看任务正文',async()=>{
+       // This entry is the TODO itself, even when it links a separate manuscript.
+       const {body}=overlay('任务正文 · '+t.title,true)
+       const [entry]=await loading(body,api.ask('intent',{task}))
+       body.replaceChildren()
+       if(!entry)return body.append(el('p','quiet','这项任务已退出当前待办。'))
+       body.append(el('div','byline',entry.staff+' / '+entry.task))
+       if(entry.body){
+         const text=el('div','story')
+         body.append(text)
+         await story(text,{kind:'md',text:entry.body})
+       }else body.append(el('p','quiet',entry.plan||'任务暂无正文。'))
+     }))
+     view.body.append(el('div','meta',person.staff+' · '+t.id),el('p','',reason),location,actions)
+     view.body.classList.add('source-location')
+   })
  }
  function transform(){
    scene.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')'
@@ -558,6 +583,7 @@ function mount(root,api){
  }
  function showIntent(source,name){
    const view=overlay('意图稿 · '+name,true)
+   view.body.classList.add('intent-page')
    return intent(view.body,source)
  }
  // Navigate within the selected manuscript in source order. Archived
@@ -616,14 +642,20 @@ function mount(root,api){
    if(remote||/\.html?$/i.test(ref.split(/[?#]/)[0]))add('browser',compact?'浏览器':'浏览器打开')
    return actions
  }
- async function preview(pid,ref,base='',scope=null,compare=false){
+ async function preview(pid,ref,base='',scope=null,compare=false,onUnavailable){
    // These buttons are explicit user clicks. Vault navigation is not a Works file.
    if(/^obsidian:/i.test(ref)){
      if(api.readonly)throw Error('只读预览不打开其他应用。')
      return api.open({url:ref})
    }
    const ticket=++navigation
-   const d=await api.ask('preview',{pid,ref,base})
+   let d
+   try{d=await api.ask('preview',{pid,ref,base})}
+   catch(e){
+     if(dead||ticket!==navigation)return
+     if(onUnavailable && (e.status===400||e.status===404))return onUnavailable(e.message)
+     throw e
+   }
    if(dead||ticket!==navigation)return
    const view=overlay((d.pid||'外部')+' · '+(d.name||ref),true)
    let onRecorded,reader,draftBox

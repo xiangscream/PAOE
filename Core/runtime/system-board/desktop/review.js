@@ -9,10 +9,10 @@
     const canEdit=textual && !!api.save && !api.readonly && !!d.sha256
     const comment=reader.querySelector('.comment')
     const summary=el('div','doc-status'),live=el('div','collaborators')
-    const tabs=el('div','tabs'),warning=el('div','warning')
+    const tools=el('div','review-tools'),warning=el('div','warning')
     const edit=el('div','editor'),receipts=el('div','receipts')
-    const tabMap=new Map()
-    let revision=0, pending=false, activeTab, changedDuringSave=false, readSeq=0
+    const notes=el('aside','annotations')
+    let revision=0, pending=false, mode, changedDuringSave=false, readSeq=0
     const authors=people.filter(p=>scope && p.tasks.some(t=>t.work===scope.work))
     const active=new Set(d.active_collaborators || authors.filter(p=>p.presence==='active').map(p=>p.staff))
     const holder=panel
@@ -47,14 +47,20 @@
       }
     }
     separator.ondblclick=()=>holder.style.removeProperty('--review-size')
-    tabs.setAttribute('role','tablist')
-    tabs.setAttribute('aria-label','审阅方式')
+    tools.setAttribute('role','group')
+    tools.setAttribute('aria-label','文档操作')
     warning.setAttribute('role','status')
-    warning.hidden=edit.hidden=receipts.hidden=true
+    warning.hidden=edit.hidden=notes.hidden=true
     view.bar.classList.add('doc-heading')
     view.bar.after(summary,warning)
-    summary.append(tabs,live)
-    holder.append(edit,receipts,separator)
+    summary.append(live,tools)
+    holder.append(edit,separator)
+    if (scope) {
+      notes.setAttribute('aria-label','批注与回执')
+      notes.append(receipts)
+      if (comment) notes.append(comment)
+      reader.append(notes)
+    }
     const caption=view.bar.querySelector('strong')
     caption.textContent=d.name?.split('/').pop()||d.url
     caption.prepend(icon('file'))
@@ -69,7 +75,7 @@
     function stale(label='原稿已更新 · 点击刷新'){
       warning.hidden=false
       warning.replaceChildren(button(label,reload))
-      if (canEdit && activeTab==='edit') warning.append(el('small','','保留你的草稿'))
+      if (canEdit && mode==='edit') warning.append(el('small','','保留你的草稿'))
     }
     reader.review={
       changed(change) {
@@ -81,7 +87,7 @@
         else reconcile().catch(error)
       },
       reconcile,
-      recorded(){if(activeTab==='history')history().catch(error)},
+      recorded(){if(mode==='history')history().catch(error)},
       presence(changes) {
         for(const author of authors) {
           const state=changes[author.id]
@@ -92,42 +98,37 @@
       },
     }
     showActive()
-    function tab(key,title) {
-      const btn=button(title,()=>select(key))
-      btn.setAttribute('role','tab')
-      btn.onkeydown=e=>{
-        if (!['ArrowLeft','ArrowRight'].includes(e.key))return
-        const keys=[...tabMap.keys()]
-        const next=keys[(keys.indexOf(key)+(e.key==='ArrowLeft'?-1:1)+keys.length)%keys.length]
-        tabMap.get(next).focus()
-        select(next)
-      }
-      tabs.append(btn)
-      tabMap.set(key,btn)
+    function tool(key,title,glyph) {
+      const btn=button(title,()=>select(mode===key?'read':key))
+      btn.dataset.tool=key
+      btn.prepend(icon(glyph))
+      tools.append(btn)
     }
-    tab('read','阅读')
-    if (draftBox) tab('compare','对照')
-    if (canEdit) tab('edit','快捷编辑')
-    if (scope) tab('history','批注与回执')
+    if (draftBox) {
+      tool('compare','对照','review')
+      draftBox.addEventListener('toggle',()=>{
+        if (!draftBox.open && mode==='compare') select('read')
+      })
+    }
+    if (canEdit) tool('edit','编辑','edit')
+    if (scope) tool('history','批注','comment')
+    tools.hidden=!tools.childElementCount
 
+    // One mounted source. Toggling a tool off returns to the same article.
+    // The input and receipt controls belong to the work, not to the intent.
     function select(key) {
-      activeTab=key
-      for (const [name,b] of tabMap) {
-        b.setAttribute('aria-selected',String(name===key))
-        b.tabIndex=name===key?0:-1
-      }
-      reader.dataset.tab=key
+      mode=key
+      for (const b of tools.children)
+        b.setAttribute('aria-pressed',String(b.dataset.tool===key))
+      reader.dataset.mode=key
       reader.classList.toggle('compare',key==='compare')
-      reader.hidden=key==='edit' || (key==='history'&&!comment)
+      reader.hidden=key==='edit'
       if(draftBox) {
         draftBox.hidden=key!=='compare'
-        // Keep the author's scroll position when merely switching tabs.
         if(key==='compare') draftBox.open=true
       }
-      view.body.hidden=key==='history'
-      if(comment) comment.hidden=key==='read'
       edit.hidden=key!=='edit'
-      receipts.hidden=key!=='history'
+      notes.hidden=key!=='history'
       if (key==='history') history().catch(error)
       if (key==='edit') input.focus()
     }
@@ -136,7 +137,7 @@
       const pid=scope.pid||d.pid
       const entries=await loading(receipts,api.ask('history',{pid,work:scope.work}))
       if(token!==revision)return
-      receipts.replaceChildren()
+      receipts.replaceChildren(el('h3','','批注与回执'))
       if(!entries.length)receipts.append(el('p','quiet','还没有批注。'))
       for(const item of entries.slice().reverse()) {
         const row=el('div','receipt-entry'),state=el('div','line')
@@ -284,7 +285,7 @@
     }
     async function reload() {
       if(pending)return
-      if(!textual){await reopen(activeTab==='compare');return}
+      if(!textual){await reopen(mode==='compare');return}
       const next=await readCurrent()
       if (!next)return
       const preserve=canEdit&&dirty()

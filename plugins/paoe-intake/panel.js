@@ -168,8 +168,8 @@ async function render(root,host,selected,session){
       // A rejected session must take precedence even if the file remains.
       const expired=account.needs_login
       const ready=!expired&&(account.logged_in||(b&&account.has_saved_login))
-      const state=expired?(b?'需要重新登录':'登录未确认'):account.logged_in?((b&&account.user)||'已登录'):
-        ready?'可直接同步':'登录待确认'
+      const state=expired?(b?'需要重新登录':'登录未确认'):account.logged_in?(b&&account.user?'已登录 · '+account.user:'已登录'):
+        ready?'已登录 · 本机记录':'登录待确认'
       row.append(el('h2','',platforms[platform]))
       const status=el('span',ready?'muted':'account-attention',!b&&inconclusive&&ready?'上次检查已登录':state)
       status.setAttribute('role','status')
@@ -323,7 +323,7 @@ async function render(root,host,selected,session){
       const title=el('strong','',item.title)
       title.title=item.title
       copy.append(title,el('span','muted',byline(item)))
-      const uses=item.suggested_uses.map(u=>u.label)
+      const uses=candidate(item)?[]:item.suggested_uses.map(u=>u.label)
       const info=el('div','tags')
       if(uses.length){
         const suggestion=el('span','asset-target clip','可能用于 '+uses[0]+(uses.length>1?' +'+(uses.length-1):''))
@@ -455,8 +455,12 @@ async function render(root,host,selected,session){
     }
     if(item.platform==='local')body.append(el('p','path','视频原件　'+item.original_ref))
     if(item.suggested_uses.length){
-      body.append(el('h3','','可能的用途'))
-      for(const use of item.suggested_uses)body.append(el('p','',use.label+' · '+use.reason))
+      const uses=candidate(item)?el('details'):body
+      if(uses!==body){
+        uses.append(el('summary','','查看可能的用途'))
+        body.append(uses)
+      }else body.append(el('h3','','可能的用途'))
+      for(const use of item.suggested_uses)uses.append(el('p','',use.label+' · '+use.reason))
     }
     body.append(location)
     const images=derived.filter(file=>/^derived\/images\/[^/]+\.(?:png|webp|jpe?g)$/i.test(file))
@@ -622,7 +626,7 @@ async function render(root,host,selected,session){
     if(result.needs_login||!result.folders.length){
       content.append(el('p','muted',result.message||'没有可选的收藏夹。'))
       if(result.needs_login){
-        // Dismissing the chooser must not leave a stale "可直接同步" behind it.
+        // Dismissing the chooser must not leave a stale login label behind it.
         data.accounts.bilibili.needs_login=true
         showChannels()
         content.append(button('扫码登录 B 站',()=>{
@@ -699,7 +703,7 @@ async function render(root,host,selected,session){
     }
     const row=el('label','check'),route=el('input')
     route.type='checkbox'
-    row.append(route,'同时放进瓜皮的建议列表')
+    row.append(route,'同时加入建议列表')
     content.append(row)
     confirm('保存到收藏',async()=>{
       if(!input.reportValidity())return

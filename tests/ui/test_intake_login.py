@@ -55,8 +55,8 @@ class Login(DesktopCase):
         self.demo.saved=True
         self.open_page()
         channel=self.find('.channel').first
-        expect(channel).to_contain_text('可直接同步')
-        expect(channel).not_to_contain_text('已登录')
+        expect(channel).to_contain_text('已登录 · 本机记录')
+        expect(channel).not_to_contain_text('可直接同步')
         expect(channel.get_by_role('button')).to_have_text(['同步 B 站收藏','选择收藏夹','重新扫码'])
         self.shot('saved-session')
         self.demo.expired=True
@@ -200,7 +200,7 @@ class Login(DesktopCase):
                 status=400,json=dict(ok=False,error=message)),times=1)
             self.click('同步 B 站收藏')
             expect(self.find('.intake-feedback')).to_contain_text(message)
-            expect(self.find('.channel').first).to_contain_text('可直接同步')
+            expect(self.find('.channel').first).to_contain_text('已登录 · 本机记录')
             self.assertIn('status of 400',self.issues.pop())
             if '412' in reason:self.shot('blocked-412')
         self.assertFalse(self.requests('qr/start'))
@@ -224,4 +224,4 @@ class Login(DesktopCase):
         expect(self.find('dialog[open]')).to_contain_text(message)
         self.assertIn('status of 400',self.issues.pop())
         self.page.keyboard.press('Escape')
-        expect(self.find('.channel').first).to_contain_text('可直接同步')
+        expect(self.find('.channel').first).to_contain_text('已登录 · 本机记录')

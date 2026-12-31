@@ -6,7 +6,7 @@ button, input, select, textarea {min-width:0; max-width:100%; padding:0}
 button, .row, .identity, .ops, .meta, .audience, .check, .clients,
 .rail-logo, header, footer, .crumb, .toolbar, .lights, .views, .search-row,
 .rail-caption, .rail-item, .controls, .page-heading, .task-group h2, .service-row,
-.settings-row, .thread-heading, .doc-status, .tabs, .collaborators, .edit-actions, .warning {
+.settings-row, .thread-heading, .doc-status, .review-tools, .collaborators, .edit-actions, .warning {
   display:flex; align-items:center; gap:8px
 }
 button {display:inline-flex; justify-content:center; min-height:32px; padding:0 10px}
@@ -143,19 +143,21 @@ footer {grid-area:3 / 2; min-height:48px; padding:6px 20px; gap:24px}
 .work button {flex:none; max-width:100%; display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0; text-align:left}
 .work>button {width:100%}
 
-/* Drawers keep the document mounted across tabs. Dragging adjusts only width. */
+/* Drawers keep the document mounted when switching tools. Dragging adjusts only width. */
 .panel,.alert {position:absolute; z-index:20}
 .panel {top:0; right:0; bottom:0; display:flex; flex-direction:column; width:min(485px,100%); container:reader / inline-size}
 .panel.wide {width:min(var(--review-size,760px),100%)}
-.panel.wide:has(.reading.compare,.editor:not([hidden]),.reading>details[open]:not([hidden])) {width:min(var(--review-size,max(900px,calc(100% - var(--rail-size)))),100%)}
+.panel.wide:has(.reading:is(.compare,[data-mode=history]),.editor:not([hidden]),.reading>details[open]:not([hidden])) {width:min(var(--review-size,max(900px,calc(100% - var(--rail-size)))),100%)}
 .panel>div:first-child {display:flex; align-items:center; padding:12px 20px; gap:10px; min-height:64px; flex:none}
 .panel>div:first-child strong {flex:1}
 .panel>div:first-child button {flex:none; white-space:nowrap}
 .doc-heading .icon {margin-right:10px;vertical-align:text-bottom}
-.doc-status {justify-content:space-between; padding:0 20px; gap:6px; flex-wrap:wrap}
-.tabs {gap:14px; overflow:auto}
-.tabs button {min-height:44px; padding:0; white-space:nowrap}
-.collaborators {max-width:42%; gap:5px; padding-block:5px}
+.doc-status {flex:none; padding:5px 20px; gap:6px}
+.doc-status:has(.review-tools[hidden]):has(.collaborators[hidden]) {display:none}
+.review-tools {gap:4px; margin-left:auto; flex:none}
+.review-tools button {gap:6px; padding:0 10px; white-space:nowrap}
+.review-tools .icon {width:16px; height:16px}
+.collaborators {min-width:0; gap:5px; padding-block:5px}
 .collaborators .icon {width:15px}
 .warning {padding:6px 14px; flex-wrap:wrap}
 .warning button {min-height:26px}
@@ -163,6 +165,7 @@ footer {grid-area:3 / 2; min-height:48px; padding:6px 20px; gap:24px}
 .panel article,.receipts,.editor {flex:1; min-height:0; overflow:auto; padding:22px 28px; overscroll-behavior:contain}
 .panel article>button,.list button {width:100%; justify-content:flex-start; text-align:left; padding:10px 4px}
 .panel article>input,.panel article>select,.panel article>textarea {width:100%;margin-top:10px}
+.source-location code {display:block;white-space:pre-wrap;user-select:all;padding:12px;margin-bottom:16px}
 .panel article.members {display:flex; flex-direction:column; padding:0; overflow:hidden}
 .member-filter {display:flex; flex:none; align-items:center; margin:16px 20px 10px; position:relative}
 .member-filter .icon {position:absolute; left:12px; pointer-events:none}
@@ -190,13 +193,15 @@ footer {grid-area:3 / 2; min-height:48px; padding:6px 20px; gap:24px}
 .jumps {float:right; display:flex; align-items:center; gap:5px}
 .jumps button {padding-inline:4px}
 .jumps select {max-width:min(36cqw,220px); padding:4px 18px 4px 7px; text-overflow:ellipsis; white-space:nowrap}
-.reading:is(.compare,:has(>details[open]:not([hidden]))) {display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; overflow:hidden}
-.reading:is(.compare,:has(>details[open]:not([hidden])))>details {grid-area:1/2}
-.reading:is(.compare,:has(>details[open]:not([hidden])))>article {grid-area:1/1/3/2}
-.reading:is(.compare,:has(>details[open]:not([hidden])))>.comment {grid-area:2/2; max-height:min(260px,41vh);overflow:auto}
-.reading[data-tab=history] {flex:none; max-height:38%}
-.reading[data-tab=history]>.comment {width:100%}
-.reading[data-tab=history] {order:1}
+.panel .reading:is(.compare,:where(:has(>details[open]:not([hidden])))) {display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; overflow:hidden}
+.panel .reading:is(.compare,:where(:has(>details[open]:not([hidden]))))>details {grid-area:1/2}
+.panel .reading:is(.compare,:where(:has(>details[open]:not([hidden]))))>article {grid-area:1/1/3/2}
+.panel .reading:is(.compare,:where(:has(>details[open]:not([hidden]))))>.comment {grid-area:2/2; max-height:min(260px,41vh);overflow:auto}
+.reading[data-mode=history] {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:hidden}
+.annotations {display:flex;flex-direction:column;min-height:0;overflow:auto}
+.annotations .comment {flex:none}
+.annotations .receipts {min-height:100px;padding:18px 20px}
+.receipts h3,.comment h3 {margin:0}
 .comment {padding:14px 20px}
 .comment textarea {min-height:76px; margin-block:8px}
 .comment .line:empty {display:none}
@@ -210,8 +215,8 @@ footer {grid-area:3 / 2; min-height:48px; padding:6px 20px; gap:24px}
 .panel iframe {height:66vh}
 /* Only the desktop reader supplies a document URL. Leave srcdoc and the
    stacked comparison view at their original height. */
-.panel .reading[data-tab=read] article:has(>iframe[src]) {display:flex; flex-direction:column; gap:6px; padding:10px 16px 12px}
-.panel .reading[data-tab=read] article>iframe[src] {flex:1; min-height:0; max-height:none}
+.panel .reading[data-mode=read] article:has(>iframe[src]) {display:flex; flex-direction:column; gap:6px; padding:10px 16px 12px}
+.panel .reading[data-mode=read] article>iframe[src] {flex:1; min-height:0; max-height:none}
 .panel details:not(.reading>details){padding:10px 0}
 .panel summary {cursor:pointer}
 .line {margin-block:8px}
@@ -231,10 +236,16 @@ footer {grid-area:3 / 2; min-height:48px; padding:6px 20px; gap:24px}
 .edit-actions {justify-content:flex-end}
 .edit-actions span {margin-right:auto}
 @container reader (max-width:730px) {
- .reading:is(.compare,:has(>details[open]:not([hidden]))) {display:flex; flex-direction:column; overflow:auto}
+ .panel .reading:not([data-mode]) {display:flex; flex-direction:column; overflow:auto}
  .reading.compare>details {max-height:50%; flex:none}
  .reading.compare>article {flex:none; overflow:visible}
  .reading.compare>.comment {max-height:none; flex:none}
+ .panel .reading:is([data-mode=compare],[data-mode=history]) {display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,1fr);overflow:hidden}
+ .panel .reading.compare>article {grid-area:1/1; overflow:auto}
+ .panel .reading.compare>details {grid-area:2/1; max-height:none}
+ .annotations .receipts {min-height:72px;padding:10px 15px}
+ .annotations .comment {padding:10px 15px}
+ .annotations textarea {min-height:60px}
  .edit-columns:has(.edit-disk:not([hidden])) {grid-template-columns:1fr; grid-template-rows:1fr 1fr; min-height:380px}
 }
 @container reader (max-width:540px) {
@@ -244,12 +255,14 @@ footer {grid-area:3 / 2; min-height:48px; padding:6px 20px; gap:24px}
 }
 @container reader (max-width:480px) {
  .panel article,.receipts,.editor {padding:15px}
- .doc-status,.tabs {gap:10px}
- .doc-status {padding:0 12px}
- .tabs button {min-height:36px}
- .collaborators {max-width:100%}
+ .doc-status {padding:4px 10px}
+ .review-tools button {min-height:36px;padding:0 7px}
+ .review-tools .icon {display:none}
  .panel>div:first-child {min-height:50px; padding:8px 10px}
- .jumps {float:none}
+ .jumps {gap:2px}
+ .jumps select {max-width:30cqw}
+ .reading>details>summary {padding:7px 12px}
+ .reading>details>div {padding:0 14px 14px}
 }
 
 /* Sidebar tools, searchable list, and CAT discussion */
@@ -427,7 +440,7 @@ dialog {width:min(620px,92vw); max-height:92vh; margin:auto; padding:0}
  .task-row .icon {grid-area:1/2}
 }
 @container workspace (max-width:960px) {
- .panel.wide, .panel.wide:has(.reading.compare,.editor:not([hidden]),.reading>details[open]:not([hidden])) {width:100%}
+ .panel.wide, .panel.wide:has(.reading:is(.compare,[data-mode=history]),.editor:not([hidden]),.reading>details[open]:not([hidden])) {width:100%}
  .panel.wide .gutter {display:none}
 }
 @container workspace (max-width:1100px) {

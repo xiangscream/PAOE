@@ -174,8 +174,17 @@ dialog::backdrop {background:var(--paoe-shade)}
 .panel {border-left:var(--paoe-field-line);background-color:var(--paoe-paper);background-image:var(--paoe-panel-image);box-shadow:var(--paoe-panel-shadow)}
 .panel>div:first-child,.doc-status,.reading>details>summary,.panel article>button,.list button {border-bottom:var(--paoe-sheet-line)}
 .panel>div:first-child strong {font-size:var(--paoe-body)}
-.reading.compare>details,.reading.compare>.comment {border-left:var(--paoe-sheet-line)}
-.reading>details>summary,.comment {background:var(--paoe-paper)}
+.reading.compare>details,.annotations {background:var(--paoe-soft);border-left:var(--paoe-field-line)}
+.reading>details>summary {background:var(--paoe-soft)}
+.reading .byline,.receipts h3 {font-size:var(--paoe-ui);color:var(--paoe-ink);font-weight:var(--paoe-heavy)}
+.reading .intent+.intent {border-top:var(--paoe-field-line);margin-top:20px;padding-top:10px}
+.comment {background:var(--paoe-paper)}
+.source-location code {background:var(--paoe-soft)}
+.intent-page {background:var(--paoe-soft)}
+.intent-page>.intent {padding:14px 20px 20px;background:var(--paoe-paper);border:var(--paoe-sheet-line);margin-bottom:16px}
+@container reader (max-width:730px) {
+ .reading.compare>details,.annotations {border-left:0;border-top:var(--paoe-field-line)}
+}
 .comment {border-top:var(--paoe-sheet-line)}
 .comment .line,.audience,.jumps,.byline {font-size:var(--paoe-small)}
 .comment .primary {padding:6px 12px}
@@ -214,8 +223,8 @@ dialog::backdrop {background:var(--paoe-shade)}
 .md-story .turn time {display:block;font:var(--paoe-small) var(--paoe-mono);color:var(--paoe-muted);margin-bottom:4px}
 .md-preview li:has(>input[type=checkbox]) {list-style:none;margin-left:-20px}
 .md-preview input[type=checkbox] {vertical-align:middle;filter:contrast(1.8)}
-.tabs button {color:var(--paoe-muted);border-bottom:2px solid transparent; border-radius:0}
-.tabs button[aria-selected=true] {font-weight:var(--paoe-heavy);border-bottom-color:var(--paoe-ink);color:var(--paoe-ink)}
+.review-tools button {color:var(--paoe-muted);font-size:var(--paoe-ui)}
+.review-tools button[aria-pressed=true] {color:var(--paoe-selected-ink,var(--paoe-ink))}
 .collaborators {color:var(--paoe-muted);font-size:var(--paoe-small)}
 .gutter {touch-action:none;cursor:ew-resize}
 .gutter:hover {border-left:2px solid var(--paoe-seam)}
