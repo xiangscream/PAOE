@@ -73,9 +73,9 @@ def _submit(target: dict | None, message: str, model: str | None, request_id: st
     if not target or not str(target.get("session_id") or "").strip():
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
     try:
-        # A cloud receiver cannot follow a local mailbox path. Pass the original
-        # key separately so the bridge can carry the letter without parsing prose.
-        if target.get("runtime") == "dot":
+        # These receivers cannot use a logical SQLite mailbox path. Pass the
+        # original key separately instead of inferring a mail id from prose.
+        if target.get("runtime") in {"dot", "gemini-desktop"}:
             target = {**target, "reminder_key": reminder_key}
         receipt = sender(target=target, message=message, model=model, request_id=request_id)
     except InjectionError as error:
@@ -366,7 +366,8 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         yield _settle(data, {**row, "reason": "", **result})
 
 
-def _verify_original_submission(data, row, target):
+def verify_original_submission(data, row, target):
+    """Confirm the original request only, without invoking a new delivery."""
     if row["state"] != "uncertain" or not target or row.get("binding") != _binding(target):
         return row
     if confirm_submission(target, row["request_id"]) is not True:
@@ -385,7 +386,7 @@ def status_view(root, installation, home_id, target, *, request_id=""):
     presence = read_presence(data, home_id, session_id) if session_id else None
     receipts = read_deliveries(data, home_id, request_id=request_id)
     if request_id and receipts:
-        receipts[0] = _verify_original_submission(data, receipts[0], target)
+        receipts[0] = verify_original_submission(data, receipts[0], target)
     home_ref = None
     if any(row["source_refs"] for row in receipts):
         try:

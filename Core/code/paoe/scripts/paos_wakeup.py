@@ -155,6 +155,11 @@ def bind_wakeup(
         extension.setdefault("execution_environment", "windows")
         target["extension"] = extension
         target.setdefault("stop_file", previous.get("stop_file") or str(PureWindowsPath(extension["receiver_runtime_file"]).parent / "STOP"))
+    elif target["runtime"] == "gemini-desktop":
+        from runtime_transports.gemini_desktop import binding
+        if not installation_path or not project_id or driver_config:
+            raise ValueError("Gemini 桌面只接受项目工位和已确认的任务地址，不接受额外配置。")
+        target = binding(Path(installation_path), project_id, agent_id, native_session_id, targets)
     elif target["runtime"] == "antigravity":
         # A missing locator otherwise fails only after the first reminder is reserved.
         locator = target.get("runtime_file")

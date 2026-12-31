@@ -243,6 +243,11 @@ def derive_attach(target: dict[str, Any]) -> dict[str, Any]:
             "source": "derived_from_native_target",
         }
     explicit_manual = str(details.get("manual_open") or "").strip()
+    if driver == "gemini-desktop":
+        return {"driver": driver, "session_id": native_session_id, "command": None,
+                "manual_open": {"native_session": native_session_id,
+                                "hint": "在 Gemini 桌面打开该任务并附加 PAOE 文件夹，保持输入框为空。"},
+                "source": "derived_from_native_target"}
     if explicit_manual and driver == "codex":
         manual_open = {
             "native_thread": native_session_id,
@@ -600,6 +605,11 @@ def runtime_contact(root: Path, agent_id: str,
         contact["receiver"] = _codex_receiver_view(target)
         if contact["receiver"].get("repair_owner") == "target_owner":
             contact["receiver"]["repair_owner"] = agent_id
+    elif contact["runtime"] == "gemini-desktop":
+        from runtime_transports.gemini_desktop import status
+        contact["receiver"] = status(target)
+        contact["native_cancel_supported"] = False
+        contact["stop_effect"] = "blocks_future_injections_only"
     elif contact["runtime"] == "dsh":
         contact["receiver"] = _dsh_receiver_view(target)
         contact["native_cancel_supported"] = False
