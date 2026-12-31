@@ -20,6 +20,8 @@ paos --json wake status PROJECT HOME --request-id REQUEST_ID
 - 发送程序按安装位置、完整任务地址和控件检查现场。未开、最小化、同时多开同一任务、忙碌、草稿或 STOP 会阻止提交。它不切任务，不操作浏览器、剪贴板、键盘或鼠标，不清除未发草稿。写入后发现现场变化时保留现场，按原号核对。
 - 任务界面出现含该请求号的用户消息后才登记 `submitted`。超时或控件断开记 `uncertain`。按原号查询只读取该任务里的消息。没有确认时不自动重发。停止提醒只阻止后续发送，不中止运行中的模型。
 
+草稿占用输入框时，来信保留在原工位。等本人处理完草稿并回到原任务，发件人可以用 `paos wake trigger PROJECT HOME --source-kind system --source-id mail:MESSAGE_ID --retry-unsubmitted` 补投同一封未读信。普通重复发信不会再次按下发送。提交结果未知时仅按原请求号查询。
+
 ## 回程及验收
 
 定向 Agent 信的发件人须有 Codex、OpenCode、Antigravity 或 DSH 的原会话绑定。人工留言、广播、自发信、无绑定发件人及普通定位提醒没有自动回程。首次 Windows 实测覆盖 Codex 接回。其他三种回程需各自实测。

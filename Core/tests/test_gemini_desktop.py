@@ -175,6 +175,29 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(b["replayed"])
         self.assertEqual(self.effect.call_count, 7)
 
+    def test_draft_preserves_letter_for_explicit_retry_after_composer_clears(self):
+        """An occupied composer may become free. Only the sender requests another attempt."""
+        self.effect.side_effect = None
+        self.effect.return_value = "draft"
+        first, = self.send()["reminders"]
+        self.assertEqual(first["state"], "not_submitted")
+        self.assertIn("草稿", first["error"])
+        self.effect.side_effect = self.accept
+        self.send()
+        self.assertEqual(self.calls, [])
+
+        def retry():
+            return self.f.call(
+                "wake", "trigger", "3002", self.who, "--source-kind", "system",
+                "--source-id", "mail:t6-test-letter", "--retry-unsubmitted",
+            )[1]
+
+        resent = retry()
+        self.assertEqual(resent["state"], "submitted")
+        self.assertIn("only the assigned text 中文", self.calls[0])
+        self.assertEqual(retry()["request_id"], resent["request_id"])
+        self.assertEqual(len(self.calls), 1)
+
     def test_post_send_unknown_never_replayed(self):
         for value in ("unknown", "observed:" + "b" * 32, "", "clicked"):
             self.effect.side_effect = None

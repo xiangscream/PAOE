@@ -199,9 +199,14 @@ def send(target, message, model, *, request_id):
     check_stop(target)
     outcome = _call(target, "send", prompt)
     if outcome in REJECT:
-        code = {"busy": "native_busy", "stopped": "native_stopped", "not_open": "native_unreachable"}.get(
-            outcome, "gemini_" + outcome
-        )
+        # A draft occupies the composer before any write. Once the user clears it,
+        # Mail can explicitly retry the original letter. Keep the precise reason below.
+        code = {
+            "busy": "native_busy",
+            "draft": "native_busy",
+            "stopped": "native_stopped",
+            "not_open": "native_unreachable",
+        }.get(outcome, "gemini_" + outcome)
         raise InjectionError(REJECT[outcome], code=code, state="gemini_" + outcome)
     if outcome != "observed:" + rid:
         raise PendingTurn(reply)
