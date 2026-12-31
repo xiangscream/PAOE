@@ -1160,18 +1160,29 @@ class MintObserverTests(unittest.TestCase):
         self.assertEqual(wake.call_count, 2)
 
     def test_project_and_rooter_todo_atomic_save_use_existing_observer_only(self):
-        from paos_content import list_changes
+        from paos_content import list_changes, original_version, read_change
         f, project_home, wake, watcher = self.start_observer()
+        todos = [project_home / 'TODO.md', f.rooter / 'TODO.md']
+        expected = [(str(path), original_version(path)) for path in todos]
         for home, kind, ident, project in ((project_home, 'project_agent', 'S031', '3002'),
                                            (f.rooter, 'rooter', 'rooter-001', '')):
             ref = dict(home_kind=kind, home_id=ident, project_id=project,
                        home_path=str(home), project_root=str(f.project) if project else '')
             arrange(ref, 'RUN', ident='AFTER-START', at='2020-01-01T00:00:00+00:00', source='original.md')
-        f.wait_for(lambda: wake.call_count == 2, watcher)
-        self.assertFalse(any('TODO.md' in row['locator'] for row in list_changes(f.data, 0, 500)['changes']))
+        expected.extend((str(path), original_version(path)) for path in todos)
+
+        def todo_changes():
+            return [r for r in list_changes(f.data, 0, 500)['changes'] if Path(r['locator']).name == 'TODO.md']
+
+        # Two starting versions and two edits, but only the two due checkpoints wake.
+        f.wait_for(lambda: wake.call_count == 2 and len(todo_changes()) >= len(expected), watcher)
         for _ in range(3):
             watcher.step()
         self.assertEqual(wake.call_count, 2)
+        rows = todo_changes()
+        self.assertCountEqual([(r['locator'], r['version']) for r in rows], expected)
+        for row in rows:
+            self.assertEqual(read_change(f.data, row['seq'])['after']['state'], 'not_captured')
 
     def test_invalid_target_keeps_observer_and_other_due_work_running(self):
         from paos_content import list_changes
