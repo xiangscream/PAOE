@@ -419,7 +419,7 @@ class MintRunner:
         self.paused = {resolve_home_by_registry(p, installation_file=str(installation))['home_id'] for p in paused}
         self.homes, self.docs = {}, {}
         self.changed_homes = set()
-        self.gemini_returns = set()
+        self.pending_returns = set()
         self.dirty = True
         self.todo_owners = {}
         self.next_tick: float | None = 0
@@ -469,10 +469,9 @@ class MintRunner:
                 self.docs.pop(ident, None)
                 continue
             self.docs[ident] = doc
-            # Keep pending file evidence until the next non-timer step. Refresh
-            # also runs before opening subscriptions and cannot send by itself.
-            if '^gd-' in doc['pinned']:
-                self.gemini_returns.add(ident)
+            # A refresh can precede subscription. Hand the changed Homes to
+            # the adapter on the next resident step, without parsing its text.
+            self.pending_returns.add(ident)
         self.changed_homes.clear()
         self.dirty = False
         # A refreshed document may have a new timer; ask the resident observer
@@ -899,12 +898,11 @@ class MintRunner:
                 self.emit(item)
                 rows.append(item)
             if self.wake is None:
-                if self.gemini_returns and not only_home and not request_id:
+                if self.pending_returns and not only_home and not request_id:
                     from paos_gemini_return import process_returns
-                    for item in process_returns(self, self.gemini_returns):
+                    for item in process_returns(self, self.pending_returns):
                         self.emit(item)
                         rows.append(item)
-                    self.gemini_returns.clear()
                 for item in deferred_mail(self.data, self.installation, self.homes, self.paused, only_home):
                     self.emit(item)
                     rows.append(item)

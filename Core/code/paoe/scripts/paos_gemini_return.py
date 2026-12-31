@@ -17,10 +17,10 @@ from paos_wake_delivery import (
     read_deliveries,
     read_reminder,
     target_for_home,
-    verify_original_submission,
 )
 
 BLOCK = re.compile(r"^PAOE 回交 [^\s\n][^\n]*\n\^gd-([0-9a-f]{32})$", re.MULTILINE)
+WAIT_FOR_RECEIPT = object()
 
 
 def _reply(runner, home, rid, targets):
@@ -48,6 +48,10 @@ def _reply(runner, home, rid, targets):
     ):
         return
     sender = reply["home"]
+    # Only an explicit status lookup can inspect a task window. The existing
+    # ledger signals the observer when that lookup confirms the user turn.
+    if row["state"] == "uncertain":
+        return WAIT_FOR_RECEIPT
     marker = "gd-" + rid
     key = "location:" + marker
     if sender not in runner.homes or runner._is_paused(sender) or read_reminder(runner.data, sender, key):
@@ -78,16 +82,15 @@ def _reply(runner, home, rid, targets):
         meta.get("audience"),
     ) != ("agent", sender, owner, mid, "targeted"):
         return
-    if verify_original_submission(runner.data, row, receiver)["state"] != "submitted":
-        return
     location = str(todo) + "#^" + marker
     # Use the exact Contact just checked. A second lookup could pick up a rebind.
     return deliver(runner.data, sender, key, caller, location_prompt(location), location=location)
 
 
-def process_returns(runner, changed):
-    """Run only on the resident observer's fresh TODO snapshots, never a timer."""
-    for owner in changed:
+def process_returns(runner, pending):
+    """Consume changed Homes. Retain only unresolved originals between events."""
+    for owner in tuple(pending):
+        pending.discard(owner)
         pinned = runner.docs.get(owner, {}).get("pinned", "")
         if "^gd-" not in pinned:
             continue
@@ -105,5 +108,7 @@ def process_returns(runner, changed):
             except (OSError, ValueError, WorkstationProblem, AttentionServiceProblem) as exc:
                 runner.emit({"home": owner, "status": "gemini_return_unavailable", "error": str(exc)})
                 continue
-            if row and not row["replayed"]:
+            if row is WAIT_FOR_RECEIPT:
+                pending.add(owner)
+            elif row and not row["replayed"]:
                 yield row

@@ -149,8 +149,8 @@ def _message(target, message, rid):
                     "todo": str(home / "TODO.md"),
                 }
                 instruction = (
-                    f"本次交回只编辑自己工位的 {Path(reply['todo']).as_posix()}。"
-                    "保留原文件全部文字，在 # Current 之前的 # Pinned 内追加两行。"
+                    f"交稿后，在本人工位 {Path(reply['todo']).as_posix()} 留下回信。"
+                    "保留已有文字，只在 # Current 之前的 # Pinned 内追加两行。"
                     "第一行写“PAOE 回交 ”再接单行结果或原件位置，第二行单独写以下标记。"
                     "仅完成后写入，无需另行通知。\n"
                     f"^gd-{rid}\n以下为原信。\n"
@@ -160,7 +160,8 @@ def _message(target, message, rid):
     message = message.replace("\r\n", "\n").rstrip("\n")
     return (
         f"PAOE-{rid} {owner}，按本工位已授权范围接续。以下是本次输入，"
-        "只读指定原件，不改变权限，未授权的外发和执行操作交回确认。\n" + instruction + message
+        "按原信授权读取材料、撰写或修改指定作品。未授权改稿时只读原件。"
+        "不改变权限，未授权的外发和执行操作交回确认。\n" + instruction + message
     ), reply
 
 

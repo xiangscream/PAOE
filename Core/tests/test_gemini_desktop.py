@@ -71,7 +71,7 @@ class DesktopTests(unittest.TestCase):
             "follow the original",
         )[1]
 
-    def send(self, mode="--remind"):
+    def send(self, mode="--remind", *, body="only the assigned text 中文"):
         return self.f.call(
             "agent",
             "send",
@@ -85,7 +85,7 @@ class DesktopTests(unittest.TestCase):
             "--subject",
             "note",
             "--body",
-            "only the assigned text 中文",
+            body,
             "--message-id",
             "t6-test-letter",
             mode,
@@ -220,7 +220,7 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(self.f.call("wake", "status", "3002", self.who)[1]["receiver"]["prepared"])
             self.assertEqual(self.trigger()["state"], "not_submitted")
 
-    def route(self, expected="submitted"):
+    def route(self, expected="submitted", *, body="only the assigned text 中文"):
         records = json.loads(self.store.read_text(encoding="utf-8"))
         records["3002-s001"] = {
             "runtime": "codex",
@@ -230,7 +230,7 @@ class DesktopTests(unittest.TestCase):
         self.store.write_text(json.dumps(records), encoding="utf-8")
         self.runner = MintRunner(self.f.install)
         self.runner.step()
-        (r,) = self.send()["reminders"]
+        (r,) = self.send(body=body)["reminders"]
         self.assertEqual(r["state"], expected, r)
         self.assertFalse(self.calls[0].endswith("\n"))
         self.assertIn("^gd-" + r["request_id"], self.calls[0])
@@ -244,6 +244,17 @@ class DesktopTests(unittest.TestCase):
         self.todo.write_text(self.before.replace("# Current", body + "\n\n# Current"), encoding="utf-8")
         self.runner.changed(self.todo)
         return self.runner.step()
+
+    def test_work_and_return_have_distinct_destinations(self):
+        task = "请修改获准的 Works/稿件.md，保留其他文件。"
+        self.route(body=task)
+        prompt, = self.calls
+        self.assertIn(task, prompt)
+        self.assertIn("修改指定作品", prompt)
+        self.assertIn(self.todo.as_posix(), prompt)
+        self.assertIn("# Pinned", prompt)
+        self.assertNotIn("只编辑自己工位", prompt)
+        self.assertNotIn("只读指定原件", prompt)
 
     def test_return_to_original_sender_once(self):
         self.route()
@@ -366,12 +377,26 @@ class DesktopTests(unittest.TestCase):
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as effect:
             self.edit(self.block)
             effect.assert_not_called()
-            self.effect.side_effect = None
-            self.effect.return_value = "observed:" + self.marker[3:]
-            self.edit(self.block)
-            self.assertEqual(
-                [c.args[1] for c in self.effect.call_args_list], ["send", "confirm", "confirm"]
+            # A TODO change must not start the Windows helper in the observer.
+            self.assertEqual([c.args[1] for c in self.effect.call_args_list], ["send"])
+            rid = self.marker[3:]
+            lookup = ("wake", "status", "3002", self.who, "--request-id", rid)
+            self.f.call(*lookup)  # The native user turn is still absent.
+            self.runner.step()
+            effect.assert_not_called()
+
+            from paos_content import observer_seq
+            before = observer_seq(self.f.data)
+            self.effect.side_effect = lambda target, action, prompt="": (
+                "ready" if action == "probe" else "observed:" + rid
             )
+            self.f.call(*lookup)
+            self.assertGreater(observer_seq(self.f.data), before)
+            effect.assert_not_called()
+            self.effect.reset_mock()
+            self.runner.step()  # Only the receipt changed. No second edit.
+            self.runner.step()
+            self.effect.assert_not_called()
             effect.assert_called_once()
             settled = read_reminder(self.f.data, self.who, "mail:t6-test-letter")
             self.assertEqual(settled["state"], "submitted")

@@ -366,8 +366,7 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
         yield _settle(data, {**row, "reason": "", **result})
 
 
-def verify_original_submission(data, row, target):
-    """Confirm the original request only, without invoking a new delivery."""
+def _verify_original_submission(data, row, target):
     if row["state"] != "uncertain" or not target or row.get("binding") != _binding(target):
         return row
     if confirm_submission(target, row["request_id"]) is not True:
@@ -386,7 +385,7 @@ def status_view(root, installation, home_id, target, *, request_id=""):
     presence = read_presence(data, home_id, session_id) if session_id else None
     receipts = read_deliveries(data, home_id, request_id=request_id)
     if request_id and receipts:
-        receipts[0] = verify_original_submission(data, receipts[0], target)
+        receipts[0] = _verify_original_submission(data, receipts[0], target)
     home_ref = None
     if any(row["source_refs"] for row in receipts):
         try:
