@@ -32,7 +32,7 @@ def paths(target, owner=None, data=None):
         if not location:
             return None
         log = Path(posix_windows_drive_locator(location) + '.lifecycle.jsonl')
-    elif runtime in ('opencode', 'dsh') and data and owner:
+    elif runtime in ('opencode', 'dsh', 'antigravity') and data and owner:
         if owner in ('.', '..') or Path(owner).name != owner:
             return None
         log = data / 'runtime' / (runtime + '-context') / owner / 'events.jsonl'
@@ -127,6 +127,9 @@ def latest(owner, target, project_root, data=None, *, for_write=False):
     """Show admission immediately, but gate a new focus on the executing input."""
     files = paths(target, owner, data)
     if not files or not eligible(owner, project_root, target['runtime']):
+        return None
+    # Antigravity confirms input after a response. It cannot attribute a task edit.
+    if for_write and target['runtime'] == 'antigravity':
         return None
     log, stop = files
     if stop and stop.exists():
