@@ -324,6 +324,18 @@ class PluginTests(unittest.TestCase):
                 sync.resume_profile(ctx,name,stack,{})
             release.assert_called_once_with(ctx,name,start.return_value,{})
 
+    def test_cleanup_waits_for_browser_endpoint_even_if_page_failed(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        sync = backend.sync
+        receipt = dict(warnings=[])
+        with patch.object(sync, '_browser', return_value='fixture.exe'), patch.object(sync, 'sleep'), \
+                patch.object(sync, '_browser_endpoint', side_effect=[sync.WindowClosed(),(1234,'nonce')]), \
+                patch.object(sync.login_window, 'state', return_value='owned'), \
+                patch.object(sync, '_finish_background') as finish:
+            sync._close_started(ctx, 'xiaohongshu', 'launcher', receipt)
+            finish.assert_called_once_with(ctx, 'xiaohongshu', 'launcher', 1234, 'nonce', receipt)
+            self.assertFalse(receipt['warnings'])
+
     def test_bili_restrictions_are_not_expired_sessions(self):
         backend, ctx = self.server.plugins.loaded['paoe-intake']
         access = backend.bili_access

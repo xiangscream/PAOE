@@ -183,9 +183,18 @@ def resume_profile(ctx, platform, stack, receipt):
 
 def _close_started(ctx, platform, process, receipt):
     try:
-        port, nonce = _browser_endpoint(ctx, platform)
+        # A failed startup can unwind before Edge publishes the port file.
+        # Wait for that file only, never for a successful login or page load.
+        for attempt in range(12):
+            try:
+                port, nonce = _browser_endpoint(ctx, platform)
+                break
+            except WindowClosed:
+                if attempt == 11:
+                    raise
+                sleep(0.25)
         if login_window.state(_browser(), _profile(ctx, platform), PAGES[platform], port) != 'owned':
-            return
+            raise ValueError(login_window.BUSY)
         _finish_background(ctx, platform, process, port, nonce, receipt)
     except (NeedsLogin, OSError, ValueError):
         receipt['warnings'].append(dict(item_id=platform, message='未确认后台窗口退出，请检查专用浏览器'))
