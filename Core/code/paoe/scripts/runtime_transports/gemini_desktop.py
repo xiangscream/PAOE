@@ -179,7 +179,7 @@ class PendingTurn(InjectionUncertain):
     def details(self):
         result = super().details()
         if self.reply:
-            result["gemini_reply"] = self.reply
+            result["reply_route"] = self.reply
         return result
 
 
@@ -217,5 +217,5 @@ def send(target, message, model, *, request_id):
         raise PendingTurn(reply)
     receipt = {"via": "gemini_task", "native_disposition": "user_turn_visible", "request_id": rid}
     if reply:
-        receipt["gemini_reply"] = reply
+        receipt["reply_route"] = reply
     return receipt

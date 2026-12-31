@@ -67,7 +67,7 @@ def _reply(runner, home, rid, targets, *, start_only=False):
         return
     # Gemini can finish writing before send returns the trusted reply address.
     # Both the first receipt and a later confirmation signal the same observer.
-    reply = row.get("gemini_reply")
+    reply = row.get("reply_route")
     if not reply:
         if row.get("reason") in {"reserved_before_submit", "confirmed_by_request_lookup"}:
             return WAIT_FOR_RECEIPT

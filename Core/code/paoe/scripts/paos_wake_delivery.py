@@ -101,11 +101,12 @@ def _settle(data: Path, result: dict) -> dict:
         current = prior_delivery(db, result["agent_id"], result["reminder_key"])
         if current["state"] == "submitted":
             # A status lookup can confirm acceptance before the sender returns.
-            # Keep that verdict, but retain the same request's late transport details.
+            # Only fill the missing route. A late timeout cannot reopen a confirmed delivery.
             if (current.get("reason") != "confirmed_by_request_lookup"
-                    or current["request_id"] != result["request_id"]):
+                    or current["request_id"] != result["request_id"]
+                    or current.get("reply_route") or not result.get("reply_route")):
                 return current
-            result = {**result, **current}
+            result = {**current, "reply_route": result["reply_route"]}
         elif current["state"] != "uncertain" and result["state"] != "submitted":
             return current
         db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
@@ -377,8 +378,15 @@ def _verify_original_submission(data, row, target):
         return row
     if confirm_submission(target, row["request_id"]) is not True:
         return row
-    return _settle(data, {**row, "state": "submitted", "accepted": True,
-                          "reason": "confirmed_by_request_lookup"})
+    # Keep a prior failure available for diagnosis without showing obsolete
+    # instructions to investigate an attempt the native app has now confirmed.
+    confirmed = row.copy()
+    prior = {k: confirmed.pop(k) for k in ("error_code", "error", "diagnostic", "repair_owner", "next_action")
+             if k in confirmed}
+    if prior:
+        confirmed["prior_diagnostic"] = {**prior, "reason": row.get("reason")}
+    confirmed.update(state="submitted", accepted=True, reason="confirmed_by_request_lookup")
+    return _settle(data, confirmed)
 
 
 def status_view(root, installation, home_id, target, *, request_id=""):

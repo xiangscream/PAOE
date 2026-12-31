@@ -1,6 +1,7 @@
 """Disposable Homes and simulated desktop effect, no desktop or account access."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -17,7 +18,8 @@ from paos_wake_delivery import read_reminder
 from runtime_injection import inject
 from runtime_transports import gemini_desktop as driver
 
-URL = "https://gemini.google.com/app/abc001?pli=1"
+# Two isolated suites on Windows must not contend for the same native target.
+URL = f"https://gemini.google.com/app/abc001-{os.getpid()}?pli=1"
 
 
 class DesktopTests(unittest.TestCase):
@@ -268,7 +270,7 @@ class DesktopTests(unittest.TestCase):
             rid = prompt.split()[0].removeprefix("PAOE-")
             row = read_reminder(self.f.data, self.who, "mail:t6-test-letter")
             self.assertEqual(row["reason"], "reserved_before_submit")
-            self.assertNotIn("gemini_reply", row)
+            self.assertNotIn("reply_route", row)
             self.todo = self.path / "TODO.md"
             self.before = self.todo.read_text(encoding="utf-8")
             with patch("paos_wake_delivery.inject") as outgoing:
@@ -281,15 +283,21 @@ class DesktopTests(unittest.TestCase):
             return "observed:" + rid if receipt == "submitted" else "unknown"
 
         self.effect.side_effect = before_send_returns
-        self.route(receipt)
+        self.route("submitted" if concurrent_lookup else receipt)
         with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as outgoing:
-            if receipt == "uncertain":
+            if receipt == "uncertain" and not concurrent_lookup:
                 self.runner.step()
                 outgoing.assert_not_called()
                 self.effect.side_effect = lambda target, action, prompt="": (
                     "ready" if action == "probe" else "observed:" + prompt
                 )
                 self.f.call("wake", "status", "3002", self.who, "--request-id", self.marker[3:])
+            record = read_reminder(self.f.data, self.who, "mail:t6-test-letter")
+            self.assertTrue(record["accepted"])
+            for field in ("error_code", "next_action", "repair_owner"):
+                self.assertNotIn(field, record)
+            if receipt == "uncertain" and not concurrent_lookup:
+                self.assertEqual(record["prior_diagnostic"]["error_code"], "delivery_not_confirmed")
             self.runner.step()  # No second file change.
             outgoing.assert_called_once()
             self.runner.step()
@@ -306,6 +314,9 @@ class DesktopTests(unittest.TestCase):
 
     def test_early_status_lookup_does_not_hide_the_senders_return_route(self):
         self.early_reply("submitted", concurrent_lookup=True)
+
+    def test_confirmed_lookup_cannot_be_revoked_by_late_timeout(self):
+        self.early_reply("uncertain", concurrent_lookup=True)
 
     def test_return_to_original_sender_once(self):
         self.route()
