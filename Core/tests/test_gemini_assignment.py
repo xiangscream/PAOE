@@ -12,6 +12,60 @@ from paos_mint import MintRunner
 from paos_wake_delivery import read_reminder
 
 
+class EarlyAssignmentTests(unittest.TestCase):
+    def verify_order(self, *, timeout=False, coalesced=False):
+        c = fixture.DesktopTests()
+        c.setUp()
+        self.addCleanup(c.doCleanups)
+
+        def send(target, action, prompt=""):
+            if action == "probe":
+                return "ready"
+            if action == "confirm":
+                return "observed:" + prompt
+            self.assertEqual(action, "send")
+            c.calls.append(prompt)
+            rid = prompt.split()[0][5:]
+            c.todo = c.path / "TODO.md"
+            c.before = c.todo.read_text(encoding="utf8")
+            start = "PAOE 已接单\n^gd-start-" + rid
+            with patch("paos_wake_delivery.inject") as effect:
+                if not coalesced:
+                    c.edit(start)
+                    self.first = c.runner._gemini_starts[c.who][rid]
+                c.edit(start + "\n\nPAOE 回交 写完\n^gd-" + rid)
+                self.assertNotIn("assignment_ack_at", read_reminder(c.f.data, c.who, "mail:t6-test-letter"))
+                effect.assert_not_called()
+            return "unknown" if timeout else "observed:" + rid
+
+        c.effect.side_effect = send
+        c.route("uncertain" if timeout else "submitted")
+        with patch("paos_wake_delivery.inject", return_value={"accepted": True}) as effect:
+            if timeout:
+                c.runner.step()
+                effect.assert_not_called()
+                c.f.call("wake", "status", "3002", c.who, "--request-id", c.marker[3:])
+            c.runner.step()
+            c.runner.step()
+            MintRunner(c.f.install).step()
+            effect.assert_called_once()
+            row = read_reminder(c.f.data, c.who, "mail:t6-test-letter")
+            if coalesced:
+                self.assertNotIn("assignment_ack_at", row)
+            else:
+                self.assertEqual(row["assignment_ack_at"], self.first)
+            self.assertFalse(c.runner._gemini_starts)
+
+    def test_both_edits_before_submission(self):
+        self.verify_order()
+
+    def test_both_edits_before_explicit_confirmation(self):
+        self.verify_order(timeout=True)
+
+    def test_early_combined_save_never_backdated(self):
+        self.verify_order(coalesced=True)
+
+
 class AssignmentTests(unittest.TestCase):
     def setUp(self):
         self.case = fixture.DesktopTests()

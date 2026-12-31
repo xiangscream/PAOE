@@ -26,7 +26,7 @@ START = re.compile(r"^PAOE 已接单\n\^gd-start-([0-9a-f]{32})$", re.MULTILINE)
 WAIT_FOR_RECEIPT = object()
 
 
-def _record_start(data, row):
+def _record_start(data, row, observed_at):
     """Attach the first observed acknowledgement only to this submitted request.
 
     This is not a user input, a read/handle or an outgoing reminder. Do not
@@ -40,11 +40,11 @@ def _record_start(data, row):
                WHERE home=? AND request_id=? AND reminder_key=?
                AND json_extract(receipt,'$.state')='submitted'
                AND json_extract(receipt,'$.assignment_ack_at') IS NULL""",
-            (datetime.now(UTC).isoformat(), row["agent_id"], row["request_id"], row["reminder_key"]),
+            (observed_at, row["agent_id"], row["request_id"], row["reminder_key"]),
         )
 
 
-def _reply(runner, home, rid, targets, *, start_only=False):
+def _reply(runner, home, rid, targets, *, observed_at, finished):
     owner = home["home_id"]
     receiver = targets.get(owner, {})
     if (
@@ -107,8 +107,9 @@ def _reply(runner, home, rid, targets, *, start_only=False):
         meta.get("audience"),
     ) != ("agent", sender, owner, mid, "targeted"):
         return
-    if start_only:
-        _record_start(runner.data, row)
+    if observed_at:
+        _record_start(runner.data, row, observed_at)
+    if not finished:
         return
     location = str(todo) + "#^" + marker
     # Use the exact Contact just checked. A second lookup could pick up a rebind.
@@ -117,8 +118,14 @@ def _reply(runner, home, rid, targets, *, start_only=False):
 
 def process_returns(runner, pending):
     """Consume changed Homes. Retain only unresolved originals between events."""
+    # An independent start snapshot can precede both the return block and
+    # native acceptance. Keep that observation local to the subscriber until
+    # the original submission and both Contacts can be verified.
+    if not hasattr(runner, "_gemini_starts"):
+        runner._gemini_starts = {}
     for owner in tuple(pending):
         pending.discard(owner)
+        earlier = runner._gemini_starts.pop(owner, {})
         pinned = runner.docs.get(owner, {}).get("pinned", "")
         if "^gd-" not in pinned:
             continue
@@ -133,12 +140,17 @@ def process_returns(runner, pending):
         finished = dict.fromkeys(BLOCK.findall(pinned))
         starts = dict.fromkeys(START.findall(pinned))
         for rid in finished | starts:
+            observed_at = earlier.get(rid)
+            if not observed_at and rid not in finished:
+                observed_at = datetime.now(UTC).isoformat()
             try:
-                row = _reply(runner, home, rid, targets, start_only=rid not in finished)
+                row = _reply(runner, home, rid, targets, observed_at=observed_at, finished=rid in finished)
             except (OSError, ValueError, WorkstationProblem, AttentionServiceProblem) as exc:
                 runner.emit({"home": owner, "status": "gemini_return_unavailable", "error": str(exc)})
                 continue
             if row is WAIT_FOR_RECEIPT:
                 pending.add(owner)
+                if observed_at:
+                    runner._gemini_starts.setdefault(owner, {})[rid] = observed_at
             elif row and not row["replayed"]:
                 yield row
