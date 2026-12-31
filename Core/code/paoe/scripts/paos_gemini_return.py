@@ -6,10 +6,12 @@ file events, process restarts and uncertain native effects.
 """
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from paos_attention_service import AttentionServiceProblem, read_project_mail_input
 from paos_contact import WorkstationProblem, load_native_targets
+from paos_content import changes_db
 from paos_registry import ProjectRegistry
 from paos_wake_delivery import (
     deliver,
@@ -20,10 +22,29 @@ from paos_wake_delivery import (
 )
 
 BLOCK = re.compile(r"^PAOE 回交 [^\s\n][^\n]*\n\^gd-([0-9a-f]{32})$", re.MULTILINE)
+START = re.compile(r"^PAOE 已接单\n\^gd-start-([0-9a-f]{32})$", re.MULTILINE)
 WAIT_FOR_RECEIPT = object()
 
 
-def _reply(runner, home, rid, targets):
+def _record_start(data, row):
+    """Attach the first observed acknowledgement only to this submitted request.
+
+    This is not a user input, a read/handle or an outgoing reminder. Do not
+    infer a start timestamp from the final result when edits coalesce.
+    """
+    if row.get("assignment_ack_at"):
+        return
+    with changes_db(data, notify=False) as db:
+        db.execute(
+            """UPDATE delivery_ledger SET receipt=json_set(receipt,'$.assignment_ack_at',?)
+               WHERE home=? AND request_id=? AND reminder_key=?
+               AND json_extract(receipt,'$.state')='submitted'
+               AND json_extract(receipt,'$.assignment_ack_at') IS NULL""",
+            (datetime.now(timezone.utc).isoformat(), row["agent_id"], row["request_id"], row["reminder_key"]),
+        )
+
+
+def _reply(runner, home, rid, targets, *, start_only=False):
     owner = home["home_id"]
     receiver = targets.get(owner, {})
     if (
@@ -86,6 +107,9 @@ def _reply(runner, home, rid, targets):
         meta.get("audience"),
     ) != ("agent", sender, owner, mid, "targeted"):
         return
+    if start_only:
+        _record_start(runner.data, row)
+        return
     location = str(todo) + "#^" + marker
     # Use the exact Contact just checked. A second lookup could pick up a rebind.
     return deliver(runner.data, sender, key, caller, location_prompt(location), location=location)
@@ -106,9 +130,11 @@ def process_returns(runner, pending):
         except WorkstationProblem as exc:
             runner.emit({"home": owner, "status": "gemini_return_unavailable", "error": str(exc)})
             continue
-        for rid in BLOCK.findall(pinned):
+        finished = dict.fromkeys(BLOCK.findall(pinned))
+        starts = dict.fromkeys(START.findall(pinned))
+        for rid in finished | starts:
             try:
-                row = _reply(runner, home, rid, targets)
+                row = _reply(runner, home, rid, targets, start_only=rid not in finished)
             except (OSError, ValueError, WorkstationProblem, AttentionServiceProblem) as exc:
                 runner.emit({"home": owner, "status": "gemini_return_unavailable", "error": str(exc)})
                 continue

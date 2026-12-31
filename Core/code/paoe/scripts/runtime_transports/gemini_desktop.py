@@ -149,8 +149,12 @@ def _message(target, message, rid):
                     "todo": str(home / "TODO.md"),
                 }
                 instruction = (
-                    f"交稿后，在本人工位 {Path(reply['todo']).as_posix()} 留下回信。"
-                    "保留已有文字，只在 # Current 之前的 # Pinned 内追加两行。"
+                    f"请分两次保存本人工位 {Path(reply['todo']).as_posix()}，"
+                    "保留全部原文，每次只在 # Current 之前的 # Pinned 内另起一段追加两行。\n"
+                    "第一步，确认能承接并读完原信指定的输入后，立即先单独保存下面两行。"
+                    "不要等到交稿才一起写。\n"
+                    f"PAOE 已接单\n^gd-start-{rid}\n"
+                    "第二步，继续完成原信工作，完成后保留接单段，另起一段。"
                     "第一行写“PAOE 回交 ”再接单行结果或原件位置，第二行单独写以下标记。"
                     "仅完成后写入，无需另行通知。\n"
                     f"^gd-{rid}\n以下为原信。\n"
