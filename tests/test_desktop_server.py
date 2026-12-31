@@ -101,6 +101,19 @@ class DesktopTests(unittest.TestCase):
         params = dict(system_root=str(self.folder), projects=[dict(path=str(self.project))])
         return self.api('setup/init', {**params, **updates})['state']
 
+    def test_checklist_locates_only_registered_works(self):
+        self.init()
+        self.file.write_text("work", encoding="utf8")
+        self.assertEqual(self.rpc("preview",self.ref)["path"],str(self.file))
+        outside = self.base/"Development/Checks/S070.md"
+        outside.parent.mkdir(parents=True)
+        outside.write_text("private",encoding="utf8")
+        for ref, message in [(str(outside), "复制原位置"), (outside.as_uri(),"复制原位置"),
+                             ("Works/moved.md", "移走"), ("../Checks/test.txt","Works")]:
+            reply = self.api("rpc", dict(op="preview",value=dict(pid="1001",ref=ref)),status=400)
+            self.assertIn(message,reply["error"])
+            self.assertNotIn("private",str(reply))
+
     def test_auth_session_one_use_origin_host_and_unauthenticated_reads(self):
         self.assertEqual(self.server.server_address[0], '127.0.0.1')
         health = self.api('health', auth=False)

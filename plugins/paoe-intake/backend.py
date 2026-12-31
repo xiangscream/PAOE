@@ -619,7 +619,7 @@ def handle(ctx, method, route, args, *, extension):
                 # CLI and desktop must not drive the same tab concurrently.
                 with ExitStack() as stack:
                     try:
-                        stack.enter_context(edit_file(_settings(ctx).with_name('collection'), timeout=0))
+                        stack.enter_context(edit_file(_inside(ctx.data/'intake-collection'), timeout=0))
                     except BusyWriter as exc:
                         raise ValueError('正在采集，请稍后再试') from exc
                     if route == 'login':
@@ -669,6 +669,32 @@ def _folders(ctx):
         return dict(ok=True, folders=[], needs_login=True, message=str(exc))
     ctx.accounts['bilibili'] = dict(logged_in=True, user=result['user'])
     return result
+
+
+def list_cards(ctx, platform, folder_id, limit, after_id):
+    """CLI only. Share the collection lock, never enter sync or create an asset."""
+    if platform not in ('bilibili', 'xiaohongshu') or not 1 <= limit <= 100:
+        raise ValueError('请选择平台和 1 到 100 条的读取范围')
+    if platform == 'bilibili':
+        if not re.fullmatch('[1-9][0-9]*', folder_id or ''):
+            raise ValueError('B 站需要一个准确的数字收藏夹 ID')
+    elif folder_id is not None:
+        raise ValueError('小红书不使用收藏夹 ID')
+    rows = []
+    found = False
+    try:
+        # Use the existing data directory for the mutex. A list request must
+        # not initialize settings, create a browser profile or launch Edge.
+        with edit_file(_inside(ctx.data/'intake-collection'), timeout=0):
+            for row in sync.recent(ctx, platform, folder_id, limit):
+                if row['id'] == after_id:
+                    found = True
+                    break
+                rows.append(row)
+    except BusyWriter as exc:
+        raise ValueError('正在采集，请稍后再试') from exc
+    return dict(ok=True, items=rows, boundary_found=found if after_id else None,
+                limit_reached=len(rows) == limit)
 
 
 def _sync(ctx, args, *, route, stack):

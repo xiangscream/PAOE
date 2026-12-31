@@ -1269,6 +1269,62 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(len(verified['derived']),2)
         self.api(INTAKE+'refresh-subtitles', dict(asset_ids=[key,'xiaohongshu:sample00']),status=400)
 
+    def test_list_only_exact_folder_stops_before_known_id_without_storage(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        access = backend.bili_access
+        before = desktop.tree(self.folder)
+        def request(path):
+            if path == '/x/web-interface/nav':
+                return dict(mid=9,isLogin=True), None
+            if path.endswith('list-all?up_mid=9'):
+                return dict(list=[dict(id=45,title='人吃的'),dict(id=46,title='吃的')]), None
+            self.assertEqual(path, '/x/v3/fav/resource/list?media_id=46&pn=1&ps=20&order=mtime')
+            return dict(medias=[dict(type=2,bvid='BV1234567890',title='新收藏',fav_time=1700000100,
+                                     cover='private-cover',intro='private-intro'),
+                                dict(type=2,bvid='BV1234567891',title='旧收藏',fav_time=1700000000)]), None
+        with patch.object(access, '_load_session', return_value='fixture'), \
+                patch.object(access.HTTP, 'json', side_effect=request), \
+                patch.object(backend.sync, '_candidate', side_effect=AssertionError), \
+                patch.object(backend, '_save', side_effect=AssertionError):
+            result = backend.list_cards(ctx, 'bilibili','46',30,'BV1234567891')
+            self.assertTrue(result['boundary_found'])
+            self.assertEqual([row['title'] for row in result['items']], ['新收藏'])
+            self.assertEqual(result['items'][0]['folder'], '吃的')
+            self.assertNotIn('private-',str(result))
+            for wrong in [None,'吃的','47']:
+                with self.assertRaises(ValueError):
+                    backend.list_cards(ctx,'bilibili',wrong,30,None)
+        self.assertEqual(before,desktop.tree(self.folder))
+
+    def test_list_only_xhs_projects_public_fields_with_no_detail_or_media(self):
+        backend, ctx = self.server.plugins.loaded['paoe-intake']
+        before = desktop.tree(self.folder)
+        first = dict(id='card0001',title='甲',url='https://www.xiaohongshu.com/explore/card0001?secret=abc',
+                     images=['secret'],summary='secret',author='secret')
+        with patch.object(backend.sync,'_collection', side_effect=[
+                dict(rows=[first]), dict(rows=[first,dict(id='card0002',title='乙')])]) as scan, \
+                patch.object(backend.sync,'_candidate', side_effect=AssertionError), \
+                patch.object(backend.sync,'_staging', side_effect=AssertionError):
+            result = backend.list_cards(ctx,'xiaohongshu',None,2,'card0003')
+        self.assertTrue(result['limit_reached'])
+        self.assertFalse(result['boundary_found'])
+        self.assertEqual([row['id'] for row in result['items']],['card0001','card0002'])
+        self.assertNotIn('secret',str(result))
+        self.assertIsNone(result['items'][0]['time'])
+        self.assertNotIn('images:images',scan.call_args.args[1])
+        self.assertEqual(before,desktop.tree(self.folder))
+
+    def test_list_command_is_json_and_does_not_create_a_library(self):
+        import subprocess
+        cmd = [sys.executable,'-B','-X','utf8',str(ROOT/'paoe-intake/cli.py'),
+               '--installation-file',str(self.install),'list','--platform','bilibili',
+               '--folder-id','123','--limit','1','--json']
+        before = desktop.tree(self.folder)
+        result = subprocess.run(cmd, capture_output=True, encoding='utf8',timeout=20)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertIn('扫码',json.loads(result.stdout)['message'])
+        self.assertEqual(before,desktop.tree(self.folder))
+
     def test_command_uses_the_selected_workspace_and_never_expands_approval(self):
         import subprocess
         target = self.api(INTAKE+'add', dict(input='BV1234567890', note='私有手写笔记'))

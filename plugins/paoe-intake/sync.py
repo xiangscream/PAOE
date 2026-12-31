@@ -425,7 +425,7 @@ class Batch:
                 metadata['images'] = list(images)
 
 
-def _list_videos(batch, selected):
+def _sync_videos(batch, selected):
     listings = _favorites(batch.http, selected)
     batch.ctx.accounts['bilibili'] = dict(logged_in=True, user=listings['user'])
     groups = [row for row in listings['folders'] if row['selected']]
@@ -434,18 +434,23 @@ def _list_videos(batch, selected):
     if not groups:
         batch.receipt.update(needs_selection=True, message='请重新选择当前账号下的收藏夹')
         return []
+    return _list_videos(batch.http, groups, batch.limit, batch.known if batch.early else None)
+
+
+def _list_videos(http, groups, limit, known=None):
+    """List cards from already selected folders. No detail requests or writes."""
     videos = {}
     for folder in groups:
         page, consecutive = 1, 0
         while True:
             if folder['id'] == 'toview':
-                data = _later(batch.http)
+                data = _later(http)
             else:
                 media_id = int(folder['id'])
-                data = _bili(batch.http,
+                data = _bili(http,
                              f'/x/v3/fav/resource/list?media_id={media_id}&pn={page}&ps=20&order=mtime',
                              bili_video.videos)
-            for row in data['rows'][:batch.limit]:
+            for row in data['rows'][:limit]:
                 bv = row.get('bvid') or ''
                 if row.get('type') != 2 or not re.fullmatch('BV[A-Za-z0-9]{10}', bv):
                     continue
@@ -454,13 +459,13 @@ def _list_videos(batch, selected):
                 automatic = folder['id'] != 'toview' and folder['title'] == '吃的'
                 if automatic or bv not in videos:
                     videos[bv] = (row, folder['title'])
-                consecutive = consecutive+1 if batch.early and batch.known('bilibili', bv, automatic) else 0
+                consecutive = consecutive+1 if known and known('bilibili', bv, automatic) else 0
                 if consecutive >= 2:
                     break
-            if consecutive >= 2 or not data.get('more') or not data['rows'] or page*20 >= batch.limit:
+            if consecutive >= 2 or not data.get('more') or not data['rows'] or page*20 >= limit:
                 break
             page += 1
-    return sorted(videos.values(), key=lambda x: x[0].get('time') or 0, reverse=True)[:batch.limit]
+    return sorted(videos.values(), key=lambda x: x[0].get('time') or 0, reverse=True)[:limit]
 
 
 def _subtitles(batch, bv, detail, stage, metadata):
@@ -562,7 +567,7 @@ def _fetch_one(batch, row, folder, stage):
 def bilibili(batch, chosen):
     """At most four HTTP reads in flight. Keep ordered, per-item commits."""
     upcoming = []
-    for row, folder in _list_videos(batch, chosen):
+    for row, folder in _sync_videos(batch, chosen):
         if batch.known('bilibili', row['bvid'], folder == '吃的'):
             batch.skip(row['bvid'])
         else:
@@ -696,7 +701,7 @@ const nextPage = async () => {
 };
 """
 
-_XHS_CARDS = _XHS_OWNER + r"""
+_XHS_CARD_START = _XHS_OWNER + r"""
 if (%s) {
     if (!await nextPage()) return needs();
 }
@@ -704,14 +709,22 @@ const rows=[];
 for (const card of cards()) {
     const link=linkOf(card), id=noteID(link);
     if (!id) continue;
-    rows.push({id,url:link.href, title:text(card.querySelector('.title, .note-title')),
+    const title=text(card.querySelector('.title, .note-title'));
+"""
+_XHS_CARD_DETAILS = r"""
+    rows.push({id,url:link.href,title,
         author:text(card.querySelector('.author .name, .author-name, .nickname')),
         summary:text(card.querySelector('.desc, .note-desc, .content')), tags:tags(card),
         images:images(card,'.cover img,.note-image,.swiper img')});
+"""
+_XHS_CARD_END = r"""
 }
 if (!rows.length && !empty()) return {error:'未找到可确认的收藏卡片，请等我的收藏加载完成后再试'};
 return {rows,user:text(document.querySelector('.user-name, .user-nickname')),empty:empty()};
 """
+
+_XHS_CARDS = _XHS_CARD_START + _XHS_CARD_DETAILS + _XHS_CARD_END
+_XHS_LIST = _XHS_CARD_START + 'rows.push({id,title});' + _XHS_CARD_END
 
 _XHS_NOTE = _XHS_OWNER + r"""
 const key=%s;
@@ -877,31 +890,60 @@ def xhs_detail(batch, card):
     return detail.get('stop', False)
 
 
-def xiaohongshu(batch):
-    """Finish each card before the next scroll, preserving progress on verification."""
-    seen, consecutive = set(), 0
-    for page in range(batch.limit):
-        data = _collection(batch.ctx, _XHS_CARDS % ('true' if page else 'false'))
+def _xhs_rows(ctx, limit, script):
+    """Keep the platform order and skip repeated cards across scrolls."""
+    seen = set()
+    for page in range(limit):
+        data = _collection(ctx, script % ('true' if page else 'false'))
         if not isinstance(data.get('rows'), list):
-            raise ValueError('小红书没有返回收藏列表，已保存的候选仍在本机')
-        batch.ctx.accounts['xiaohongshu'] = dict(logged_in=True, user=data.get('user', ''))
+            raise ValueError('小红书没有返回收藏列表')
+        ctx.accounts['xiaohongshu'] = dict(logged_in=True, user=data.get('user', ''))
         previous = len(seen)
         for row in data['rows']:
             key = row.get('id', '')
             if key in seen or not re.fullmatch('[a-zA-Z0-9_-]{6,64}', key):
                 continue
             seen.add(key)
-            if batch.known('xiaohongshu', key, False):
-                batch.skip(key)
-                consecutive += 1
-                if batch.early and consecutive >= 2:
-                    return
-            else:
-                consecutive = 0
-                with _staging(batch.root) as stage:
-                    url, meta = _candidate(batch, 'xiaohongshu', key, row, '我的收藏', stage)
-                    batch.save(url, meta, stage)
-            if len(seen) >= batch.limit:
+            yield row
+            if len(seen) >= limit:
                 return
         if len(seen) == previous:
             return
+
+
+def xiaohongshu(batch):
+    """Finish each card before the next scroll, preserving progress on verification."""
+    consecutive = 0
+    for row in _xhs_rows(batch.ctx, batch.limit, _XHS_CARDS):
+        key = row['id']
+        if batch.known('xiaohongshu', key, False):
+            batch.skip(key)
+            consecutive += 1
+            if batch.early and consecutive >= 2:
+                return
+        else:
+            consecutive = 0
+            with _staging(batch.root) as stage:
+                url, meta = _candidate(batch, 'xiaohongshu', key, row, '我的收藏', stage)
+                batch.save(url, meta, stage)
+
+
+def recent(ctx, platform, folder_id, limit):
+    if platform == 'bilibili':
+        with bili_access.session(ctx) as http:
+            folders = _favorites(http, [folder_id])['folders']
+            chosen = [f for f in folders if f['selected']]
+            if not chosen:
+                raise ValueError('当前账号没有这个收藏夹，请核对收藏夹 ID')
+            rows = _list_videos(http, chosen, limit)
+        for row, title in rows:
+            bv = row['bvid']
+            yield dict(platform=platform, id=bv, title=row['title'], folder=title,
+                       folder_id=folder_id, time=_date(row['time']) or None,
+                       url='https://www.bilibili.com/video/'+bv)
+    else:
+        # No credential or signed URL leaves the dedicated browser.
+        for row in _xhs_rows(ctx, limit, _XHS_LIST):
+            yield dict(platform=platform, id=row['id'], title=row.get('title') or '',
+                       folder='我的收藏', time=None,
+                       url='https://www.xiaohongshu.com/explore/'+row['id'])
