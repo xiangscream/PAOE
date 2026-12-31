@@ -190,3 +190,38 @@ class Login(DesktopCase):
         row.click()
         expect(self.find('.panel')).to_contain_text('这份旧字幕还没核对到当前分集，暂不引用。')
         self.shot('subtitle-check')
+
+    def test_bili_access_diagnostics_preserve_saved_login(self):
+        self.demo.saved=True
+        self.open_page()
+        for reason in ['访问受限（HTTP 403）','访问受限（HTTP 412）','请求过多（HTTP 429）','网络连接失败','需要验证（-352）']:
+            message='B 站收藏列表：'+reason
+            self.page.route('**/api/plugins/paoe-intake/sync',lambda r:r.fulfill(
+                status=400,json=dict(ok=False,error=message)),times=1)
+            self.click('同步 B 站收藏')
+            expect(self.find('.intake-feedback')).to_contain_text(message)
+            expect(self.find('.channel').first).to_contain_text('可直接同步')
+            self.assertIn('status of 400',self.issues.pop())
+            if '412' in reason:self.shot('blocked-412')
+        self.assertFalse(self.requests('qr/start'))
+
+    def test_qr_error_shows_safe_reason_only(self):
+        self.open_page()
+        self.page.route('**/api/plugins/paoe-intake/bilibili/qr/start',lambda r:r.fulfill(
+            status=400,json=dict(ok=False,error='B 站扫码：请求过多（HTTP 429）',message='ticket=private')))
+        self.click('扫码登录 B 站')
+        expect(self.modal).to_contain_text('请求过多（HTTP 429）')
+        expect(self.modal).not_to_contain_text('private')
+        self.assertIn('status of 400',self.issues.pop())
+
+    def test_folder_rate_limit_keeps_saved_login(self):
+        self.demo.saved=True
+        self.open_page()
+        message='B 站收藏列表：请求过多（HTTP 429）'
+        self.page.route('**/api/plugins/paoe-intake/bilibili/folders',lambda r:r.fulfill(
+            status=400,json=dict(ok=False,error=message)))
+        self.click('选择收藏夹')
+        expect(self.find('dialog[open]')).to_contain_text(message)
+        self.assertIn('status of 400',self.issues.pop())
+        self.page.keyboard.press('Escape')
+        expect(self.find('.channel').first).to_contain_text('可直接同步')
