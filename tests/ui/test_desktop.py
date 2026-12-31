@@ -718,7 +718,7 @@ class DesktopTests(DesktopCase):
         self.assertFalse(self.demo.comments)
 
     def test_list_outside_work_keeps_reference_and_task(self):
-        ref='D:/Example/Checks/审阅稿 S070.md'
+        ref=(Path.cwd()/'Checks/审阅稿 S070.md').as_posix()
         self.demo.people[3]['tasks'][0]['artifact_ref']=ref
         rpc=self.demo.rpc
         calls=[]
