@@ -1,4 +1,5 @@
 """Offline panel return paths. All account, login and collection replies are fixtures."""
+from pathlib import Path
 from playwright.sync_api import expect
 from plugin_fixture import Plugins
 from test_desktop import DesktopCase
@@ -231,7 +232,7 @@ class XhsReturn(DesktopCase):
         locked='小红书专窗被占用，请关闭专用窗口后重试'
         pending='小红书专窗未就绪，请稍后再试'
         cases=[(400,locked,locked),(400,pending,pending),(400,busy,busy),
-               (500,'C:/private/token=secret','未能打开小红书专窗')]
+               (500,str(Path.cwd()/'private/token=secret'),'未能打开小红书专窗')]
         for code,raw,shown in cases:
             self.page.route(BASE+'login',lambda r:r.fulfill(status=code,json=dict(ok=False,error=raw)),times=1)
             self.click('打开小红书登录')
