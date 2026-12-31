@@ -40,7 +40,13 @@ version: 32
 `orient <project> <本人Sxxx>` 仍返回身份、入口、当前任务与待处理输入的完整摘要。加 `--read` 直接读取当前Project AGENTS、可选Home AGENTS、INDEX、ENTRY、TODO原文与来源，不处理消息或修改状态。
 `attention show <project> <本人Sxxx>` 读 Home 的 Current、Tasks 和 Notice；
 Rooter 使用 `attention rooter-show`。`inbox` 给待处理优先的 Mail 短表，
-`mail list/read` 展开原件。读取不等于输入已处理。
+`paos --json task digest --since 2h --project 3002` 只读变动工位的当前摘要、个人任务中带时间的增量块和其他原件的位置。用 `--after-seq 120` 替代时间窗可按序号继续。工位只读已登记的 TODO，摘要省去引用清单，共用稿只列位置。按标题时间筛选，不能还原被覆写的原文。默认上限 12000 字符，`truncated` 为真时缩短范围或调大 `--max-chars`。
+
+`paos --json content changes --after 120` 按序号升序，默认每页 50 条。`has_more` 为真时用 `next_after` 作为下一页的 `--after`。读取不推进消费游标。
+
+`paos --json mail list 1001 S001 --pending --limit 5` 只列待办。可选 `--state all|pending|handled`。默认列全部，未配对来信仍在 all 中。总数和待办数按完整邮箱统计，`count` 是本次返回数。读信不等于办结。
+
+跨席交接首选 `paos agent send`，第一项是发件项目。`mail send` 仅作底层静默兼容。重试保留原发件项目和消息号，只需补提醒时用 `paos wake trigger`。Windows PowerShell 直接传多行参数用安装目录的 `bin/paos.ps1`。通过 `.cmd` 发多行正文请用 `--body '@正文.md'`（UTF-8）或 `--body -` 从 UTF-8 标准输入读取。
 
 TODO 仍为 `paos-todo/v4`：身份 frontmatter、自由 Markdown 的 Pinned、Current 小字段和 Tasks 勾选列表；日常优先 `task new/log/resume`，直接维护可用 `attention todo-update/todo-write`（Rooter 使用对应 `rooter-*` 命令）。
 `Current.doing` 是本人填写的可选当前动作，Markdown 中写作 `Doing`。工位与 Rooter 可用 `--set "doing=正在核对原件"` 更新，或用 `--set "doing="` 清空。成员摘要和详情读取同一原句；旧 TODO 无该字段时返回空字符串。目标、下一步和等待各自保留。

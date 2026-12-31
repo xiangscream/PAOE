@@ -99,7 +99,9 @@ def add_phase_parsers(sub):
         "content", help="Read and consume versions of changed originals"
     ).add_subparsers(dest="content_command", required=True)
     add_watch_parser(content)
-    changes = content.add_parser("changes", help="Read changes after a sequence number")
+    changes = content.add_parser("changes", help="按序号分页查看变更",
+        description="只读序号大于 --after 的记录，默认 50 条。has_more 为真时用 next_after 接下一页。"
+                    "空页保留传入的游标，不提交消费位置。")
     changes.add_argument("--after", type=int, default=None)
     changes.add_argument("--home", help="Resume from this Home's committed consumption cursor")
     changes.add_argument("--limit", type=int, default=50)
