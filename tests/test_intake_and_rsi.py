@@ -328,7 +328,12 @@ class PluginTests(unittest.TestCase):
         backend, ctx = self.server.plugins.loaded['paoe-intake']
         sync = backend.sync
         receipt = dict(warnings=[])
-        with patch.object(sync, '_browser', return_value='fixture.exe'), patch.object(sync, 'sleep'), \
+        profile = sync._profile(ctx,'xiaohongshu')
+        profile.mkdir(parents=True)
+        file = profile/'DevToolsActivePort'
+        file.write_bytes(b'old')
+        with patch.object(sync, '_browser', return_value='fixture.exe'), \
+                patch.object(sync, 'sleep', side_effect=lambda _: file.write_bytes(b'new')), \
                 patch.object(sync, '_browser_endpoint', side_effect=[sync.WindowClosed(),(1234,'nonce')]), \
                 patch.object(sync.login_window, 'state', return_value='owned'), \
                 patch.object(sync, '_finish_background') as finish:

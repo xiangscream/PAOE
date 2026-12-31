@@ -185,15 +185,24 @@ def _close_started(ctx, platform, process, receipt):
     try:
         # A failed startup can unwind before Edge publishes the port file.
         # Wait for that file only, never for a successful login or page load.
-        for attempt in range(12):
-            try:
-                port, nonce = _browser_endpoint(ctx, platform)
-                break
-            except WindowClosed:
-                if attempt == 11:
-                    raise
-                sleep(0.25)
-        if login_window.state(_browser(), _profile(ctx, platform), PAGES[platform], port) != 'owned':
+        profile = _profile(ctx, platform)
+        file = profile/'DevToolsActivePort'
+        # An old port can take seconds to reject a connection on Windows.
+        # Do not reconnect to that same endpoint on each readiness check.
+        previous = None
+        for _ in range(12):
+            content = file.read_bytes() if file.is_file() and file.resolve() == file else b''
+            if content and content != previous:
+                previous = content
+                try:
+                    port, nonce = _browser_endpoint(ctx, platform)
+                    break
+                except WindowClosed:
+                    continue
+            sleep(0.25)
+        else:
+            raise ValueError(login_window.NOT_READY)
+        if login_window.state(_browser(), profile, PAGES[platform], port) != 'owned':
             raise ValueError(login_window.BUSY)
         _finish_background(ctx, platform, process, port, nonce, receipt)
     except (NeedsLogin, OSError, ValueError):
