@@ -2,7 +2,7 @@
 // a note. reading.js turns data-href into an explicit, project-scoped action.
 (function () {
   'use strict'
-  function renderMarkdown(text, target) {
+  function renderMarkdown(text, target, offsets) {
     const doc = target.ownerDocument
     const make = tag => doc.createElement(tag)
     const decode = value => value.replace(/&(lt|gt|amp|quot|apos);/g,
@@ -65,7 +65,10 @@
     // prose between comments stays visible. Fenced code consumes raw lines.
     const comment = /^ {0,3}<!--(?:(?!-->).)*-->[ \t]*$/
     const cells = line => line.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(v=>v.trim())
-    function blocks(lines, parent, depth) {
+    function mark(element,index) {
+      if(offsets?.[index]!==undefined)element.dataset.sourceOffset=offsets[index]
+    }
+    function blocks(lines, parent, depth, first=0) {
       if (depth > 10) { parent.append(lines.join('\n')); return }
       const table = i => lines[i].includes('|') && lines[i+1]?.includes('|') &&
         cells(lines[i+1]).every(t=>/^:?-{3,}:?$/.test(t))
@@ -73,6 +76,7 @@
       while (i<lines.length) {
         const line = lines[i]
         if (!line.trim() || comment.test(line)) { i++; continue }
+        const start=first+i
         const open = line.match(fence), title=line.match(heading), bullet=line.match(list)
         let node
         if (open) {
@@ -85,6 +89,8 @@
           }
           node=make('pre')
           code.textContent=raw.join('\n')
+          if(!depth&&code.firstChild)mark(code,start+1)
+          else mark(node,start)
           node.append(code)
         } else if (title) {
           node=make('h'+title[1].length)
@@ -97,13 +103,14 @@
           const paragraph=[]
           while (i<lines.length && quote.test(lines[i])) paragraph.push(lines[i++].replace(quote,''))
           node=make('blockquote')
-          blocks(paragraph,node,depth+1)
+          blocks(paragraph,node,depth+1,start)
         } else if (table(i)) {
           node=make('table')
           const body=make('tbody')
-          function addRow(section, source, tag) {
+          function addRow(section, index, tag) {
             const tr=make('tr')
-            for (const item of cells(source)) {
+            mark(tr,first+index)
+            for (const item of cells(lines[index])) {
               const cell=make(tag)
               inline(cell,item)
               tr.append(cell)
@@ -111,9 +118,9 @@
             section.append(tr)
           }
           const head=make('thead')
-          addRow(head,line,'th')
+          addRow(head,i,'th')
           i+=2
-          while (i<lines.length && lines[i].includes('|') && !comment.test(lines[i])) addRow(body,lines[i++],'td')
+          while (i<lines.length && lines[i].includes('|') && !comment.test(lines[i])) addRow(body,i++,'td')
           node.append(head,body)
         } else if (bullet) {
           const ordered=/^\d/.test(bullet[2]), indent=bullet[1].length
@@ -123,6 +130,7 @@
             const part=lines[i].match(list)
             if (!part || part[1].length!==indent || /^\d/.test(part[2])!==ordered) break
             const item=make('li')
+            mark(item,first+i)
             const task=part[3].match(/^\[([ xX/?])\]\s+/)
             if (task) {
               const input=make('input')
@@ -137,17 +145,26 @@
             const children=[]
             while (i<lines.length && lines[i].trim() && lines[i].search(/\S/)>indent)
               children.push(lines[i++].slice(indent+1))
-            if (children.length) blocks(children,item,depth+1)
+            if (children.length) blocks(children,item,depth+1,first+i-children.length)
             node.append(item)
           }
         } else {
           node=make('p')
           do {
             if (comment.test(lines[i])) { i++; continue }
-            if (node.childNodes.length) node.append(make('br'))
-            inline(node,lines[i++])
+            let run=node
+            if (node.childNodes.length) {
+              node.append(make('br'))
+              if (offsets) {
+                run=make('span')
+                mark(run,first+i)
+                node.append(run)
+              }
+            }
+            inline(run,lines[i++])
           } while (i<lines.length && lines[i].trim() && ![heading,fence,list,quote,divider].some(re=>re.test(lines[i])) && !table(i))
         }
+        if(offsets&&!node.matches('ul,ol,table,blockquote,pre'))mark(node,start)
         parent.append(node)
       }
     }

@@ -183,6 +183,93 @@ class DesktopTests(DesktopCase):
         expect(self.page.get_by_label('编辑原稿')).to_have_value(source)
         self.assertFalse(self.demo.mutations)
 
+    def test_edit_current_block_without_moving_an_unsaved_draft(self):
+        # Quotes add separator lines; block IDs and standalone comments disappear.
+        # Identical headings must still resolve to the right source location.
+        parts=['## 勘景\n\n> 现场笔记\n**第 '+str(i)+' 天**\n^day-'+str(i)+
+               '\n<!-- 内部记录 -->\n\n| 镜头 | 时间 |\n| --- | --- |\n| 石桥 | 06:10 |' for i in range(48)]
+        source='\n\n'.join(parts)
+        self.demo.text=source.replace('\n','\r\n')
+        self.start()
+        self.click('任务清单')
+        self.find('.task-row').first.click()
+        read=self.find('.reading>article')
+        field=self.page.get_by_label('编辑原稿')
+        self.tool('编辑')
+        expect(field).to_be_focused()
+        self.assertEqual(field.evaluate('e=>[e.selectionStart,e.scrollTop]'),[0,0])
+        self.tool('编辑')
+        target=read.get_by_text('勘景',exact=True).nth(23)
+        target.evaluate('e=>e.scrollIntoView({block:"start"})')
+        self.tool('编辑')
+        expect(field).to_be_focused()
+        self.assertEqual(field.evaluate('e=>e.selectionStart'),source.index(parts[23]))
+        self.assertTrue(field.evaluate('e=>e.scrollTop>0 && e.scrollTop+e.clientHeight<e.scrollHeight'))
+        self.shot('editor-current')
+        self.tool('编辑')
+        expect(target).to_be_in_viewport()
+        read.locator('tbody tr').nth(28).evaluate('e=>e.scrollIntoView({block:"start"})')
+        self.tool('编辑')
+        start=source.index('| 石桥',source.index(parts[28]))
+        self.assertEqual(field.evaluate('e=>e.selectionStart'),start)
+        self.page.keyboard.insert_text('备选')
+        field.evaluate('(e,start)=>e.setSelectionRange(start,start+2)',start)
+        self.tool('对照')
+        read.evaluate('e=>e.scrollTop=0')
+        self.tool('编辑')
+        self.assertEqual(field.evaluate('e=>e.value.slice(e.selectionStart,e.selectionEnd)'),'备选')
+        self.assertFalse(self.demo.mutations)
+
+    def test_reflow_keeps_the_reading_block_across_tools(self):
+        self.demo.text='\n\n'.join('## 第 '+str(i)+' 段\n\n'+'同一个镜头从石桥走到北坡，沿路采集环境声。'*12
+                                  for i in range(60))
+        self.start()
+        self.click('任务清单')
+        self.find('.task-row').first.click()
+        read=self.find('.reading>article')
+        anchor=read.get_by_text('第 37 段',exact=True)
+        for width in (1024,1440,390):
+            self.page.set_viewport_size(dict(width=width,height=820))
+            anchor.evaluate('e=>e.scrollIntoView({block:"start"})')
+            for name in ['对照','批注','编辑','编辑','批注','批注']*2:
+                self.tool(name)
+                if read.is_visible():
+                    y=anchor.evaluate('e=>e.getBoundingClientRect().top-e.parentElement.getBoundingClientRect().top')
+                    self.assertAlmostEqual(y,0,delta=1,msg=(width,name))
+                else:
+                    self.assertEqual(self.page.get_by_label('编辑原稿').evaluate('e=>e.selectionStart'),
+                                     self.demo.text.index('## 第 37 段'))
+
+    def check_text_position(self,selector,line):
+        self.find('.reading>article').locator(selector).evaluate("""(el,line)=>{
+          const text=el.firstChild, i=text.data.indexOf(line), r=document.createRange()
+          r.setStart(text,i); r.setEnd(text,i+1)
+          const area=el.closest('article')
+          area.scrollTop+=r.getBoundingClientRect().top-area.getBoundingClientRect().top
+        }""",line)
+        self.tool('编辑')
+        field=self.page.get_by_label('编辑原稿')
+        self.assertEqual(field.evaluate('e=>e.selectionStart'),self.demo.text.replace('\r\n','\n').index(line))
+        self.tool('编辑')
+
+    def test_plain_text_edit_starts_on_the_visible_line(self):
+        self.demo.text='\r\n'.join('第 '+str(i)+' 行' for i in range(200))
+        self.demo.people[0]['tasks'][0]['present']='Works/录音日志.txt'
+        self.start()
+        self.click('任务清单')
+        self.find('.task-row').first.click()
+        self.check_text_position('pre','第 123 行')
+
+    def test_long_code_and_soft_line_breaks_keep_source_lines(self):
+        lines='\n'.join('第 '+str(i)+' 行' for i in range(150))
+        code='\n'.join('const number'+str(i)+' = '+str(i) for i in range(100))
+        self.demo.text=lines+'\n\n~~~js\n'+code+'\n~~~'
+        self.start()
+        self.click('任务清单')
+        self.find('.task-row').first.click()
+        self.check_text_position('p span:text-is("第 82 行")','第 82 行')
+        self.check_text_position('pre code','const number67 = 67')
+
     def test_review_and_conflict(self):
         self.start()
         self.work()
@@ -431,6 +518,44 @@ class DesktopTests(DesktopCase):
             self.shot('health-'+code)
         calls=[d['action'] for k,d in self.demo.log if k=='setup/wake']
         self.assertEqual(calls,['health']*(len(cases)+1))
+
+    def test_reachable_receivers_with_configuration_warnings(self):
+        self.demo.connections_by_home['S001']=dict(driver='codex',state='needs_repair',status='reachable',
+                                                    reason='请从原会话核对启动配置。')
+        self.start()
+        self.click('工作区设置')
+        self.click('客户端与会话')
+        form=self.find('.wake-form')
+        status=form.get_by_role('status',name='连接状态')
+        expect(status).to_contain_text('连接可达，配置待核对')
+        expect(status).not_to_contain_text('连接需处理')
+        expect(form).to_contain_text('请从原会话核对启动配置。')
+        expect(form.locator('.lamp.live')).to_have_count(0)
+        verify=form.get_by_role('button',name='验证连通')
+        verify.focus()
+        self.page.keyboard.press('Enter')
+        expect(verify).to_be_focused()
+        self.page.set_viewport_size(dict(width=320,height=760))
+        for code,caption in [('busy','接收端忙碌'),('idle','接收端空闲')]:
+            self.demo.connections_by_home['S001'].update(driver='opencode',status=code)
+            verify.click()
+            expect(status).to_contain_text(caption+'，配置待核对')
+            expect(form.locator('.clients')).to_be_hidden()
+            self.assertTrue(form.evaluate('e=>e.scrollWidth<=e.clientWidth'))
+        self.shot('config-check')
+        self.assertTrue(all(d['action']=='health' for k,d in self.demo.log if k=='setup/wake'))
+
+    def test_read_only_client_can_check_without_binding_or_repair(self):
+        self.demo.readonly=True
+        self.demo.connections_by_home['S001']=dict(driver='codex',state='needs_repair',status='reachable',
+                                                    reason='请核对客户端配置。',auto_repairable=True)
+        self.start()
+        self.click('工作区设置')
+        self.click('客户端与会话')
+        form=self.find('.wake-form')
+        expect(form).to_contain_text('请核对客户端配置。')
+        expect(form.locator('button:visible')).to_have_text(['验证连通'])
+        expect(form.locator('details')).to_have_count(0)
 
     def test_activity(self):
         self.start()

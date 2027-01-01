@@ -5,7 +5,7 @@ export default function register({registerRailView}){
 }
 
 const sections={workflow:'工作流',skill:'技能',tool:'工具',friction:'摩擦与改进'}
-const states={active:'在用',open:'待处理',resolved:'已解决',unknown:'未标状态'}
+const states={open:'待处理',resolved:'已解决',unknown:'未标状态'}
 const label=value=>states[value]||value||states.unknown
 
 async function render(root,host){
@@ -25,6 +25,7 @@ async function render(root,host){
   filter.setAttribute('aria-label','按状态筛选')
   query.oninput=filter.onchange=draw
   tools.append(icon('search'),query,filter)
+  nav.setAttribute('role','group')
   nav.setAttribute('aria-label','方法分类')
   for(const [key,name] of Object.entries(sections)){
     const tab=button(name,()=>switchTo(key))
@@ -51,6 +52,7 @@ async function render(root,host){
       const count=id==='friction'?data.frictions.total:catalog(id).length
       tab.replaceChildren(sections[id],el('span','code',String(count)))
       tab.setAttribute('aria-label',sections[id])
+      tab.setAttribute('aria-description',count+' 项'+(id==='workflow'||id==='skill'?'在用':''))
       tab.setAttribute('aria-pressed',String(key===id))
     }
     title.textContent=log?'摩擦与改进':'方法库'
@@ -128,7 +130,12 @@ async function render(root,host){
       },'method-row')
       const info=el('div','method-copy')
       info.append(el('strong','',item.title||item.id))
-      if(type==='skill')info.append(el('span','muted','近 30 天 '+item.uses_30d+' 次　·　累计 '+item.uses+' 次　·　'+item.projects+' 个项目'))
+      if(type==='skill'){
+        const usage=el('span','method-usage muted')
+        for(const value of ['近 30 天 '+item.uses_30d+' 次','累计 '+item.uses+' 次',item.projects+' 个项目'])
+          usage.append(el('span','',value))
+        info.append(usage)
+      }
       if(type==='tool')info.append(el('span','muted',item.purpose))
       if(type==='workflow')info.append(el('span','muted',[item.section,...item.tags].filter(Boolean).join('　·　')||item.id))
       if(type==='friction'){
@@ -136,9 +143,14 @@ async function render(root,host){
         const text=item.summary.startsWith(item.title+'\n')?item.summary.slice(item.title.length+1):item.summary
         if(text&&text!==item.title)info.append(el('span','issue-summary',text))
       }
-      const state=el('span','method-state',type==='tool'?item.maintainer:label(item.status))
-      if(type!=='tool')state.dataset.status=item.status
-      row.append(info,state,icon('next'))
+      row.append(info)
+      if(type==='tool')row.append(el('span','method-state',item.maintainer))
+      if(type==='friction'){
+        const state=el('span','method-state',label(item.status))
+        state.dataset.status=item.status
+        row.append(state)
+      }
+      row.append(icon('next'))
       box.append(row)
     }
   }

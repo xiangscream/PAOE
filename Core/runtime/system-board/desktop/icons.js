@@ -3,6 +3,7 @@
   const paths={
     library:'M3 4h4v16H3zm6 0h4v16H9zm6 1 4-1 3 15-4 1z',
     archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+    imageOff:'M3 3l18 18M7 4h13v13M4 7v13h13M4 17l5-5 3 3m2-6a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
     mark:'M3 3h13v4H3zm13 4h5v8h-5zM3 11h13v4H7v6H3z',
     board:'M3 4h7v6H3zM14 14h7v6h-7zM10 7h7v7M6 10v7h8',
     list:'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1',

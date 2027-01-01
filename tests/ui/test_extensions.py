@@ -7,6 +7,40 @@ from plugin_fixture import Plugins
 class Extensions(DesktopCase):
     fixture=Plugins
 
+    def test_method_choices_fit_the_pane_with_counts_and_keyboard_focus(self):
+        original=self.demo.overview
+        def catalog():
+            data=original()
+            for kind,count in [('workflows',12),('skills',26),('tools',28)]:
+                data[kind]=[dict(data[kind][0],id=str(i)) for i in range(count)]
+            data['frictions']['total']=107
+            return data
+        self.demo.overview=catalog
+        self.start()
+        self.click('方法与演进')
+        choices=self.find('.method-tabs')
+        expect(choices.locator('.code')).to_have_text(['12','26','28','107'])
+        for width in [390,320,440,1024]:
+            self.page.set_viewport_size(dict(width=width,height=820))
+            with self.subTest(width=width):
+                self.assertTrue(choices.evaluate("""nav=>{
+                  const bounds=nav.getBoundingClientRect()
+                  return nav.scrollWidth<=nav.clientWidth && [...nav.children].every(button=>{
+                    const rect=button.getBoundingClientRect()
+                    return rect.left>=bounds.left && rect.right<=bounds.right+1 &&
+                           button.scrollWidth<=button.clientWidth && rect.height>=32
+                  })
+                }"""))
+        self.page.set_viewport_size(dict(width=320,height=820))
+        choices.get_by_role('button',name='工具',exact=True).focus()
+        self.page.keyboard.press('Tab')
+        last=choices.get_by_role('button',name='摩擦与改进',exact=True)
+        expect(last).to_be_focused()
+        self.page.keyboard.press('Enter')
+        expect(last).to_have_attribute('aria-pressed','true')
+        expect(self.find('.issues .method-row').first).to_be_visible()
+        self.shot('methods-short')
+
     def test_read_methods_and_record(self):
         self.start()
         self.click('方法与演进')
