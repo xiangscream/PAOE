@@ -40,7 +40,18 @@ version: 32
 `orient <project> <本人Sxxx>` 仍返回身份、入口、当前任务与待处理输入的完整摘要。加 `--read` 直接读取当前Project AGENTS、可选Home AGENTS、INDEX、ENTRY、TODO原文与来源，不处理消息或修改状态。
 `attention show <project> <本人Sxxx>` 读 Home 的 Current、Tasks 和 Notice；
 Rooter 使用 `attention rooter-show`。`inbox` 给待处理优先的 Mail 短表，
-`paos --json task digest --since 2h --project 3002` 只读变动工位的当前摘要、个人任务中带时间的增量块和其他原件的位置。用 `--after-seq 120` 替代时间窗可按序号继续。工位只读已登记的 TODO，摘要省去引用清单，共用稿只列位置。按标题时间筛选，不能还原被覆写的原文。默认上限 12000 字符，`truncated` 为真时缩短范围或调大 `--max-chars`。
+`paos --json task digest --since 2h --project 3002` 只读变动工位的当前摘要、带时间的任务记录、明确共享的临时交付和其他原件的位置。用 `--after-seq 120` 替代时间窗可按序号继续。工位只读已登记的 TODO，摘要省去引用清单，共用稿只列位置。按标题时间筛选，不能还原被覆写的原文。默认上限 12000 字符，`truncated` 为真时缩短范围或调大 `--max-chars`。
+
+临时协助没有任务号时，把以下三行内容写在本人 TODO 的 `# Pinned`。用实际时间、简短处理结果、原件位置和唯一块号替换示例。时间精确到秒，带时区。标题固定为“临时协助”，处理和链接写在同一行，与块号之间空一行。
+
+```md
+### 2027-01-01T09:00:00+08:00 · 临时协助
+已交演示稿 [演示](Works/demo.html)
+
+^visible-demo
+```
+
+`blocks` 中这条记录的 `kind` 为 `assistance`，`task` 为 `null`。`current` 仍是本人的当前主线。摘要只展示这条记录，不打开链接。带有隐藏注释的记录不展示。要保留为个人备注，省略共享块号。
 
 `paos --json content changes --after 120` 按序号升序，默认每页 50 条。`has_more` 为真时用 `next_after` 作为下一页的 `--after`。读取不推进消费游标。
 

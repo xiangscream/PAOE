@@ -51,10 +51,49 @@ def _window(data, since, after):
     return start, end, rows
 
 
-def _blocks(tasks, start, end):
-    """Task bodies only. Pinned, delivery references and note links are never followed."""
-    found = []
-    for task in tasks:
+# Only a deliberately shared, anchored result is eligible. Never return a Pinned section
+# or scan to an arbitrary later anchor; the next line may be private.
+_ASSISTANCE = re.compile(
+    r"^### (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:\d\d)) · 临时协助\n"
+    r"\n?[^\s#>\x60~^<][^\n]*\n\n\^visible-[\w-]+$", re.M)
+
+
+def _assistance(pinned):
+    """Ignore examples in Markdown fences and hidden notes. Keep original block offsets."""
+    fence = ""
+    comment_end = ""
+    offset = 0
+    for line in pinned.splitlines(keepends=True):
+        pos = offset
+        offset += len(line)
+        marker = re.match(r"^(\x60{3,}|~{3,})(.*)$", line.lstrip())
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif comment_end:
+            if comment_end in line:
+                comment_end = ""
+        elif marker:
+            fence = marker[1]
+        elif "<!--" in line and line.rfind("<!--") > line.rfind("-->"):
+            comment_end = "-->"
+        elif line.count("%%") % 2:
+            comment_end = "%%"
+        elif match := _ASSISTANCE.match(pinned, pos):
+            if "<!--" in match[0] or "%%" in match[0]:
+                continue  # Even a shared result must not expose inline private comments.
+            try:
+                at = _utc(match[1])
+            except ValueError:
+                continue
+            yield at, {"task": None, "kind": "assistance", "text": match[0]}
+
+
+def _blocks(doc, start, end):
+    """Merge dated entries without attaching a temporary result to the current task."""
+    found = [(at, item) for at, item in _assistance(doc["pinned"])
+             if (start is None or at >= start) and at <= end]
+    for task in doc["tasks"]:
         text = task.get("body", "")
         heads = list(ENTRY.finditer(text))
         for i, head in enumerate(heads):
@@ -138,7 +177,7 @@ def digest(installation, args):
                 member.pop(key, None)
             continue
         if "blocks" in member:
-            logs.append((member, _blocks(doc["tasks"], start, end)))
+            logs.append((member, _blocks(doc, start, end)))
     # Keep a long first entry from hiding other seats or the paths of changed work.
     for item in works:
         artifacts.append(item)

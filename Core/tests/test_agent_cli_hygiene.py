@@ -87,6 +87,62 @@ class DigestTests(unittest.TestCase):
             self.assertFalse(result['truncated'])
         self.assertEqual(snapshot(f.root), before)
 
+    def test_shared_assistance_only_with_explicit_anchor_and_one_result_line(self):
+        at = datetime.now(timezone.utc).replace(microsecond=0)
+        stamp = at.isoformat()
+        before = (at - timedelta(hours=3)).isoformat()
+        later = (at + timedelta(hours=1)).isoformat()
+        title = f'### {stamp} · 临时协助'
+        block = f'{title}\n已交演示稿 Works/demo.html\n\n^visible-one'
+        pinned = '\n\n'.join([
+            'SECRET_PIN', block, 'SECRET_AFTER',
+            f'{title}\nSECRET_PRIVATE\n\n^private',
+            f'### {stamp} · 私人\nSECRET_OTHER\n\n^visible-other',
+            f'{title}\n说明\nSECRET_EXTRA\n\n^visible-extra',
+            f'{title}\nSECRET_NO_ANCHOR',
+            f'~~~md\n{title}\nSECRET_CODE\n\n^visible-code\n~~~',
+            f'<!--\n{title}\nSECRET_COMMENT\n\n^visible-comment\n-->',
+            f'%%\n{title}\nSECRET_OBSIDIAN\n\n^visible-hidden\n%%',
+            f'{title}\n交付 <!--SECRET_INLINE-->\n\n^visible-inline',
+            f'{title}\n交付 %%SECRET_INLINE%%\n\n^visible-hidden-inline',
+            f'### 2027-02-31T10:00:00Z · 临时协助\nSECRET_INVALID\n\n^visible-bad',
+            f'### {before} · 临时协助\nSECRET_OLD\n\n^visible-old',
+            f'### {later} · 临时协助\nSECRET_FUTURE\n\n^visible-future',
+        ])
+        todo = self.f.write('Workstations/S031/TODO.md', render_todo(
+            home_kind='project_agent', home_id='S031', project_id='3002', pinned=pinned,
+            objective='本人主线', next_action='继续主线', tasks=[]))
+        with changes_db(self.f.data) as db:
+            record_version(db, str(todo), 'one', 'original', 'watcher')
+            db.execute('UPDATE changes SET recorded_at=?', (at.strftime('%Y-%m-%d %H:%M:%S'),))
+            record_version(db, str(todo), 'two', 'original', 'watcher')
+        initial = snapshot(self.f.root)
+        for window in (['--since','2h'], ['--after-seq','1']):
+            result = cli(self.i,'task','digest','--project','3002',*window)
+            member, = result['members']
+            self.assertEqual(member['blocks'], [{'task': None, 'kind':'assistance', 'text':block}])
+            self.assertEqual(member['current']['objective'], '本人主线')
+            self.assertFalse(result['truncated'])
+            self.assertNotIn('SECRET', str(result))
+        self.assertEqual(snapshot(self.f.root),initial)
+
+    def test_assistance_and_task_entries_share_order_and_budget(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        old = (now-timedelta(minutes=30)).isoformat()
+        entry = f'### {now.isoformat()} · 临时协助\n\n交付 Works/result.md ' + '长'*850 + '\n\n^visible-report'
+        todo = self.f.write('Workstations/S031/TODO.md', render_todo(
+            home_kind='project_agent',home_id='S031',project_id='3002',pinned=entry,
+            objective='主线',next_action='验证',tasks=[
+                dict(id='T1',state='doing',title='主线',body=f'### {old} · 进展\n原记录\n\n^main')]))
+        with changes_db(self.f.data) as db:
+            record_version(db,str(todo),'one','original','watcher')
+        result = cli(self.i,'task','digest')
+        self.assertEqual([b['task'] for b in result['members'][0]['blocks']], [None,'T1'])
+        short = cli(self.i,'task','digest','--max-chars','800')
+        self.assertTrue(short['truncated'])
+        self.assertIn('Works/result.md', str(short))
+        self.assertLessEqual(len(json.dumps(short,ensure_ascii=False,indent=2)),800)
+
     def test_rooter_identity_long_log_and_same_second_boundary(self):
         f = self.f
         at = datetime.now(timezone.utc).replace(microsecond=0)
