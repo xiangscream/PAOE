@@ -54,7 +54,7 @@ def _window(data, since, after):
 # Only a deliberately shared, anchored result is eligible. Never return a Pinned section
 # or scan to an arbitrary later anchor; the next line may be private.
 _ASSISTANCE = re.compile(
-    r"^### (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:\d\d)) · 临时协助\n"
+    r"^### (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})) · 临时协助\n"
     r"\n?[^\s#>\x60~^<][^\n]*\n\n\^visible-[\w-]+$", re.M)
 
 
