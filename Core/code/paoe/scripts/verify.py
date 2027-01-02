@@ -18,43 +18,22 @@ CORE = Path(__file__).resolve().parents[1]
 PACKAGE = CORE.parents[1]
 
 
-def _load_skip_ids(path: str | None) -> set[str]:
-    if not path:
-        return set()
-    p = Path(path)
-    if not p.is_file():
-        return set()
-    return {line.strip() for line in p.read_text(encoding='utf-8').splitlines() if line.strip()}
-
-
-def _filter_suite(suite: unittest.TestSuite, skip_ids: set[str], exclude_subdirs: set[str],
-                  skipped_counter: list[int]) -> unittest.TestSuite:
-    kept = unittest.TestSuite()
+def _remaining(suite, verified):
+    """Exclude only exact test IDs that passed inside this unpacked archive."""
     for item in suite:
         if isinstance(item, unittest.TestSuite):
-            kept.addTest(_filter_suite(item, skip_ids, exclude_subdirs, skipped_counter))
-        else:
-            tid = item.id()
-            mod_name = item.__class__.__module__
-            top_pkg = mod_name.split('.')[0] if '.' in mod_name else ''
-            if top_pkg in exclude_subdirs or tid in skip_ids:
-                skipped_counter[0] += 1
-                continue
-            kept.addTest(item)
-    return kept
+            yield from _remaining(item, verified)
+        elif item.id() not in verified:
+            yield item
 
 
-def _run_discover_filtered(start_dir: str, pattern: str, skip_file: str | None,
-                           exclude_subdirs: set[str]) -> int:
-    loader = unittest.defaultTestLoader
-    raw = loader.discover(start_dir=start_dir, pattern=pattern)
-    skip_ids = _load_skip_ids(skip_file)
-    skipped_counter = [0]
-    filtered = _filter_suite(raw, skip_ids, exclude_subdirs, skipped_counter)
-    if skipped_counter[0]:
-        print(f'[dedup] skipped {skipped_counter[0]} already-verified or excluded tests', flush=True)
-    result = unittest.TextTestRunner(verbosity=2).run(filtered)
-    return 0 if result.wasSuccessful() else 1
+def _run_remaining(skip_file):
+    verified = set(Path(skip_file).read_text(encoding='utf-8').splitlines())
+    suite = unittest.defaultTestLoader.discover('tests')
+    tests = unittest.TestSuite(_remaining(suite, verified))
+    print(f'[dedup] {suite.countTestCases() - tests.countTestCases()} required checks already passed')
+    result = unittest.TextTestRunner(verbosity=2).run(tests)
+    return 0 if result.wasSuccessful() and result.testsRun else 1
 
 
 def run(label, arguments, cwd=PACKAGE):
@@ -73,32 +52,21 @@ def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--include-legacy', action='store_true',
                         help='Also run one-off historical migration tests under Core/tests/legacy/')
-    parser.add_argument('--skip-tests-file', default=os.environ.get('PAOS_VERIFY_SKIP_TESTS') or '',
-                        help='Newline-delimited unittest IDs already verified in an earlier step')
-    parser.add_argument('--exclude-subdirs', default=os.environ.get('PAOS_VERIFY_EXCLUDE_SUBDIRS') or '',
-                        help='Comma-separated subdirs under Core/tests to exclude (legacy excluded by default)')
-    parser.add_argument('--_discover', nargs=2, metavar=('START', 'PATTERN'), help=argparse.SUPPRESS)
+    parser.add_argument('--skip-tests-file', help=argparse.SUPPRESS)
+    parser.add_argument('--_remaining', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
 
-    excludes = {s.strip() for s in args.exclude_subdirs.split(',') if s.strip()}
-    if not args.include_legacy:
-        excludes.add('legacy')
+    if args._remaining:
+        return _run_remaining(args._remaining)
 
-    if args._discover:
-        return _run_discover_filtered(args._discover[0], args._discover[1],
-                                      args.skip_tests_file or None, excludes)
-
-    discover_cmd = [str(Path(__file__).resolve()), '--_discover', 'tests', 'test_*.py']
+    discover_cmd = ['-m', 'unittest', 'discover', '-s', 'tests', '-v']
     if args.skip_tests_file:
-        discover_cmd.extend(['--skip-tests-file', args.skip_tests_file])
-    if excludes:
-        discover_cmd.extend(['--exclude-subdirs', ','.join(sorted(excludes))])
-    if args.include_legacy:
-        discover_cmd.append('--include-legacy')
+        discover_cmd = [str(Path(__file__).resolve()), '--_remaining',
+                        str(Path(args.skip_tests_file).resolve())]
 
     results = [
         run('Architecture', [str(CORE / 'scripts/check_architecture.py')]),
@@ -109,6 +77,10 @@ def main(argv: list[str] | None = None):
         run('Codex registered Home preparation', ['-m', 'unittest', 'discover', '-s', str(CORE / 'scripts/tests'), '-p', 'test_codex_session_start_guard.py', '-v']),
         run('Python syntax', ['-m', 'compileall', '-q', str(CORE / 'scripts'), str(PACKAGE / 'portable.py'), str(PACKAGE / 'runtime/system-board')]),
     ]
+    # legacy has no __init__.py. Default discovery does not recurse into it.
+    if args.include_legacy:
+        results.append(run('Historical migrations',
+                           ['-m', 'unittest', 'discover', '-s', 'tests/legacy', '-v']))
     print('\nPortable verifier: ' + ('PASS' if all(results) else 'FAIL'))
     print('Scope: synthetic files/localhost; no production Homes, native model or Windows Desktop adoption.')
     return 0 if all(results) else 1

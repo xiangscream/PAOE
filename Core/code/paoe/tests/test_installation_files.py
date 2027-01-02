@@ -171,6 +171,17 @@ class InstallationFilesTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT v FROM items ORDER BY v').fetchall(), [(1,), (2,)])
         self.assertEqual((restored / 'plain.db').read_bytes(), b'not-a-sqlite-header-plain-data')
 
+    def test_unreadable_db_header_cannot_fall_back_to_copying_wal(self):
+        db = self.data / 'live.db'
+        output = self.root / 'inconsistent.zip'
+        with closing(sqlite3.connect(db)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('CREATE TABLE committed(v)')
+            with patch.object(Path, 'open', side_effect=PermissionError('header unreadable')):
+                with self.assertRaisesRegex(BackupError, 'live.db'):
+                    create_backup(self.source, output, data_root=self.data)
+        self.assertFalse(output.exists())
+
     def test_transient_sqlite_busy_retries_and_persistent_lock_fails_bounded(self):
         import paos_backup
         db_path = self.data / 'retry.sqlite'

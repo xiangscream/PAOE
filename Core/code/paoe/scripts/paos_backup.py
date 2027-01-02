@@ -57,11 +57,12 @@ def _is_link_like(path: Path) -> bool:
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     if reparse_flag:
         try:
-            attrs = getattr(os.lstat(path), "st_file_attributes", 0)
-            if attrs & reparse_flag:
-                return True
-        except OSError:
-            pass
+            return bool(os.lstat(path).st_file_attributes & reparse_flag)
+        except FileNotFoundError:
+            # A restore may create its destination for the first time.
+            return False
+        except OSError as error:
+            raise BackupError(f"无法确认备份路径是否为链接：{path}：{error}") from error
     return False
 
 
@@ -73,8 +74,10 @@ def _is_sqlite_database(path: Path) -> bool:
         try:
             with path.open("rb") as handle:
                 return handle.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC
-        except OSError:
-            return False
+        except OSError as error:
+            # A failed read is not a negative signature: copying a live DB and
+            # its WAL separately could publish an inconsistent archive.
+            raise BackupError(f"无法读取数据库文件头：{path}：{error}") from error
     return False
 
 
@@ -165,16 +168,11 @@ def _write_database(
             except _DatabaseBusyError:
                 if attempt >= len(delays):
                     raise
-            except sqlite3.OperationalError as error:
-                msg = str(error).lower()
-                if ("locked" in msg or "busy" in msg) and attempt < len(delays):
-                    pass
-                elif "locked" in msg or "busy" in msg:
-                    raise BackupError(f"数据库正忙，未生成备份：{member}") from error
-                else:
-                    raise BackupError(f"数据库备份失败：{member}：{error}") from error
             except sqlite3.Error as error:
-                raise BackupError(f"数据库备份失败：{member}：{error}") from error
+                if getattr(error, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise BackupError(f"数据库备份失败：{member}：{error}") from error
+                if attempt == len(delays):
+                    raise BackupError(f"数据库正忙，未生成备份：{member}") from error
         time.sleep(delays[attempt])
 
 

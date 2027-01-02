@@ -170,7 +170,8 @@ def check(path, commit, python_zip, desktop):
                 raise ValueError("Sidecar manifest mismatch")
             archive.extractall(scratch)
         python = [sys.executable, "-B", "-X", "utf8"]
-        subprocess.run([*python, str(root / "check_distribution.py"), "--required"],
+        skip_file = Path(scratch) / "already_verified_tests.txt"
+        subprocess.run([*python, str(root / "check_distribution.py"), "--required", str(skip_file)],
                        cwd=root, check=True)
         # Run interactions against shipped assets so missing files fail here.
         with zipfile.ZipFile(desktop) as archive:
@@ -184,19 +185,18 @@ def check(path, commit, python_zip, desktop):
         subprocess.run([*python, "Core/tests/system-board/test_activity.py", "-v"], cwd=root, env=board_env, check=True)
         subprocess.run([*python, "tests/ui/live_activity.py", "--count", "4"], cwd=root, env=board_env, check=True)
         subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, env=board_env, check=True)
-        # Skip already-verified REQUIRED cases & system-board subdir in verify.py to eliminate 100+ duplicate runs.
-        skip_file = Path(scratch) / "already_verified_tests.txt"
-        skip_file.write_text("\n".join(REQUIRED) + "\n", encoding="utf-8")
+        # Use the REQUIRED list from the ZIP that passed, never the caller’s checkout.
         subprocess.run([*python, "Core/code/paoe/scripts/verify.py",
-                        "--skip-tests-file", str(skip_file),
-                        "--exclude-subdirs", "system-board"],
+                        "--skip-tests-file", str(skip_file)],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--required"]:
+    if sys.argv[1:2] == ["--required"]:
         required_checks(Path(__file__).resolve().parent)
+        if len(sys.argv) == 3:
+            Path(sys.argv[2]).write_text("\n".join(REQUIRED) + "\n", encoding="utf-8")
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("archive", type=Path)
