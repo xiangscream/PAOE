@@ -2,11 +2,11 @@
 
 已打开的 Gemini Windows 任务可以接收 PAOE 的定向信。原信指定材料和可写的作品。交稿时，Gemini 把结果或作品位置写进本人 TODO。现有 Mint 观察器通知原发件人读取该处。
 
-当前仅支持单窗口分时使用。短委托使用独立窗口，交接时不要同时输入。对稿中的长线会话保留给本人。桌面端的开始事件也会出现在程序送信时，不能据此填写本人的开工时间。
+仅限一个独占的短委托任务窗，保持展开、未最小化且有可见区域。短委托使用独立窗口，交接时不要同时输入。对稿中的长线会话保留给本人。桌面端的开始事件也会出现在程序送信时，不能据此填写本人的开工时间。
 
 ## 试装与绑定
 
-在隔离副本中用 VS 2022 的 x64 Native Tools Command Prompt 执行本目录的 `build.cmd`。它在当前构建目录生成 `paoe-gemini.exe`。把这个文件放到同一副本的 `scripts/runtime_transports/gemini_desktop.py` 旁。缺文件时接收端报告 `unavailable`。版本发布人还需在 Windows 包中纳入这个构建产物，并让该安装的观察器加载同版代码。
+Windows 构建机需安装 Visual Studio 的 MSVC x64 工具和 Windows SDK。`release.py build` 从选定提交读取 `main.cpp`，在临时目录编译。System 和 Desktop 两包共用同一份 `paoe-gemini.exe`，解压后与 `scripts/runtime_transports/gemini_desktop.py` 同目录。终端用户无需安装编译器。缺程序时接收端报告 `unavailable`。升级不会创建绑定。
 
 以下命令使用测试安装的 `paos`。将大写占位符替换为已登记的项目、工位及经过本人确认的任务地址。每个工位独占一条 Gemini 任务。
 

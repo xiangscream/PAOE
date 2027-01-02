@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PAOE Clipper",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "摘录当前页的原话、作者、图集或播放位置。存到本机，或交给瓜皮。",
   "permissions": ["activeTab", "tabs", "scripting", "contextMenus", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],
