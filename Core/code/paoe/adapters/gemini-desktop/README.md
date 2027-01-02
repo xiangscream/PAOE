@@ -11,7 +11,7 @@
 以下命令使用测试安装的 `paos`。将大写占位符替换为已登记的项目、工位及经过本人确认的任务地址。每个工位独占一条 Gemini 任务。
 
 ```text
-paos wake bind PROJECT HOME --driver gemini-desktop --native-session-id "https://gemini.google.com/app/TASK_ID?pli=1"
+paos wake bind PROJECT HOME --driver gemini-desktop --native-session-id "https://gemini.google.com/app/TASK_ID"
 paos --json wake status PROJECT HOME
 paos --json agent send PROJECT --to HOME --sender-kind agent --sender-id SENDER --message-id UNIQUE_ID --subject "测试" --body "读取已授权的测试原件，交回其中的校验码。" --remind
 paos --json wake status PROJECT HOME --request-id REQUEST_ID
@@ -25,6 +25,8 @@ paos --json wake status PROJECT HOME --request-id REQUEST_ID
 - 任务界面出现含该请求号的用户消息后才登记 `submitted`。超时或控件断开记 `uncertain`。按原号查询只读取该任务里的消息。没有确认时不自动重发。停止提醒只阻止后续发送，不中止运行中的模型。
 
 草稿占用输入框时，来信保留在原工位。等本人处理完草稿并回到原任务，发件人可以用 `paos wake trigger PROJECT HOME --source-kind system --source-id mail:MESSAGE_ID --retry-unsubmitted` 补投同一封未读信。普通重复发信不会再次按下发送。提交结果未知时仅按原请求号查询。
+
+托管地址需与任务页和侧栏链接完全一致。两处均无查询参数时，不要添加 `?pli=1`。程序不会改写已绑定的地址。
 
 ## 回程及验收
 

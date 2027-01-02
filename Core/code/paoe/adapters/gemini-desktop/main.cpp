@@ -321,7 +321,12 @@ HWND selectTask(const Client &u,const Text &url,const std::vector<Text> &allowed
     auto close=button(u,doc,L"关闭边栏");
     if (close && (!editor(doc) || current==url)) {
         require(value(doc,UIA_ValueValuePropertyId)==current,"changed");
-        invoke(close,stop);
+        // Gemini 1.29.3 exposes ExpandCollapse, not Invoke, on this button.
+        ComPtr<IUIAutomationExpandCollapsePattern> drawer;
+        ok(close->GetCurrentPatternAs(UIA_ExpandCollapsePatternId,IID_PPV_ARGS(&drawer)));
+        require(drawer!=nullptr);
+        checkStop(stop);
+        ok(drawer->Collapse());
         wait([&]{return !button(u,doc,L"关闭边栏") && editor(doc);},2500,"not_ready");
     }
     if (current==url) return h;
