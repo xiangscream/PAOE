@@ -1,8 +1,13 @@
 # PAOE · 在 Windows 上接回工作
 
-## 0.5.3 · 桌面版升级
+## 0.5.4 · 桌面版升级
 
-Windows 只维护独立桌面版。首次使用请完整解压 `PAOE-Desktop-0.5.3-windows-x64.zip`，双击 `PAOE.vbs`。已有工作区先备份原件和安装登记，停止旧版同名服务，再从新目录运行 `PAOE-Live.vbs`。
+- 本地备份逐库创建 SQLite 一致快照。多库同一时点的恢复仍需协调停写。
+- `paos task digest` 按时间或序号只读变更。临时协助只展示[明确共享的记录](Guide/guide-paos-interface-reference.md)。Windows 下给命令直接传多行正文，使用生成的 `paos.ps1`。批处理入口请用 UTF-8 文件或标准输入。
+- 桌面会保留阅读位置，分别提示连接和配置。小红书补封面只写本机预览缓存。请确认当前筛选范围后再操作。
+- [Gemini 桌面定向提醒](Core/code/paoe/adapters/gemini-desktop/README.md)限已明确绑定的单一短委托任务窗。保持窗口可见、未最小化，使用时不要同时编辑。接单回执只表示任务接手。升级不会自动绑定会话。
+
+Windows 只维护独立桌面版。首次使用请完整解压 `PAOE-Desktop-0.5.4-windows-x64.zip`，双击 `PAOE.vbs`。已有工作区先备份原件和安装登记，停止旧版同名服务，再从新目录运行 `PAOE-Live.vbs`。
 
 - 从成员栏检查连接。Antigravity App 可按[首次响应确认](Guide/mint-checkpoints.md#antigravity-app-的首次响应确认)选择启用，首次观察只建立基线。收到首轮成功响应后才记录新输入。
 - 收藏页可检查登录状态。用 `PAOE-Intake.cmd list --help` 查看如何只列卡片。桌面清单可复制库外原件的位置。
@@ -12,7 +17,7 @@ Windows 只维护独立桌面版。首次使用请完整解压 `PAOE-Desktop-0.5
 - 经授权的 Codex 工位可在登录后首次开工时恢复接收器。在线工位跳过，暂停设置保留。
 - 文件登记遇忙时，到点提醒可先检查。发送前仍须登记请求号。此次不迁库、不清理历史正文。
 
-浏览器摘录另选 `PAOE-Clipper-0.5.3.zip`。源码和复验材料见 `PAOE-System-0.5.3.zip` 与 `FILES.json`。三个压缩包各附 SHA-256 校验文件。
+浏览器摘录另选 `PAOE-Clipper-0.5.4.zip`。源码和复验材料见 `PAOE-System-0.5.4.zip` 与 `FILES.json`。三个压缩包各附 SHA-256 校验文件。
 
 ## 0.5.1 · 从原工作区接续
 

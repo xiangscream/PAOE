@@ -6,6 +6,7 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -147,6 +148,36 @@ def category(name: str) -> str:
     return 'system-source'
 
 
+GEMINI_SOURCE = 'Core/code/paoe/adapters/gemini-desktop/'
+GEMINI_HELPER = 'Core/code/paoe/scripts/runtime_transports/paoe-gemini.exe'
+
+
+def compile_gemini(payload: dict[str, bytes]) -> bytes:
+    """Build once from the selected Git tree. Neither ZIP may use a local prebuilt helper."""
+    if GEMINI_HELPER in payload:
+        raise ValueError('Do not commit paoe-gemini.exe. Build it from source.')
+    # Never run a different build script supplied by --ref.
+    recipe = GEMINI_SOURCE + 'build.cmd'
+    if payload[recipe] != git('show', 'HEAD:' + recipe):
+        raise ValueError('Check out the matching Gemini build recipe before packaging')
+    locator = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+    vs = subprocess.check_output([str(locator), '-latest', '-products', '*', '-requires',
+                                  'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+                                  '-property', 'installationPath', '-utf8'], encoding='utf-8-sig').strip()
+    if not vs:
+        raise ValueError('Install MSVC x64 build tools and Windows SDK to build the Windows package')
+    with tempfile.TemporaryDirectory(prefix='paoe-gemini-') as tmp:
+        root = Path(tmp)
+        for name in ('main.cpp', 'build.cmd'):
+            (root / name).write_bytes(payload[GEMINI_SOURCE + name])
+        env = dict(os.environ, PAOE_VCVARS=str(Path(vs) / 'VC/Auxiliary/Build/vcvars64.bat'))
+        (root / 'compile.cmd').write_bytes(
+            b'@echo off\r\ncall "%PAOE_VCVARS%"\r\nif errorlevel 1 exit /b 1\r\ncall build.cmd\r\n')
+        subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'compile.cmd'], cwd=root, env=env,
+                       stdout=sys.stderr, check=True)
+        return (root / 'paoe-gemini.exe').read_bytes()
+
+
 def collect(ref: str):
     if git('status', '--porcelain=v1', '--untracked-files=all').strip():
         raise ValueError('release source checkout is dirty; preserve edits and commit before building')
@@ -200,6 +231,8 @@ def collect(ref: str):
         raise ValueError('System version differs from the source lock')
     if actual_core_tree != lock['core_tree']:
         raise ValueError('Core tree differs from the frozen source lock')
+    payload[GEMINI_HELPER] = compile_gemini(payload)
+    modes[GEMINI_HELPER] = 0o100755
     secret_patterns = [rb'sk-(?:proj|svcacct)-[A-Za-z0-9_-]{32,}', rb'gh[pousr]_[A-Za-z0-9]{30,}',
                        rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----']
     for name, data in payload.items():

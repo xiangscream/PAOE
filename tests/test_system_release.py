@@ -40,6 +40,11 @@ class SystemReleaseTests(unittest.TestCase):
         first = self.build(self.temp/'first'); second = self.build(self.temp/'second')
         self.assertEqual(first['sha256'], second['sha256'])
         good = Path(first['archive'])
+        with zipfile.ZipFile(good) as archive:
+            helpers = [p for p in archive.namelist() if p.endswith('/runtime_transports/paoe-gemini.exe')]
+            self.assertEqual(len(helpers), 1)
+            self.assertEqual(archive.read(helpers[0])[:2], b'MZ')
+            self.assertFalse(any(p.endswith(('.obj', '.pdb')) for p in archive.namelist()))
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(good)])
         self.assertTrue(json.loads(result.stdout)['ok'])
         altered = self.temp/'tampered.zip'
