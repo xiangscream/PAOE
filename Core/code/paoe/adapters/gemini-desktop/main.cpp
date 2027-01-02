@@ -18,7 +18,8 @@ using Text = std::wstring;
 using Element = ComPtr<IUIAutomationElement>;
 using Client = ComPtr<IUIAutomation2>;
 
-namespace {
+// MSVC includes the source path in anonymous RTTI names. Keep clean builds byte-identical.
+namespace paoe_gemini {
 struct Refusal { const char *reason; };
 void require(bool condition, const char *reason = "not_ready") {
     if (!condition) throw Refusal{reason};
@@ -291,8 +292,9 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
     } while(changes->until(limit));
     std::cout<<"unknown";
 }
-} // namespace
+} // namespace paoe_gemini
 int wmain(int argc, wchar_t **argv) {
+    using namespace paoe_gemini;
     if (argc!=4 || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 1;
     bool written=false;
     try {
