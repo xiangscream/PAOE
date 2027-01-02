@@ -58,6 +58,22 @@ class SystemReleaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('checksum mismatch',result.stderr)
 
+    def test_gemini_build_rejects_prebuilt_and_cleans_failed_compilation(self):
+        from unittest.mock import patch
+        import release
+
+        recipe = release.GEMINI_SOURCE + 'build.cmd'
+        payload = {recipe: release.git('show', 'HEAD:' + recipe),
+                   release.GEMINI_SOURCE + 'main.cpp': b'#error deliberate_build_failure'}
+        with self.assertRaisesRegex(ValueError, 'Do not commit'):
+            release.compile_gemini({**payload, release.GEMINI_HELPER: b'stale'})
+        with self.assertRaisesRegex(ValueError, 'matching Gemini build recipe'):
+            release.compile_gemini({**payload, recipe: b'different'})
+        with patch.object(tempfile, 'tempdir', str(self.temp)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.compile_gemini(payload)
+        self.assertEqual(list(self.temp.iterdir()), [])
+
     def test_dirty_source_is_rejected_before_output(self):
         clone = self.temp/'dirty-source'
         run(['git','clone','--quiet','--no-hardlinks',str(ROOT),str(clone)])

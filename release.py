@@ -171,6 +171,9 @@ def compile_gemini(payload: dict[str, bytes]) -> bytes:
         for name in ('main.cpp', 'build.cmd'):
             (root / name).write_bytes(payload[GEMINI_SOURCE + name])
         env = dict(os.environ, PAOE_VCVARS=str(Path(vs) / 'VC/Auxiliary/Build/vcvars64.bat'))
+        # VsDevCmd starts a background shell in the build directory. It can outlive a
+        # failed compilation and mask the compiler error with Windows sharing error 32.
+        env['VSCMD_SKIP_SENDTELEMETRY'] = '1'
         (root / 'compile.cmd').write_bytes(
             b'@echo off\r\ncall "%PAOE_VCVARS%"\r\nif errorlevel 1 exit /b 1\r\ncall build.cmd\r\n')
         subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'compile.cmd'], cwd=root, env=env,
