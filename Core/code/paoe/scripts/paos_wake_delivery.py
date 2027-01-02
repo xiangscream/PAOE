@@ -73,9 +73,9 @@ def _submit(target: dict | None, message: str, model: str | None, request_id: st
     if not target or not str(target.get("session_id") or "").strip():
         return {"state": "not_submitted", "reason": "unbound", "accepted": False}
     try:
-        # A cloud receiver cannot follow a local mailbox path. Pass the original
-        # key separately so the bridge can carry the letter without parsing prose.
-        if target.get("runtime") == "dot":
+        # These receivers cannot use a logical SQLite mailbox path. Pass the
+        # original key separately instead of inferring a mail id from prose.
+        if target.get("runtime") in {"dot", "gemini-desktop"}:
             target = {**target, "reminder_key": reminder_key}
         receipt = sender(target=target, message=message, model=model, request_id=request_id)
     except InjectionError as error:
@@ -94,13 +94,27 @@ def _binding(target):
     return {key: (target or {}).get(key) for key in ("runtime", "session_id", "base_url", "api_version")}
 
 
-def _settle(data: Path, result: dict) -> dict:
+def _settle(data: Path, result: dict, *, confirmed_lookup: bool = False) -> dict:
     """Commit only new evidence. An observed acceptance cannot become unknown."""
     with changes_db(data) as db:
         db.execute("BEGIN IMMEDIATE")
         current = prior_delivery(db, result["agent_id"], result["reminder_key"])
-        if current["state"] == "submitted" or (
-                current["state"] != "uncertain" and result["state"] != "submitted"):
+        if not current or current["request_id"] != result["request_id"]:
+            return result
+        if confirmed_lookup:
+            # The native lookup ran outside this transaction. The sender may
+            # have supplied a route and diagnostics while the lookup waited.
+            if current["state"] != "uncertain" or current.get("binding") != result.get("binding"):
+                return current
+            result = _confirmed_receipt(current)
+        elif current["state"] == "submitted":
+            # A status lookup can confirm acceptance before the sender returns.
+            # Only fill the missing route. A late timeout cannot reopen a confirmed delivery.
+            if (current.get("reason") != "confirmed_by_request_lookup"
+                    or current.get("reply_route") or not result.get("reply_route")):
+                return current
+            result = {**current, "reply_route": result["reply_route"]}
+        elif current["state"] != "uncertain" and result["state"] != "submitted":
             return current
         db.execute("UPDATE delivery_ledger SET receipt=? WHERE request_id=?",
                    (pack(result), result["request_id"]))
@@ -371,8 +385,19 @@ def _verify_original_submission(data, row, target):
         return row
     if confirm_submission(target, row["request_id"]) is not True:
         return row
-    return _settle(data, {**row, "state": "submitted", "accepted": True,
-                          "reason": "confirmed_by_request_lookup"})
+    return _settle(data, row, confirmed_lookup=True)
+
+
+def _confirmed_receipt(row):
+    # Keep a prior failure available for diagnosis without showing obsolete
+    # instructions to investigate an attempt the native app has now confirmed.
+    confirmed = row.copy()
+    prior = {k: confirmed.pop(k) for k in ("error_code", "error", "diagnostic", "repair_owner", "next_action")
+             if k in confirmed}
+    if prior:
+        confirmed["prior_diagnostic"] = {**prior, "reason": row.get("reason")}
+    confirmed.update(state="submitted", accepted=True, reason="confirmed_by_request_lookup")
+    return confirmed
 
 
 def status_view(root, installation, home_id, target, *, request_id=""):
