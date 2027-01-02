@@ -40,6 +40,11 @@ class SystemReleaseTests(unittest.TestCase):
         first = self.build(self.temp/'first'); second = self.build(self.temp/'second')
         self.assertEqual(first['sha256'], second['sha256'])
         good = Path(first['archive'])
+        with zipfile.ZipFile(good) as archive:
+            helpers = [p for p in archive.namelist() if p.endswith('/runtime_transports/paoe-gemini.exe')]
+            self.assertEqual(len(helpers), 1)
+            self.assertEqual(archive.read(helpers[0])[:2], b'MZ')
+            self.assertFalse(any(p.endswith(('.obj', '.pdb')) for p in archive.namelist()))
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(good)])
         self.assertTrue(json.loads(result.stdout)['ok'])
         altered = self.temp/'tampered.zip'
@@ -52,6 +57,22 @@ class SystemReleaseTests(unittest.TestCase):
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(altered)],ok=False)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('checksum mismatch',result.stderr)
+
+    def test_gemini_build_rejects_prebuilt_and_cleans_failed_compilation(self):
+        from unittest.mock import patch
+        import release
+
+        recipe = release.GEMINI_SOURCE + 'build.cmd'
+        payload = {recipe: release.git('show', 'HEAD:' + recipe),
+                   release.GEMINI_SOURCE + 'main.cpp': b'#error deliberate_build_failure'}
+        with self.assertRaisesRegex(ValueError, 'Do not commit'):
+            release.compile_gemini({**payload, release.GEMINI_HELPER: b'stale'})
+        with self.assertRaisesRegex(ValueError, 'matching Gemini build recipe'):
+            release.compile_gemini({**payload, recipe: b'different'})
+        with patch.object(tempfile, 'tempdir', str(self.temp)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.compile_gemini(payload)
+        self.assertEqual(list(self.temp.iterdir()), [])
 
     def test_dirty_source_is_rejected_before_output(self):
         clone = self.temp/'dirty-source'

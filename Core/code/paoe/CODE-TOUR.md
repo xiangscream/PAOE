@@ -223,6 +223,7 @@ python -B -X utf8 -m unittest discover -s Core/tests -p test_todo.py -k handwrit
 | [`paos_contact.py`](scripts/paos_contact.py), [`paos_contact_package.py`](scripts/paos_contact_package.py), [`paos_wakeup.py`](scripts/paos_wakeup.py) | 登记原生会话、联系入口和接收状态 | 手动提醒走 `paos wake trigger` |
 | [`paos_external_contact.py`](scripts/paos_external_contact.py), [`paos_wake_delivery.py`](scripts/paos_wake_delivery.py) | 维护授权联系和投递记录 | 按原号复用已有回执 |
 | [`runtime_injection.py`](scripts/runtime_injection.py), [`codex_receiver_session_start.py`](scripts/codex_receiver_session_start.py) | 由原会话或宿主钩子准备与提交 | 不能借用同事会话或凭据 |
+| [Gemini Desktop](adapters/gemini-desktop/README.md) · [入站](scripts/runtime_transports/gemini_desktop.py) · [交回](scripts/paos_gemini_return.py) | Windows 桌面向已打开的指定任务交信。Mint 从该工位的 TODO 读取回稿标记 | 仅向原信发件人的原会话送一次原件位置。任务未打开、有草稿或正在生成时保留来信 |
 | [`wakeup_native/codex_transport.py`](scripts/wakeup_native/codex_transport.py) | 使用本安装的 Windows 应用连接 | 提交前核对原接收端，提交后不盲重发 |
 | [`paos_cat_relay_windows.py`](scripts/paos_cat_relay_windows.py), [`paos_cat_relay_wsl_client.py`](scripts/paos_cat_relay_wsl_client.py) | 需要跨环境时显式转发 CAT | 日常 Windows 运行无需启动 WSL |
 | `wakeup_native/*.py`, `workbuddy_extension/*.cjs` | 封装原生传输 | 只在授权环境中使用 |

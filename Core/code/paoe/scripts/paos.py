@@ -204,6 +204,13 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    batch_input = os.environ.pop("PAOS_BATCH_INPUT", "")
+    if "\r" in batch_input or "\n" in batch_input:
+        message = "Windows .cmd 会截断多行参数，未执行。请用 paos.ps1，或 --body @FILE（UTF-8）或 --body -（标准输入）。"
+        error = CliError(message, error_code="multiline_batch_input")
+        print(json.dumps(error.as_dict(), ensure_ascii=False) if "--json" in sys.argv
+              else message, file=sys.stderr)
+        return 2
     args = parse_command(sys.argv[1:] if argv is None else argv)
     from paos_installation import posix_windows_drive_locator, resolve_installation_path
     from paos_registry import ProjectRegistry

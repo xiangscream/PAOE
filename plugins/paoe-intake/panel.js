@@ -20,6 +20,7 @@ function loginError(body,otherwise){
     (publicHints.has(text)||biliHint.test(text)))||otherwise
 }
 const candidate=item=>item.intake_stage==='candidate'
+const imageIssues={protected:'受保护',missing:'文件缺失',unsupported:'格式不支持',unavailable:'暂不可读'}
 const date=value=>value?value.slice(0,10).replaceAll('-','.'):''
 async function render(root,host,selected,session){
   const {el,button,icon,openDoc,fetchPlugin,readonly}=host
@@ -58,8 +59,19 @@ async function render(root,host,selected,session){
   }
   const bar=el('div','asset-search')
   bar.append(icon('search'),query,filter,count)
+  const imagesNote=el('div','image-notice row muted'),imagesCount=el('span')
+  imagesCount.setAttribute('role','status')
+  imagesNote.hidden=true
+  imagesNote.append(imagesCount,action('重新检查',async()=>{
+    await load()
+    if(imagesNote.hidden)query.focus({preventScroll:true})
+  },'image-recheck'))
+  let repairIds=[]
+  const repair=action('从小红书补封面',restoreCovers)
+  repair.title='从已登录专窗的最近 100 条收藏中，只补当前列表的封面，不读正文、不归档'
+  if(!readonly)imagesNote.append(repair)
   feedback.setAttribute('role','status')
-  page.append(head,channels,feedback,bar,selection,list)
+  page.append(head,channels,feedback,bar,selection,imagesNote,list)
   head.inert=true
   channels.hidden=readonly
   if(!readonly){
@@ -246,7 +258,7 @@ async function render(root,host,selected,session){
     if(submitting)return
     const promoting=!platform
     submitting=true
-    head.inert=channels.inert=selection.inert=true
+    head.inert=channels.inert=selection.inert=imagesNote.inert=true
     bar.inert=list.inert=promoting
     const busy=el('span','muted',promoting?'正在归档…':'正在读取'+platforms[platform]+'收藏…')
     feedback.classList.remove('attention')
@@ -281,10 +293,33 @@ async function render(root,host,selected,session){
       if(failure)feedback.append('　·　已重读本机收藏，共 '+data.items.length+' 条')
       feedback.scrollIntoView({block:'nearest'})
     }finally{
-      selection.inert=list.inert=bar.inert=channels.inert=head.inert=false
+      selection.inert=list.inert=bar.inert=channels.inert=head.inert=imagesNote.inert=false
       submitting=false
       updateSelection()
     }
+  }
+  async function restoreCovers(){
+    if(submitting||!repairIds.length)return
+    submitting=true
+    head.inert=channels.inert=selection.inert=imagesNote.inert=bar.inert=list.inert=true
+    feedback.textContent='正在从小红书收藏卡片补封面，不读取正文…'
+    try{
+      const result=await post('xiaohongshu/covers',{asset_ids:repairIds})
+      if(host.signal.aborted)return
+      const left=result.requested-result.restored
+      const reason=result.message||(left?'最近 100 条收藏中未找到可用封面':'')
+      if(result.needs_login)accountNote=reason
+      feedback.classList.toggle('attention',!!left)
+      feedback.textContent='已补 '+result.restored+' 张封面'+(left?'，还有 '+left+' 张未补齐。'+reason:'')
+    }catch(e){
+      feedback.classList.add('attention')
+      feedback.textContent=loginError(e.detail,'补封面中断，请检查小红书专窗和本机缓存。')
+    }finally{
+      submitting=false
+      head.inert=channels.inert=selection.inert=imagesNote.inert=bar.inert=list.inert=false
+      if(!host.signal.aborted)await load()
+    }
+    if(!host.signal.aborted&&repair.hidden)query.focus({preventScroll:true})
   }
   function draw(){
     if(!data)return
@@ -296,6 +331,10 @@ async function render(root,host,selected,session){
     const candidates=matches.filter(candidate)
     pending.textContent='只看待选 · '+candidates.length
     const items=pending.getAttribute('aria-pressed')==='true'?candidates:matches
+    repairIds=items.filter(item=>item.platform==='xiaohongshu'&&
+      ['protected','missing'].includes(item.image_issues?.[item.cover_file]))
+      .slice(0,100).map(item=>item.asset_id)
+    repair.hidden=!repairIds.length
     choices.clear()
     count.textContent=items.length+' 条'
     list.replaceChildren()
@@ -335,6 +374,7 @@ async function render(root,host,selected,session){
       row.append(main)
       list.append(row)
     }
+    showImageCount()
     // A filter must never leave hidden rows included in an approval.
     for(const id of chosen)if(!choices.has(id))chosen.delete(id)
     updateSelection()
@@ -369,13 +409,39 @@ async function render(root,host,selected,session){
     if(item.clip_count)line.append(el('span','derived',item.clip_count+' 条摘录'))
     return line
   }
-  function localImage(item,file,description,loading='lazy'){
+  function showImageCount(){
+    const blocked=list.querySelectorAll('.asset-cover[role=img]').length
+    imagesNote.hidden=!blocked
+    imagesCount.textContent=blocked?blocked+' 张封面暂不可读':''
+  }
+  function localImage(frame,item,file,description,loading='lazy'){
+    // A blocked image is not an empty slot. Only an explicit refresh or a
+    // new local listing should try that file again, never a redraw or filter.
+    function unavailable(reason){
+      const message=(description||'封面')+' · '+imageIssues[reason]
+      frame.removeAttribute('aria-hidden')
+      frame.setAttribute('role','img')
+      frame.setAttribute('aria-label',message)
+      frame.title=message
+      frame.replaceChildren(icon('imageOff'))
+      if(description)frame.append(el('span','muted',message))
+    }
+    const issue=item.image_issues?.[file]
+    if(issue)return unavailable(issue)
     const image=el('img')
     image.alt=description
     image.loading=loading
     image.decoding='async'
-    image.src='/api/plugins/paoe-intake/media?'+new URLSearchParams({asset_id:item.asset_id,file})
-    return image
+    image.onerror=()=>{
+      item.image_issues??={}
+      item.image_issues[file]='unavailable'
+      unavailable('unavailable')
+      if(list.contains(frame))showImageCount()
+    }
+    image.src=item.cover_preview&&file===item.cover_file
+      ?'/api/plugins/paoe-intake/cover-preview?'+new URLSearchParams({asset_id:item.asset_id})
+      :'/api/plugins/paoe-intake/media?'+new URLSearchParams({asset_id:item.asset_id,file})
+    frame.append(image)
   }
   function cover(item,loading='lazy'){
     const frame=el('span','asset-cover')
@@ -383,13 +449,7 @@ async function render(root,host,selected,session){
     frame.append(icon(item.platform==='local'?'file':'archive'))
     // Cover art is a private local derivative. Never load a third-party
     // thumbnail or a signed source link just because a row became visible.
-    if(item.cover_file){
-      const image=localImage(item,item.cover_file,'',loading)
-      image.width=128
-      image.height=80
-      image.onerror=()=>image.remove()
-      frame.append(image)
-    }
+    if(item.cover_file)localImage(frame,item,item.cover_file,'',loading)
     return frame
   }
   function trajectory(item){
@@ -444,6 +504,8 @@ async function render(root,host,selected,session){
     }
     if(readonly)actions.append(copy(candidate(item)?'复制候选位置':'复制母本位置',asset_dir))
     body.replaceChildren(top,actions)
+    const issue=item.image_issues?.[item.cover_file]
+    if(issue)body.append(el('p','muted','封面'+imageIssues[issue]+'。可在收藏列表重新检查本地文件。'))
     if(item.transcript_status==='unverified')
       body.append(el('p','intake-feedback attention',item.transcript_reason||'字幕与本集尚未核对，请先查看原视频。'))
     const location=el('details','asset-dir')
@@ -468,8 +530,11 @@ async function render(root,host,selected,session){
       const album=el('details','attachments'),grid=el('div','asset-gallery')
       album.append(el('summary','','图集 · '+images.length),grid)
       album.ontoggle=()=>{
-        if(album.open&&!grid.children.length)
-          images.forEach((file,index)=>grid.append(localImage(item,file,'图 '+(index+1))))
+        if(album.open&&!grid.children.length)images.forEach((file,index)=>{
+          const cell=el('div','gallery-cell')
+          localImage(cell,item,file,'图 '+(index+1))
+          grid.append(cell)
+        })
       }
       body.append(album)
     }

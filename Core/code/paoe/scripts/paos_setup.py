@@ -324,22 +324,63 @@ def connect_vault(installation: Path, vault: Path, workspace: Path | None) -> di
     )
 
 
+def _console_python() -> Path:
+    import sys
+    python = Path(sys.executable).resolve()
+    return python.with_name("python.exe") if python.name.lower() == "pythonw.exe" else python
+
+
 def launcher_bytes(installation: Path) -> bytes:
     """Return the exact managed command. This also lets setup recognize drift without writing."""
-    import sys
 
     # The launcher is install-local. It also works with the desktop closed.
     # cmd first reads an ASCII line selecting UTF-8, then handles a Chinese profile or vault.
     line = '"{}" -B -X utf8 "{}" --installation-file "%~dp0..\\installation.json" %*'
-    python = Path(sys.executable).resolve()
-    if python.name.lower() == 'pythonw.exe':
-        python = python.with_name('python.exe')
-    exe = str(python).replace("%", "%%")
+    exe = str(_console_python()).replace("%", "%%")
     entry = str(PROGRAM / "scripts/paos.py").replace("%", "%%")
     if installation.name != "installation.json":
         line = line.replace("%~dp0..\\installation.json", str(installation).replace("%", "%%"))
     header = '@echo off\r\n@"%SystemRoot%\\System32\\chcp.com" 65001 >nul\r\n'
+    # %* has already lost the second line. Delayed expansion preserves the
+    # original /c command for validation without executing it a second time.
+    header += ('@setlocal EnableDelayedExpansion\r\n@set "PAOS_BATCH_INPUT=!cmdcmdline!"\r\n'
+               '@setlocal DisableDelayedExpansion\r\n')
     return (header + line.format(exe, entry) + "\r\n").encode("utf-8")
+
+
+def write_powershell_launcher(installation: Path) -> None:
+    """Use the installed console interpreter. Leave user-owned scripts untouched."""
+    path = installation.parent / "bin/paos.ps1"
+    marker = "# PAOE managed PowerShell entry"
+    if path.is_symlink() or (path.exists() and not path.read_bytes().startswith(marker.encode("utf-8-sig"))):
+        return
+
+    def quoted(path):
+        return "'" + str(path).replace("'", "''") + "'"
+
+    descriptor = ("(Join-Path $PSScriptRoot '..\\installation.json')"
+                  if installation.name == "installation.json" else quoted(installation))
+    # Windows PowerShell 5 strips quotes in native arguments. Use the existing
+    # UTF-8 body reader instead. A caller piping --body - owns stdin already.
+    script = rf"""{marker}
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+$python = {quoted(_console_python())}
+$entry = @('-B','-X','utf8',{quoted(PROGRAM/'scripts/paos.py')},'--installation-file',{descriptor})
+$index = [Array]::IndexOf($args, '--body') + 1
+if ($index -gt 0 -and $index -lt $args.Count -and $args[$index] -match '[\r\n"]') {{
+    $body = $args[$index]
+    $args[$index] = '-'
+    $body | & $python @entry @args
+}} elseif ($MyInvocation.ExpectingInput) {{
+    $input | & $python @entry @args
+}} else {{
+    & $python @entry @args
+}}
+exit $LASTEXITCODE
+"""
+    desired = script.encode("utf-8-sig")  # Windows PowerShell 5 needs BOM for non-ASCII paths.
+    if not path.exists() or path.read_bytes() != desired:
+        path.write_bytes(desired)
 
 
 def write_launcher(installation: Path) -> Path:
@@ -349,6 +390,7 @@ def write_launcher(installation: Path) -> Path:
     desired = launcher_bytes(installation)
     if not command.exists() or command.read_bytes() != desired:
         command.write_bytes(desired)
+    write_powershell_launcher(installation)
     return command
 
 

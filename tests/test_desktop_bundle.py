@@ -335,6 +335,10 @@ def smoke(archive: Path) -> None:
                     raise ValueError('Unexpected top-level desktop entry')
                 package.release.validate_path(member)
             bundle.extractall(root)
+        # No arguments must exit before opening UI Automation or contacting any task.
+        helper = folder / 'app/paoe-core/Core/code/paoe/scripts/runtime_transports/paoe-gemini.exe'
+        if subprocess.run([str(helper)], cwd=root, timeout=10).returncode != 1:
+            raise ValueError('Packaged Gemini helper did not reject a missing task')
         projects = [root / title for title in ('样稿 一', 'Field notes', '第三个项目')]
         for path in projects:
             path.mkdir()

@@ -198,18 +198,15 @@ def record_version(db, locator, version, kind, origin, *, body=None):
 def list_changes(data, after, limit):
     if after < 0 or not 1 <= limit <= 500:
         raise ValueError("游标须非负，limit 范围为 1 至 500")
-    path = db_path(data)
-    if not path.exists():
-        return {"ok": True, "changes": [], "cursor": after}
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        rows = [
-            dict(r)
-            for r in db.execute(
-                "SELECT * FROM changes WHERE seq>? ORDER BY seq LIMIT ?", (after, limit)
-            )
-        ]
-    return {"ok": True, "changes": rows, "cursor": rows[-1]["seq"] if rows else after}
+    # Read one extra row in the same snapshot. Never advance past a row we didn't return.
+    with read_changes_db(data) as db:
+        rows = [] if db is None else db.execute(
+            "SELECT * FROM changes WHERE seq>? ORDER BY seq LIMIT ?", (after, limit + 1)
+        ).fetchall()
+    page = [dict(row) for row in rows[:limit]]
+    cursor = page[-1]["seq"] if page else after
+    return {"ok": True, "changes": page, "cursor": cursor,
+            "has_more": len(rows) > limit, "next_after": cursor}
 
 
 def read_change(data, seq):

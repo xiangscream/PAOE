@@ -21,6 +21,14 @@ def add_task_parser(sub) -> None:
         dest="task_command", required=True
     )
     add_journal_commands(group)
+    digest = group.add_parser("digest", help="只读变动工位、当前行动、带时间的记录和作品路径",
+        description="按已有变更选工位，回读当前 TODO 和时间窗内的个人记录，不读取信箱或共享稿正文。"
+                    "日志按标题时间筛选，不能据此还原已删正文或区分同一秒内的先后。不会推进消费游标。")
+    window = digest.add_mutually_exclusive_group()
+    window.add_argument("--since", help="最近时长，例如 30m、2h 或 1d，默认 2h")
+    window.add_argument("--after-seq", type=int, help="只选序号大于 N 的变更，用该序号的时间筛选记录")
+    digest.add_argument("--project", help="只看指定登记项目，默认全局含 Rooter")
+    digest.add_argument("--max-chars", type=int, default=12000, help="JSON 字符预算，默认 12000，最少 512")
     activity = group.add_parser("activity", help="只读各席最近输入时间与本轮明确焦点，未提供不表示空闲")
     activity.add_argument("--project", help="只看该项目")
     activity.add_argument("--summary", action="store_true", help="只读本轮时间、明确任务号与独立会话状态")
@@ -77,6 +85,9 @@ def add_task_parser(sub) -> None:
 
 def execute_task(args, installation: Path) -> dict:
     """Only an explicit acceptance needs the legacy team protocol."""
+    if args.task_command == 'digest':
+        from paos_task_digest import digest
+        return digest(installation, args)
     if args.task_command == 'activity':
         from paos_activity import summary
         return summary(installation, args.project, compact=args.summary)

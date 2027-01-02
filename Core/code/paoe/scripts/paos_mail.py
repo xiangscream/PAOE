@@ -440,7 +440,8 @@ def _assert_dispatch_matches(
     if mismatches:
         raise MailProblem(
             "mail_message_id_conflict",
-            "相同 message_id 已用于不同 Mail 内容或 sender；拒绝覆盖。",
+            "同一 message_id 的发件项目、发件人或内容不一致。重试须沿用首次发件的 project_id 和原信。"
+            "若只补提醒，用 paos wake trigger。",
             {"message_id": dispatch.get("message_id"), "mismatches": mismatches},
         )
 
@@ -547,7 +548,8 @@ def _deliver_copy(
         raise MailProblem("mail_delivery_conflict", f"已存在的 Mail 无法读取：{path}",
                           dict(receipt, cause=str(exc))) from exc
     if _sha256_text(actual) != record["expected_files"][who]["sha256"]:
-        raise MailProblem("mail_delivery_conflict", "收件箱中原消息号的内容不同。", receipt)
+        raise MailProblem("mail_delivery_conflict", "收件箱中同号原信不同。重试须沿用首次发件的 project_id 和原信。"
+                          "若只补提醒，用 paos wake trigger。", receipt)
     return dict(receipt, state="already_delivered")
 
 

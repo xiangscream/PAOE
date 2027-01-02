@@ -258,6 +258,8 @@ def execute_mail(
                     root=root,
                     project=project,
                     agent_id=args.agent_id,
+                    state=args.state,
+                    limit=args.limit,
                 ),
             }
 

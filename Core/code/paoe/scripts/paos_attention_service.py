@@ -138,7 +138,8 @@ def _deliver_external_mail_copy(
         if existing_text != mail_text:
             raise AttentionServiceProblem(
                 "attention_external_mail_conflict",
-                f"跨 Project Mail 副本 {mail_path.name} 已存在且内容不一致，拒绝覆写。",
+                f"跨项目交接 {message_id} 已在收件箱，原信不一致。重试须沿用首次发件的 project_id 和原信。"
+                "若只补提醒，用 paos wake trigger。",
                 {
                     "message_id": message_id,
                     "recipient": recipient_id,
@@ -1055,6 +1056,8 @@ def list_project_mail_inputs(
     root: Path,
     project: dict[str, Any],
     agent_id: str,
+    state: str = "all",
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """List Mail metadata with Notice as the only V1.3 handling authority.
 
@@ -1076,9 +1079,17 @@ def list_project_mail_inputs(
                  if item["source_kind"] == "mail"}
     items = [mail_row(item, by_source) for item in mail]
     counts = Counter(item["input_state"] for item in items)
+    if limit is not None and limit < 1:
+        raise ValueError("--limit 必须为正整数")
+    total = len(items)
+    if state != "all":
+        items = [item for item in items if item["input_state"] == state]
+    if limit is not None:
+        items = items[:limit]
     return {
         "schema": "paos-mail-attention-list/v1",
         "home": ref,
+        "total_count": total,
         "count": len(items),
         "pending_count": counts["pending"],
         "unmapped_count": counts["unmapped"],

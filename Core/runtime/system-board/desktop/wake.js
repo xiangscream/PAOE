@@ -31,12 +31,17 @@
     const hosts=el('div','clients'), status=el('div','wake-health row')
     const details=el('p','muted'), controls=el('div','row'), result=el('p','muted wake-result')
     const alternative=el('div'),advanced=el('div')
+    const verify=action('验证连通',()=>inspect())
+    status.setAttribute('role','status')
+    status.setAttribute('aria-label','连接状态')
     result.setAttribute('role','status')
     hosts.setAttribute('role','group')
     hosts.setAttribute('aria-label','客户端')
     let driver='', info, busy=false
     async function perform(run) {
       if (busy) return
+      const focused=form.getRootNode().activeElement
+      const hadFocus=form.contains(focused)
       form.inert=busy=true
       form.setAttribute('aria-busy','true')
       result.textContent='正在处理…'
@@ -48,6 +53,10 @@
       } finally {
         form.inert=busy=false
         form.removeAttribute('aria-busy')
+        if(hadFocus&&form.isConnected&&doc.activeElement===doc.body){
+          const next=focused.isConnected?focused:verify
+          next.focus({preventScroll:true})
+        }
       }
     }
     function action(title,run,kind='secondary') {
@@ -95,23 +104,27 @@
       // state controls local actions. status is a transport observation, not a delivery receipt.
       const stopped=!!info?.stopped, dot=info?.driver==='dot'
       const ready=!stopped&&info?.state==='ready', broken=!stopped&&info?.state==='needs_repair'
-      const same=ready&&info.driver===driver
+      const reachable=['reachable','idle','busy'].includes(info?.status)
+      // A reachable receiver can still need a local configuration check.
+      // Do not lead with a rebind when the existing client responded.
+      const maintenance=broken&&reachable
+      const same=(ready||(!initial&&maintenance))&&info.driver===driver
       if (info) {
         const observation=info.status&&(transport[info.status]||transport.unknown)
-        const confirmed=ready&&(!info.status||['reachable','idle','busy'].includes(info.status))
+        const confirmed=ready&&(!info.status||reachable)
         const mark=el('i','lamp'+(confirmed?' live':broken?' attention':''))
         let label='尚未绑定'
         if(stopped)label='已暂停'
-        else if(broken)label='连接需处理'
-        else if(ready)label=observation||(dot?'云桥已订阅':'接收端就绪')
+        else if(maintenance)label=observation+'，配置待核对'
+        else if(broken)label=observation||'连接需处理'
+        else if(ready)label=dot?'云桥已订阅':observation||'接收端就绪'
         status.append(mark,el('strong','',label))
         const name=dot?'Dot':names[info.driver]
         if(name)status.append(el('span','muted',name))
-        if(broken&&observation)status.append(el('span','muted',observation))
         details.textContent=info.reason===label?'':info.reason||''
       } else details.textContent=''
       // Dot is a subscription. It does not have a locally bindable client.
-      hosts.hidden=same||stopped||dot
+      hosts.hidden=same||stopped||dot||api.readonly
       if (!dot && broken && info.auto_repairable && !api.readonly)
         controls.append(action('一键自动修复',()=>inspect(true),'primary'))
       if (!hosts.hidden) {
@@ -119,7 +132,7 @@
         copyBtn.disabled=!driver
         controls.append(copyBtn)
       }
-      controls.append(action('验证连通',()=>inspect()))
+      controls.append(verify)
       if (!initial && !api.readonly && !stopped && !dot) {
         const options=el('details','wake-advanced')
         options.append(el('summary','','更多操作'))

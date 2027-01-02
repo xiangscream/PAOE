@@ -58,11 +58,14 @@ def _windows_native(target: Mapping[str, Any], message: str | None, model: Any, 
 
 
 def confirm_submission(target: Mapping[str, Any], request_id: str) -> bool | None:
-    """Read one original OpenCode v2 session journal for a reserved request id.
+    """Read the original OpenCode journal or bound Gemini user turn for an id.
 
     Only a positive native record returns ``True``; read failures or an absent
     record return ``None`` so an uncertain delivery is never inferred as sent.
     """
+    if target.get("runtime") == "gemini-desktop":
+        from runtime_transports.gemini_desktop import confirm
+        return confirm(target, request_id)
     from runtime_transports import opencode
     return opencode.confirm_submission(target, request_id)
 
@@ -77,6 +80,8 @@ def _sender(runtime: str):
         from runtime_transports.antigravity import workbuddy as send
     elif runtime == "antigravity":
         from runtime_transports.antigravity import antigravity as send
+    elif runtime == "gemini-desktop":
+        from runtime_transports.gemini_desktop import send
     elif runtime == "dsh":
         from runtime_transports.dsh import send
     elif runtime == "dot":
