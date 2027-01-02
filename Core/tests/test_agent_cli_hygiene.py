@@ -39,6 +39,40 @@ class DigestTests(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         self.i = f.install
 
+    def test_task_assets_match_only_owned_tags_and_filenames_without_writes(self):
+        root = self.f.project
+        for name, text in {
+            'one.md': '---\ntags: [task, "S009-T3", other]\n---\n',
+            'two.md': '\ufeff---\ntags:\n  - S009-T3 # work\n---\n',
+            'S009-T3_body.md': 'S009-T3',
+            'other.md': '---\ntags: [S009-T30]\nref: S009-T3\n---\n',
+            'draft.md': '---\ntags: S009-T3\n',
+            'S009-T3_截图.png': '', '20270102_S009-T3_模型.step': '',
+            'S009-T30_截图.png': '', 'unrelated.txt': 'S009-T3',
+        }.items():
+            (root / name).write_text(text, encoding='utf-8')
+        (self.f.data / 'S009-T3_private.db').touch()
+        before = snapshot(self.f.root)
+        for scope in ((), ('--project', '3002'), ('--root', str(root))):
+            result = cli(self.i, 'task', 'assets', 'S009-T3', *scope)
+            self.assertEqual(result['count'], 4)
+            self.assertEqual({Path(x).name for x in result['paths']},
+                             {'one.md', 'two.md', 'S009-T3_截图.png', '20270102_S009-T3_模型.step'})
+        cli(self.i, 'task', 'assets', 'S009-T.*', success=False)
+        self.assertEqual(snapshot(self.f.root), before)
+
+    def test_verifier_legacy_flag_uses_a_real_discovery_root(self):
+        from unittest.mock import patch
+        import verify
+        with patch.object(verify, 'run', return_value=True) as run:
+            self.assertEqual(verify.main([]), 0)
+            self.assertFalse(any('tests/legacy' in call.args[1] for call in run.call_args_list))
+            run.reset_mock()
+            self.assertEqual(verify.main(['--include-legacy']), 0)
+            legacy, = [call.args[1] for call in run.call_args_list if 'tests/legacy' in call.args[1]]
+        folder = verify.PACKAGE / legacy[legacy.index('-s') + 1]
+        self.assertTrue(any(folder.glob('test_*.py')))
+
     def test_changes_pages_and_missing_db(self):
         before = snapshot(self.f.root)
         empty = cli(self.i, 'content', 'changes', '--after', '4')

@@ -10,6 +10,8 @@
 
 ### 1. 业务与资源按需定位
 
+[按任务码找原件](Reference/project-work-world-full.md#按任务码查交付与过程件) · [给 Gemini 一次短委托](../Core/code/paoe/adapters/gemini-desktop/README.md#怎样交给-gemini)
+
 | 场景 | 指南入口 | 核心内容 |
 | --- | --- | --- |
 | 库的阅读网络、价值取舍、批量整理与 Git | [库组织与项目文件](Reference/project-work-world-full.md) | 渐进阅读、主题关系、TODO收尾、历史退出与文本版本 |
