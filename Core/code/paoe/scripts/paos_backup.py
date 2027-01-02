@@ -14,8 +14,10 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
+import time
 import zipfile
 from contextlib import closing
 from datetime import datetime, timezone
@@ -26,6 +28,8 @@ SCHEMA = "paos-install-backup/v1"
 MANIFEST_NAME = "paos-backup-manifest.json"
 PRIVATE_PREFIX = "private-data/"
 SQLITE_SUFFIXES = (".sqlite", ".sqlite3")
+SQLITE_MAGIC = b"SQLite format 3\x00"
+BACKUP_BUSY_BACKOFF_SECONDS = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 
 class BackupError(RuntimeError):
@@ -48,7 +52,30 @@ def _is_link_like(path: Path) -> bool:
     if path.is_symlink():
         return True
     is_junction = getattr(path, "is_junction", None)
-    return bool(is_junction and is_junction())
+    if is_junction and is_junction():
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if reparse_flag:
+        try:
+            attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+            if attrs & reparse_flag:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _is_sqlite_database(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix in SQLITE_SUFFIXES:
+        return True
+    if suffix == ".db":
+        try:
+            with path.open("rb") as handle:
+                return handle.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC
+        except OSError:
+            return False
+    return False
 
 
 def _source_commit(repo_root: Path) -> str | None:
@@ -104,24 +131,51 @@ def _iter_private_files(private_root: Path) -> tuple[list[Path], list[str], list
     return files, directories, skipped_links
 
 
-def _write_database(archive: zipfile.ZipFile, path: Path, member: str, scratch: Path) -> None:
-    """Take a consistent per-database snapshot, closing both handles before compression."""
+class _DatabaseBusyError(BackupError):
+    pass
+
+
+def _write_database(
+    archive: zipfile.ZipFile,
+    path: Path,
+    member: str,
+    scratch: Path,
+    *,
+    backoff_seconds: tuple[float, ...] | None = None,
+) -> None:
+    """Take a consistent per-database snapshot with bounded busy-lock backoff."""
+    delays = BACKUP_BUSY_BACKOFF_SECONDS if backoff_seconds is None else backoff_seconds
+
     def check_lock(status, remaining, total):
         # Connection.backup retries busy/locked forever, even after the busy timeout.
         if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            raise BackupError(f"数据库正忙，未生成备份：{member}")
+            raise _DatabaseBusyError(f"数据库正忙，未生成备份：{member}")
 
-    with tempfile.TemporaryDirectory(dir=scratch) as folder:
-        snapshot = Path(folder) / "snapshot.sqlite"
-        try:
-            with (
-                closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source,
-                closing(sqlite3.connect(snapshot)) as target,
-            ):
-                source.backup(target, progress=check_lock)
-        except sqlite3.Error as error:
-            raise BackupError(f"数据库备份失败：{member}：{error}") from error
-        archive.write(snapshot, member)
+    for attempt in range(len(delays) + 1):
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            snapshot = Path(folder) / "snapshot.sqlite"
+            try:
+                with (
+                    closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as source,
+                    closing(sqlite3.connect(snapshot)) as target,
+                ):
+                    source.backup(target, progress=check_lock)
+                archive.write(snapshot, member)
+                return
+            except _DatabaseBusyError:
+                if attempt >= len(delays):
+                    raise
+            except sqlite3.OperationalError as error:
+                msg = str(error).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < len(delays):
+                    pass
+                elif "locked" in msg or "busy" in msg:
+                    raise BackupError(f"数据库正忙，未生成备份：{member}") from error
+                else:
+                    raise BackupError(f"数据库备份失败：{member}：{error}") from error
+            except sqlite3.Error as error:
+                raise BackupError(f"数据库备份失败：{member}：{error}") from error
+        time.sleep(delays[attempt])
 
 
 def create_backup(repo_root: Path, output: Path, *, data_root: Path | None = None) -> dict[str, object]:
@@ -131,21 +185,22 @@ def create_backup(repo_root: Path, output: Path, *, data_root: Path | None = Non
     # Learning note: the registered data_root is the preferred source of data.
     # The old private-data fallback exists for a caller that explicitly omits it;
     # it is NOT proof that all installed Project Homes live in this directory.
-    private_root = Path(data_root).expanduser().resolve() if data_root else repo_root / "private-data"
-    output = output.expanduser().resolve()
-
-    if _is_link_like(private_root):
+    raw_private_root = Path(data_root).expanduser() if data_root else repo_root / "private-data"
+    if _is_link_like(raw_private_root):
         raise BackupError("private-data/ 本身是链接或 junction；为避免递归复制外部数据，拒绝备份。")
+    private_root = raw_private_root.resolve()
+    output = output.expanduser().resolve()
     if _inside(output, private_root):
         raise BackupError("备份文件不能写进 private-data/，否则会把备份再次打进自己。")
     if output.exists():
         raise BackupError(f"备份目标已存在，拒绝覆盖：{output}")
 
     files, directories, skipped_links = _iter_private_files(private_root)
+    sqlite_files = {path for path in files if _is_sqlite_database(path)}
     # A later checkpoint can change these files independently of the snapshot.
     sidecars = {
         path.with_name(path.name + suffix)
-        for path in files if path.suffix.lower() in SQLITE_SUFFIXES
+        for path in sqlite_files
         for suffix in ("-wal", "-shm", "-journal")
     }
     files = [path for path in files if path not in sidecars]
@@ -181,7 +236,7 @@ def create_backup(repo_root: Path, output: Path, *, data_root: Path | None = Non
                 archive.writestr(f"{PRIVATE_PREFIX}{directory.rstrip('/')}/", b"")
             for path in files:
                 member = PRIVATE_PREFIX + path.relative_to(private_root).as_posix()
-                if path.suffix.lower() in SQLITE_SUFFIXES:
+                if path in sqlite_files:
                     _write_database(archive, path, member, output.parent)
                 else:
                     archive.write(path, member)
@@ -269,10 +324,10 @@ def restore_backup(
     if not repo_root.is_dir():
         raise BackupError(f"仓库目录不存在：{repo_root}")
     archive_path = archive_path.expanduser().resolve()
-    target = Path(data_root).expanduser().resolve() if data_root else repo_root / "private-data"
-
-    if _is_link_like(target):
+    raw_target = Path(data_root).expanduser() if data_root else repo_root / "private-data"
+    if _is_link_like(raw_target):
         raise BackupError("private-data/ 本身是链接或 junction；拒绝用安装级恢复覆盖外部目标。")
+    target = raw_target.resolve()
     if not archive_path.is_file():
         raise BackupError(f"备份文件不存在：{archive_path}")
     if _inside(archive_path, target):
