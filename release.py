@@ -234,8 +234,8 @@ def collect(ref: str):
         raise ValueError('System version differs from the source lock')
     if actual_core_tree != lock['core_tree']:
         raise ValueError('Core tree differs from the frozen source lock')
-    payload[GEMINI_HELPER] = compile_gemini(payload)
-    modes[GEMINI_HELPER] = 0o100755
+    if GEMINI_HELPER in payload:
+        raise ValueError('Do not embed the Gemini plugin in the main package')
     secret_patterns = [rb'sk-(?:proj|svcacct)-[A-Za-z0-9_-]{32,}', rb'gh[pousr]_[A-Za-z0-9]{30,}',
                        rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----']
     for name, data in payload.items():
@@ -330,15 +330,34 @@ def verify(path: Path) -> dict:
             'system_commit': manifest['system_commit'], 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
+def build_gemini(ref, output):
+    """Produce an optional native plugin without changing either main package."""
+    commit = git('rev-parse', '--verify', ref + '^{commit}').decode().strip()
+    source = {GEMINI_SOURCE + name: git('show', commit + ':' + GEMINI_SOURCE + name)
+              for name in ('build.cmd', 'main.cpp')}
+    binary = compile_gemini(source)
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / ('gemini-desktop-' + commit[:12] + '.zip')
+    name = 'gemini-desktop/paoe-gemini.exe'
+    write_archive(archive, {name: binary}, {name: 0o100755})
+    return {'archive': str(archive), 'commit': commit}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     create = commands.add_parser('build'); create.add_argument('--ref', required=True)
     create.add_argument('--output', type=Path, required=True)
+    plugin = commands.add_parser('build-gemini')
+    plugin.add_argument('--ref', required=True)
+    plugin.add_argument('--output', type=Path, required=True)
     check = commands.add_parser('verify'); check.add_argument('archive', type=Path)
     args = parser.parse_args(argv)
     try:
-        result = build(args.ref, args.output) if args.command == 'build' else verify(args.archive)
+        if args.command == 'build-gemini':
+            result = build_gemini(args.ref, args.output)
+        else:
+            result = build(args.ref, args.output) if args.command == 'build' else verify(args.archive)
         print(json.dumps(result, ensure_ascii=False, indent=2)); return 0
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         print(f'release_error: {exc}', file=sys.stderr); return 2

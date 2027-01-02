@@ -381,6 +381,15 @@ def deferred_mail(data, installation, homes, paused, only_home=None):
 
 
 def _verify_original_submission(data, row, target):
+    if (target and target.get("runtime") == "antigravity" and row.get("binding") == _binding(target)
+            and row["state"] == "submitted" and row.get("native_disposition") == "exit_zero_unconfirmed"
+            and row.get("trajectory_baseline")):
+        from runtime_transports.antigravity import observe_sdk
+        # Read-only status projection. The original send record stays intact.
+        index = observe_sdk(target["session_id"], row["trajectory_baseline"])
+        if index is not None:
+            return {**row, "native_disposition": "trajectory_sdk_step_observed", "step_index": index}
+        return row
     if row["state"] != "uncertain" or not target or row.get("binding") != _binding(target):
         return row
     if confirm_submission(target, row["request_id"]) is not True:

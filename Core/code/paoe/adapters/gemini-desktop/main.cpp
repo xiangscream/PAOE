@@ -1,6 +1,9 @@
 // One scoped Windows UIA call. No focus changes, keystrokes, clipboard, private APIs or retry.
 #define NOMINMAX
 #include <windows.h>
+#include <dwmapi.h>
+#pragma comment(lib,"dwmapi.lib")
+#pragma comment(lib,"gdi32.lib")
 #include <ole2.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
@@ -24,7 +27,10 @@ struct Refusal { const char *reason; };
 void require(bool condition, const char *reason = "not_ready") {
     if (!condition) throw Refusal{reason};
 }
-void ok(HRESULT hr) { require(SUCCEEDED(hr)); }
+void ok(HRESULT hr) {
+    require(hr!=UIA_E_ELEMENTNOTAVAILABLE,"changed");
+    require(SUCCEEDED(hr));
+}
 
 struct Prop : VARIANT {
     Prop() { VariantInit(this); }
@@ -214,8 +220,164 @@ Text readInput() {
     require(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),text.data(),n)==n);
     return text;
 }
-void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop, bool &written) {
+// A covered Chromium window can stop publishing accessibility updates.
+// Subtract the union of real windows above it, never move or focus them.
+struct Region {
+    HRGN handle;
+    ~Region() { DeleteObject(handle); }
+};
+void checkExposure(HWND h) {
+    RECT client;
+    require(GetClientRect(h,&client)!=0);
+    POINT pt{};
+    require(ClientToScreen(h,&pt)!=0);
+    OffsetRect(&client,pt.x,pt.y);
+    Region visible{CreateRectRgnIndirect(&client)}, cover{CreateRectRgn(0,0,0,0)};
+    require(visible.handle && cover.handle);
+    for (HWND top=GetTopWindow(nullptr); top && top!=h; top=GetWindow(top,GW_HWNDNEXT)) {
+        if (!IsWindowVisible(top) || IsIconic(top) ||
+            (GetWindowLongPtrW(top,GWL_EXSTYLE)&WS_EX_TRANSPARENT)) continue;
+        DWORD cloaked=0;
+        if (SUCCEEDED(DwmGetWindowAttribute(top,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) continue;
+        RECT r;
+        if (!GetWindowRect(top,&r) || !IntersectRect(&r,&r,&client)) continue;
+        require(SetRectRgn(cover.handle,r.left,r.top,r.right,r.bottom)!=0);
+        require(CombineRgn(visible.handle,visible.handle,cover.handle,RGN_DIFF)!=ERROR);
+    }
+    DWORD size=GetRegionData(visible.handle,0,nullptr);
+    require(size>=sizeof(RGNDATAHEADER));
+    std::vector<BYTE> buf(size);
+    auto data=reinterpret_cast<RGNDATA*>(buf.data());
+    require(GetRegionData(visible.handle,size,data)!=0);
+    auto rects=reinterpret_cast<RECT*>(data->Buffer);
+    auto area=[](RECT r){return 1LL*(r.right-r.left)*(r.bottom-r.top);};
+    long long exposed=0;
+    for (DWORD i=0;i<data->rdh.nCount;++i) exposed+=area(rects[i]);
+    require(exposed>0 && exposed*10>=area(client),"occluded");
+}
+
+Element named(const Client &u,const Element &doc,int kind,const Text &key) {
+    Element found;
+    for (auto el:find(doc,type(u,kind))) {
+        if (!enabled(el)) continue;
+        if (value(el,kind==UIA_HyperlinkControlTypeId ? UIA_ValueValuePropertyId : UIA_NamePropertyId)!=key) continue;
+        require(!found,"ambiguous");
+        found=el;
+    }
+    return found;
+}
+Element button(const Client &u,const Element &doc,const Text &key) {
+    return named(u,doc,UIA_ButtonControlTypeId,key);
+}
+void invoke(const Element &el,const wchar_t *stop) {
+    ComPtr<IUIAutomationInvokePattern> action;
+    require(el!=nullptr);
+    ok(el->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&action)));
+    require(action!=nullptr);
     checkStop(stop);
+    ok(action->Invoke());
+}
+
+// Navigation is opt-in. Never inspect an unrelated editor. When the drawer
+// hides the composer, close it first to obtain a positive empty-field check.
+HWND selectTask(const Client &u,const Text &url,const std::vector<Text> &allowed,const wchar_t *stop) {
+    auto managed=[&](const Text &id){return std::find(allowed.begin(),allowed.end(),id)!=allowed.end();};
+    require(managed(url),"unmanaged_active");
+    std::vector<HWND> windows;
+    require(EnumWindows(collect,reinterpret_cast<LPARAM>(&windows))!=0);
+    HWND h=nullptr;
+    Element doc,root;
+    Text current;
+    for (auto window:windows) {
+        if (IsIconic(window) || !IsWindowEnabled(window)) continue;
+        Element candidate;
+        ok(u->ElementFromHandle(window,&candidate));
+        for (auto item:find(candidate,type(u,UIA_DocumentControlTypeId))) {
+            auto id=value(item,UIA_ValueValuePropertyId);
+            if (!managed(id) || !enabled(item)) continue;
+            require(!doc,"ambiguous");
+            h=window; doc=item; root=candidate; current=id;
+        }
+    }
+    require(doc!=nullptr,"unmanaged_active");
+    checkExposure(h);
+    auto changes=Microsoft::WRL::Make<Change>();
+    require(changes && changes->event);
+    ok(u->AddStructureChangedEventHandler(root.Get(),TreeScope_Subtree,nullptr,changes.Get()));
+    auto wait=[&](auto ready,ULONGLONG ms,const char *why){
+        auto end=GetTickCount64()+ms;
+        do {
+            checkStop(stop);
+            // The old page can disappear between two UIA reads during navigation.
+            // Repeat only the read, never an Invoke.
+            try { if (ready()) return; }
+            catch (const Refusal &r) {
+                if (std::string(r.reason)!="changed") throw;
+            }
+        } while (changes->until(end));
+        require(ready(),why);
+    };
+    auto editor=[&](const Element &page){return named(u,page,UIA_EditControlTypeId,L"为 Gemini 输入提示");};
+    auto close=button(u,doc,L"关闭边栏");
+    if (close && (!editor(doc) || current==url)) {
+        require(value(doc,UIA_ValueValuePropertyId)==current,"changed");
+        invoke(close,stop);
+        wait([&]{return !button(u,doc,L"关闭边栏") && editor(doc);},2500,"not_ready");
+    }
+    if (current==url) return h;
+    auto edit=editor(doc);
+    require(edit!=nullptr);
+    auto clean=[&]{
+        require(value(doc,UIA_ValueValuePropertyId)==current,"changed");
+        require(!button(u,doc,L"发送"),"draft");
+        Prop text;
+        ok(edit->GetCurrentPropertyValueEx(UIA_ValueValuePropertyId,TRUE,&text));
+        require(text.vt==VT_BSTR);
+        Text contents(text.bstrVal ? text.bstrVal : L"",SysStringLen(text.bstrVal));
+        if (!contents.empty() && contents.back()==L'\n') contents.pop_back();
+        require(contents.empty() || contents==L"接着提问","draft");
+    };
+    auto link=[&]{return named(u,doc,UIA_HyperlinkControlTypeId,url);};
+    if (!link() && !button(u,doc,L"关闭边栏")) {
+        auto menu=button(u,doc,L"主菜单");
+        clean();
+        invoke(menu,stop);
+    }
+    Element target;
+    wait([&]{target=link();return target!=nullptr;},2500,"link_missing");
+    checkExposure(h);
+    clean();
+    require(value(target,UIA_ValueValuePropertyId)==url,"changed");
+    invoke(target,stop);
+    wait([&]{
+        for (auto page:find(root,type(u,UIA_DocumentControlTypeId))) {
+            if (value(page,UIA_ValueValuePropertyId)==url && enabled(page) &&
+                !button(u,page,L"关闭边栏") && editor(page)) return true;
+        }
+        return false;
+    },3500,"navigation_pending");
+    checkExposure(h);
+    return h;
+}
+
+// One writer across all task URLs within this Windows login session.
+struct Writer {
+    HANDLE mutex=CreateMutexW(nullptr,FALSE,L"Local\\PAOE-Gemini-Desktop");
+    Writer() {
+        require(mutex!=nullptr);
+        auto result=WaitForSingleObject(mutex,10000);
+        require(result==WAIT_OBJECT_0 || result==WAIT_ABANDONED,"busy");
+    }
+    ~Writer() { ReleaseMutex(mutex); CloseHandle(mutex); }
+};
+void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop, bool &written,
+         const std::vector<Text> &allowed) {
+    checkStop(stop);
+    if (mode==L"busy-state") {
+        auto doc=document(u,url);
+        std::cout<<(button(u,doc,L"停止回答") ? "generating" : button(u,doc,L"完成") ? "idle" : "unknown");
+        return;
+    }
     if (mode == L"confirm") {
         // Read the conversation even during generation. Never touch the composer.
         Text id = readInput();
@@ -228,9 +390,16 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
         }
         return;
     }
-    Form initial = inspect(u,url,L"");
     if (mode == L"probe") {
+        inspect(u,url,L"");
         std::cout << "ready";
+        return;
+    }
+    Writer writer;
+    checkStop(stop);
+    if (mode==L"select") {
+        selectTask(u,url,allowed,stop);
+        std::cout<<"selected";
         return;
     }
     require(mode == L"send");
@@ -238,6 +407,8 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
     require(prompt.size() > 38 && prompt.substr(0,5) == L"PAOE-" && prompt[37] == L' ');
     Text id = prompt.substr(5,32);
     require(id.find_first_not_of(L"0123456789abcdef")==Text::npos);
+    HWND host=allowed.empty() ? nullptr : selectTask(u,url,allowed,stop);
+    Form initial = inspect(u,url,L"");
     auto changes=Microsoft::WRL::Make<Change>();
     require(changes && changes->event);
     PROPERTYID props[]={UIA_NamePropertyId,UIA_ValueValuePropertyId,UIA_IsEnabledPropertyId};
@@ -251,6 +422,7 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
     require(input.bstrVal != nullptr);
     // Revalidate after reading stdin, registering handlers and checking history.
     // UIA has no atomic compare-and-set. Reserve this task for one writer.
+    if (host) checkExposure(host);
     Form empty = inspect(u,url,L"",&initial);
     checkStop(stop);
     written = true;
@@ -271,13 +443,14 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
     ok(staged.submit->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&action)));
     require(action != nullptr);
     // A concurrent edit after staging must not be sent as the PAOE message.
+    if (host) checkExposure(host);
     inspect(u,url,prompt,&staged);
     checkStop(stop);
     // The invoke provider can disconnect while the document is updating.
     // Even a failed HRESULT here may have caused the native effect.
     action->Invoke();
     // An optimistic click does not imply acceptance. Missing evidence remains uncertain.
-    limit=GetTickCount64()+3800;
+    limit=GetTickCount64()+7000;
     do {
         try {
             auto doc=document(u,url);
@@ -295,14 +468,14 @@ void run(const Client &u, const Text &mode, const Text &url, const wchar_t *stop
 } // namespace paoe_gemini
 int wmain(int argc, wchar_t **argv) {
     using namespace paoe_gemini;
-    if (argc!=4 || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 1;
+    if (argc<4 || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 1;
     bool written=false;
     try {
         Client u;
         ok(CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&u)));
         ok(u->put_AutoSetFocus(FALSE));
         struct Remove { IUIAutomation *ui; ~Remove() { ui->RemoveAllEventHandlers(); } } handlers{u.Get()};
-        run(u,argv[1],argv[2],argv[3],written);
+        run(u,argv[1],argv[2],argv[3],written,std::vector<Text>(argv+4,argv+argc));
     } catch (const Refusal &error) {
         std::cout<<(written ? "unknown" : error.reason);
     }
