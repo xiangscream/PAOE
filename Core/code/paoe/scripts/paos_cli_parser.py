@@ -10,9 +10,8 @@ import argparse
 
 
 BODY_HELP = (
-    "Markdown body, @FILE, or '-' for stdin. Windows .cmd: use a UTF-8 "
-    "@FILE for multiline content; programmatic multiline literals must call "
-    "the Python entry directly, not the batch file.")
+    "Markdown body. Windows .cmd: use a UTF-8 @FILE or '-' for stdin. "
+    "For a multiline argument use paos.ps1 or the Python entry directly.")
 CAT_BODY_HELP = (
     "CAT message body, @FILE, or '-' for stdin. Windows .cmd: use a UTF-8 "
     "@FILE for multiline content; programmatic multiline literals must call "
@@ -68,8 +67,10 @@ def parse_command(argv: list[str]) -> argparse.Namespace:
         guide.add_argument("command", metavar="COMMAND", nargs="?", help="用 paos COMMAND -h 查看参数")
         guide.formatter_class = argparse.RawDescriptionHelpFormatter
         guide.epilog = (
-            "任务  task new 新建 · task lines 查分工 · task accept 验收 · work check 核原稿\n"
-            "协作  agent send 交接 · inbox 查收 · mail read 读信 · cat 讨论 · mint 提醒\n"
+            "任务  task new 新建 · task lines 查分工 · task digest 看增量 · task accept 验收 · work check 核原稿\n"
+            "协作  跨席交接首选 paos agent send，mail send 仅作底层静默兼容。\n"
+            "      多行发信用 --body @FILE（UTF-8）或 --body -（标准输入）。\n"
+            "      inbox 查收 · mail read 读信 · cat 讨论 · mint 提醒\n"
             "查找  context memory 查经历 · search 检索原件 · library 查方法\n"
             "工位  orient · status · team · peers · wake · attention · workstation\n"
             "维护  health · install · project · content · input-cleanup\n"
@@ -698,7 +699,9 @@ def _add_mail(sub: argparse._SubParsersAction) -> None:
     )
     mails = mail.add_subparsers(dest="mail_command", required=True)
 
-    x = mails.add_parser("send", help="Persist targeted or broadcast Workstation Mail")
+    x = mails.add_parser("send", help="静默兼容入口，跨席交接首选 paos agent send",
+                         description="跨席交接首选 paos agent send。mail send 是底层静默兼容入口，不唤醒收件人。"
+                                     "第一项 project_id 是发件项目。补提醒用 paos wake trigger。")
     x.add_argument("project_id")
     recipients = x.add_mutually_exclusive_group(required=True)
     recipients.add_argument("--to", action="append", help="Global staff number Sxxx or exact Home ID; repeatable")
@@ -769,6 +772,12 @@ def _add_mail(sub: argparse._SubParsersAction) -> None:
     x.add_argument("project_id")
     x.add_argument("agent_id")
     x.add_argument("--root")
+    states = x.add_mutually_exclusive_group()
+    states.add_argument("--state", choices=("all", "pending", "handled"), default="all",
+                        help="按通知办理状态筛选，默认全部。未配对原信只在 all 显示。")
+    states.add_argument("--pending", dest="state", action="store_const", const="pending",
+                        help="等同 --state pending，包含已读但未办的信")
+    x.add_argument("--limit", type=int, help="按原顺序取筛选后的前 N 封，默认不限。总数和待办数涵盖整个信箱。")
 
     x = mails.add_parser("read", help="Read one durable Markdown mail file")
     x.add_argument("project_id")

@@ -22,7 +22,7 @@ from paos_data_paths import contact_store_path
 from paos_desktop_setup import records
 from paos_installation import effective_system_root, load_installation_descriptor
 from paos_local_writer import edit_file
-from paos_setup import launcher_bytes
+from paos_setup import launcher_bytes, write_powershell_launcher
 from paos_wake_delivery import target_for_home
 from paos_wake_setup import SCRIPTS, local_file, local_origin, station
 from runtime_transports import base, opencode, dsh, dot
@@ -185,6 +185,8 @@ def _launcher(installation):
         return None
     # Repair a moved portable installation only. Never replace custom launchers.
     if re.fullmatch(rb'@echo off\r\n@(?:chcp|"%SystemRoot%\\System32\\chcp\.com") 65001 >nul\r\n'
+                    rb'(?:@setlocal EnableDelayedExpansion\r\n@set "PAOS_BATCH_INPUT=!cmdcmdline!"\r\n'
+                    rb'@setlocal DisableDelayedExpansion\r\n)?'
                     rb'"[^"\r\n]+\\python.exe" -B -X utf8 '
                     rb'"[^"\r\n]+\\scripts\\paos.py" --installation-file "%~dp0..\\installation.json" %\*\r\n',
                     original, re.I):
@@ -195,6 +197,7 @@ def _launcher(installation):
 def _restore_command(installation, path, original):
     path.parent.mkdir(exist_ok=True)
     replace_checked(path, original, launcher_bytes(installation))
+    write_powershell_launcher(installation)
 
 
 def _restore_hook(installation, packet):

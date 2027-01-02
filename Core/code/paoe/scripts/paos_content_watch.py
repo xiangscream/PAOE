@@ -46,6 +46,7 @@ class ContentScope:
         if descriptor.get("rooter_home"):
             self.blocked.append(local(descriptor["rooter_home"]))
         projects, _ = project_roots(Path(installation), descriptor)
+        self.projects = projects
         self.roots = {root for root in projects.values()
                       if not any(root.is_relative_to(blocked) for blocked in self.blocked)}
         libraries = load_library_roots(local(descriptor["library_roots_config"]), validate_roots=False)
@@ -63,12 +64,14 @@ class ContentScope:
         # A Home is private. Subscribe through the existing recursive project
         # stream, but admit only the exact registered TODO, even on rescan.
         registry = ProjectRegistry(self.installation)
+        self.todos = {}
         for pid, root in projects.items():
             if root in self.roots:
-                self.files.update(root / "Workstations" / who / "TODO.md"
-                                  for who in registry.read_record(pid)["homes"])
+                for who in registry.read_record(pid)["homes"]:
+                    self.todos[root / "Workstations" / who / "TODO.md"] = (pid, who)
         if descriptor.get("rooter_home"):
-            self.files.add(local(descriptor["rooter_home"]) / "TODO.md")
+            self.todos[local(descriptor["rooter_home"]) / "TODO.md"] = ("", "rooter-001")
+        self.files.update(self.todos)
         self.watch_roots = sorted(self.roots | {f.parent for f in self.files})
         self.watch_roots = [r for r in self.watch_roots
                             if not any(r != other and r.is_relative_to(other) for other in self.watch_roots)]
