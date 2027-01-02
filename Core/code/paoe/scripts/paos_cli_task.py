@@ -21,6 +21,11 @@ def add_task_parser(sub) -> None:
         dest="task_command", required=True
     )
     add_journal_commands(group)
+    assets = group.add_parser("assets", help="按 S009-T3 这样的任务码只读列出文件，默认查登记项目")
+    assets.add_argument("code")
+    scope = assets.add_mutually_exclusive_group()
+    scope.add_argument("--project", help="只查一个登记项目")
+    scope.add_argument("--root", help="只查指定业务目录，例如另存素材的目录")
     digest = group.add_parser("digest", help="只读变动工位、当前行动、带时间的记录和作品路径",
         description="按已有变更选工位，回读当前 TODO 和时间窗内的个人记录，不读取信箱或共享稿正文。"
                     "日志按标题时间筛选，不能据此还原已删正文或区分同一秒内的先后。不会推进消费游标。")
@@ -85,6 +90,9 @@ def add_task_parser(sub) -> None:
 
 def execute_task(args, installation: Path) -> dict:
     """Only an explicit acceptance needs the legacy team protocol."""
+    if args.task_command == 'assets':
+        from paos_task_assets import assets
+        return assets(installation, args)
     if args.task_command == 'digest':
         from paos_task_digest import digest
         return digest(installation, args)

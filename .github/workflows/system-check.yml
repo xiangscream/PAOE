@@ -36,6 +36,8 @@ jobs:
       clipper_checksum: ${{ steps.test.outputs.clipper_checksum }}
       manifest: ${{ steps.test.outputs.manifest }}
       checksum: ${{ steps.test.outputs.checksum }}
+      plugin: ${{ steps.plugin.outputs.zip }}
+      plugin_checksum: ${{ steps.plugin.outputs.checksum }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,6 +72,23 @@ jobs:
           "zip=$((Get-FileHash $zip).Hash)" >> $env:GITHUB_OUTPUT
           "manifest=$((Get-FileHash "$env:RUNNER_TEMP/package/FILES.json").Hash)" >> $env:GITHUB_OUTPUT
           "checksum=$((Get-FileHash "$zip.sha256").Hash)" >> $env:GITHUB_OUTPUT
+      - name: Build and check the standalone Gemini plugin
+        id: plugin
+        run: |
+          $package = "$env:RUNNER_TEMP/package"
+          python -B -X utf8 release.py build-gemini --ref $env:GITHUB_SHA --output $package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $plugin = "$package/gemini-desktop-$($env:GITHUB_SHA.Substring(0,12)).zip"
+          $digest = (Get-FileHash $plugin).Hash
+          if ((Get-Content "$plugin.sha256" -Raw).Trim() -ne "$digest  $(Split-Path $plugin -Leaf)") {
+            throw 'Plugin checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $plugin -DestinationPath "$env:RUNNER_TEMP/plugin-check"
+          $stop = New-Item -ItemType File -Path "$env:RUNNER_TEMP/plugin-check/STOP"
+          $reply = & "$env:RUNNER_TEMP/plugin-check/gemini-desktop/paoe-gemini.exe" probe https://gemini.google.com/app/synthetic $stop.FullName
+          if ($LASTEXITCODE -or $reply -cne 'stopped') { throw 'Plugin did not honor STOP' }
+          "zip=$digest" >> $env:GITHUB_OUTPUT
+          "checksum=$((Get-FileHash "$plugin.sha256").Hash)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         with:
@@ -102,6 +121,8 @@ jobs:
           ZIP_HASH: ${{ needs.distribution.outputs.zip }}
           MANIFEST_HASH: ${{ needs.distribution.outputs.manifest }}
           CHECKSUM_HASH: ${{ needs.distribution.outputs.checksum }}
+          PLUGIN_HASH: ${{ needs.distribution.outputs.plugin }}
+          PLUGIN_CHECKSUM: ${{ needs.distribution.outputs.plugin_checksum }}
         run: |
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable version' }
           $zip = "package/PAOE-System-$env:VERSION.zip"
@@ -120,10 +141,15 @@ jobs:
               (Get-FileHash package/FILES.json).Hash -ne $env:MANIFEST_HASH) {
             throw 'The release files differ from the tested assets'
           }
+          $plugin = "package/gemini-desktop-$($env:GITHUB_SHA.Substring(0,12)).zip"
+          if ((Get-FileHash $plugin).Hash -ne $env:PLUGIN_HASH -or
+              (Get-FileHash "$plugin.sha256").Hash -ne $env:PLUGIN_CHECKSUM) {
+            throw 'The optional plugin differs from the tested assets'
+          }
           $repo = $env:GITHUB_REPOSITORY
           $head = gh api "repos/$repo/commits/main" --jq .sha
           if ($LASTEXITCODE -or $head -ne $env:GITHUB_SHA) { throw 'Recheck the new main commit' }
           $tag = "system-v$env:VERSION"
           $tags = gh api "repos/$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
           if ($LASTEXITCODE -or $tags -contains "refs/tags/$tag") { throw 'Check existing release tag' }
-          gh release create $tag $desktop "$desktop.sha256" $clipper "$clipper.sha256" $zip "$zip.sha256" package/FILES.json --repo $repo --target $env:GITHUB_SHA --title "PAOE System $env:VERSION" --generate-notes
+          gh release create $tag $desktop "$desktop.sha256" $clipper "$clipper.sha256" $zip "$zip.sha256" package/FILES.json $plugin "$plugin.sha256" --repo $repo --target $env:GITHUB_SHA --title "PAOE System $env:VERSION" --generate-notes

@@ -469,9 +469,10 @@ class MintRunner:
                 self.docs.pop(ident, None)
                 continue
             self.docs[ident] = doc
-            # A refresh can precede subscription. Hand the changed Homes to
-            # the adapter on the next resident step, without parsing its text.
-            self.pending_returns.add(ident)
+            # Avoid loading an optional result handler on ordinary TODO changes.
+            # The handler still validates the full marker, submission and binding.
+            if "^gd-" in doc.get("pinned", "") or ident in getattr(self, "_gemini_starts", {}):
+                self.pending_returns.add(ident)
         self.changed_homes.clear()
         self.dirty = False
         # A refreshed document may have a new timer; ask the resident observer

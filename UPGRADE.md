@@ -1,5 +1,11 @@
 # PAOE · 在 Windows 上接回工作
 
+## 0.5.5 候选 · 试验范围
+
+用 [任务码](Guide/Reference/project-work-world-full.md#按任务码查交付与过程件)查新稿和附件。备份识别 SQLite 格式的 .db 文件，暂时占用时有限重试。文件头读不到时停止创建备份。
+
+Gemini 原生程序从主包移出。使用短委托前先按[可选插件说明](Core/code/paoe/adapters/gemini-desktop/README.md)单独安装。主包不自动启用或绑定。Antigravity 首次开工检查只读取状态，看到新 SDK 步骤也不能确认该信已读。
+
 ## 0.5.4 · 桌面版升级
 
 - 本地备份逐库创建 SQLite 一致快照。多库同一时点的恢复仍需协调停写。

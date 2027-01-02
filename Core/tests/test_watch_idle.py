@@ -13,8 +13,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_content_watch import ContentWatchTests
-from test_mint import MintTests
+# Import fixtures by module so discovery cannot run those TestCases again.
+import test_content_watch
+import test_mint
 import paos_content_watch
 from paos_content_watch import ContentScope, ContentWatcher
 from paos_content_watch_win32 import DirectorySubscription, wait_any
@@ -24,7 +25,7 @@ from paos_presence import report_bound, set_earliest
 
 class IdleWatchTests(TestCase):
     def make_mint_watch(self, *, emit=None):
-        f = self.f = MintTests()
+        f = self.f = test_mint.MintTests()
         f.setUp()
         self.addCleanup(f.doCleanups)
         self.emit = emit if emit is not None else []
@@ -279,7 +280,7 @@ class IdleWatchTests(TestCase):
     def test_stop_interrupts_indefinite_wait(self):
         self.make_mint_watch()
         # Create an observer with no content roots or timers; only the native stop signal can wake it.
-        fixtures = ContentWatchTests(methodName="runTest")
+        fixtures = test_content_watch.ContentWatchTests(methodName="runTest")
         fixtures.setUp()
         self.addCleanup(fixtures.doCleanups)
         watcher = ContentWatcher(fixtures.scope)
@@ -354,7 +355,7 @@ class HandleLimitTests(TestCase):
 
 class ParentAndConfigTests(TestCase):
     def setUp(self):
-        fixtures = self.f = ContentWatchTests(methodName="runTest")
+        fixtures = self.f = test_content_watch.ContentWatchTests(methodName="runTest")
         fixtures.setUp()
         self.addCleanup(fixtures.doCleanups)
         self.watcher = ContentWatcher(fixtures.scope, settle_seconds=0)

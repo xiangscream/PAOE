@@ -3,6 +3,10 @@ import json
 from pathlib import Path
 import unittest
 
+import sys
+_TESTS_ROOT = str(Path(__file__).resolve().parents[1])
+if _TESTS_ROOT not in sys.path:
+    sys.path.insert(0, _TESTS_ROOT)
 import test_same_home_cleanup as fixture
 from paos_stage import render
 from paos_todo import read_todo

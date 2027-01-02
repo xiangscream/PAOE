@@ -148,5 +148,119 @@ class InstallationFilesTests(unittest.TestCase):
             self.assertIn('private-data/fact.txt',z.namelist())
             self.assertFalse(any('wrong.txt' in name for name in z.namelist()))
 
+    def test_db_suffix_sqlite_uses_snapshot_and_non_sqlite_db_copies_safely(self):
+        archive = self.root / 'backup_db.zip'
+        restored = self.root / 'restored_db'
+        db_path = self.data / 'state.db'
+        plain_db = self.data / 'plain.db'
+        plain_db.write_bytes(b'not-a-sqlite-header-plain-data')
+        with closing(sqlite3.connect(db_path)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute('CREATE TABLE items(v INTEGER)')
+            writer.execute('INSERT INTO items VALUES (1), (2)')
+            writer.commit()
+            create_backup(self.source, archive, data_root=self.data)
+        with zipfile.ZipFile(archive) as z:
+            names = z.namelist()
+            self.assertIn('private-data/state.db', names)
+            self.assertIn('private-data/plain.db', names)
+            self.assertFalse(any(n.endswith(('-wal', '-shm', '-journal')) for n in names))
+        restore_backup(self.source, archive, data_root=restored)
+        with closing(sqlite3.connect(restored / 'state.db')) as db:
+            self.assertEqual(db.execute('SELECT v FROM items ORDER BY v').fetchall(), [(1,), (2,)])
+        self.assertEqual((restored / 'plain.db').read_bytes(), b'not-a-sqlite-header-plain-data')
+
+    def test_unreadable_db_header_cannot_fall_back_to_copying_wal(self):
+        db = self.data / 'live.db'
+        output = self.root / 'inconsistent.zip'
+        with closing(sqlite3.connect(db)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('CREATE TABLE committed(v)')
+            with patch.object(Path, 'open', side_effect=PermissionError('header unreadable')):
+                with self.assertRaisesRegex(BackupError, 'live.db'):
+                    create_backup(self.source, output, data_root=self.data)
+        self.assertFalse(output.exists())
+
+    def test_transient_sqlite_busy_retries_and_persistent_lock_fails_bounded(self):
+        import paos_backup
+        db_path = self.data / 'retry.sqlite'
+        with closing(sqlite3.connect(db_path)) as writer:
+            writer.execute('CREATE TABLE t(v INTEGER)')
+            writer.execute('INSERT INTO t VALUES (7)')
+            writer.commit()
+
+        # 1) Transient busy: first 2 attempts hit SQLITE_BUSY, 3rd succeeds
+        calls = {'n': 0}
+        archive_ok = self.root / 'retry_ok.zip'
+        real_connect = sqlite3.connect
+
+        class _FlakyConn:
+            def __init__(self, inner, fail_times):
+                self._inner = inner
+                self._fail_times = fail_times
+            def backup(self, target, **kwargs):
+                calls['n'] += 1
+                prog = kwargs.get('progress')
+                if calls['n'] <= self._fail_times and prog is not None:
+                    prog(sqlite3.SQLITE_BUSY, 1, 1)
+                return self._inner.backup(target, **kwargs)
+            def close(self):
+                return self._inner.close()
+
+        def flaky_connect(dsn, *args, **kwargs):
+            conn = real_connect(dsn, *args, **kwargs)
+            if isinstance(dsn, str) and dsn.endswith('?mode=ro'):
+                return _FlakyConn(conn, fail_times=2)
+            return conn
+
+        calls['n'] = 0
+        with patch.object(paos_backup, 'BACKUP_BUSY_BACKOFF_SECONDS', (0.01, 0.01, 0.01)):
+            with patch.object(paos_backup.sqlite3, 'connect', side_effect=flaky_connect):
+                create_backup(self.source, archive_ok, data_root=self.data)
+        self.assertEqual(calls['n'], 3)
+        self.assertTrue(archive_ok.exists())
+
+        # 2) Persistent busy: exhausts bounded retries and raises BackupError without leaving zip
+        def always_busy_connect(dsn, *args, **kwargs):
+            conn = real_connect(dsn, *args, **kwargs)
+            if isinstance(dsn, str) and dsn.endswith('?mode=ro'):
+                return _FlakyConn(conn, fail_times=99)
+            return conn
+
+        calls['n'] = 0
+        archive_fail = self.root / 'retry_fail.zip'
+        with patch.object(paos_backup, 'BACKUP_BUSY_BACKOFF_SECONDS', (0.01, 0.01)):
+            with patch.object(paos_backup.sqlite3, 'connect', side_effect=always_busy_connect):
+                with self.assertRaises(BackupError):
+                    create_backup(self.source, archive_fail, data_root=self.data)
+        self.assertEqual(calls['n'], 3)
+        self.assertFalse(archive_fail.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Directory Junction check')
+    def test_windows_junction_boundary_enforced_without_admin(self):
+        outside = self.root / 'outside_secret'
+        outside.mkdir()
+        (outside / 'secret.txt').write_text('top-secret', encoding='utf-8')
+
+        # 1) data_root itself is a Directory Junction -> must be rejected (no admin needed for mklink /J)
+        root_junc = self.root / 'data_junction'
+        r1 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(root_junc), str(outside)], capture_output=True, text=True)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        with self.assertRaises(BackupError):
+            create_backup(self.source, self.root / 'junc_root.zip', data_root=root_junc)
+
+        # 2) Nested Directory Junction inside data_root -> skipped and outside bytes never enter archive
+        (self.data / 'legit.txt').write_text('ok', encoding='utf-8')
+        nested_junc = self.data / 'escaped'
+        r2 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(nested_junc), str(outside)], capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        archive = self.root / 'junc_nested.zip'
+        manifest = create_backup(self.source, archive, data_root=self.data)
+        self.assertIn('escaped', manifest['skipped_links'])
+        with zipfile.ZipFile(archive) as z:
+            self.assertIn('private-data/legit.txt', z.namelist())
+            self.assertFalse(any('secret.txt' in n for n in z.namelist()))
+
 
 if __name__=='__main__':unittest.main()

@@ -42,8 +42,7 @@ class SystemReleaseTests(unittest.TestCase):
         good = Path(first['archive'])
         with zipfile.ZipFile(good) as archive:
             helpers = [p for p in archive.namelist() if p.endswith('/runtime_transports/paoe-gemini.exe')]
-            self.assertEqual(len(helpers), 1)
-            self.assertEqual(archive.read(helpers[0])[:2], b'MZ')
+            self.assertEqual(helpers, [])
             self.assertFalse(any(p.endswith(('.obj', '.pdb')) for p in archive.namelist()))
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(good)])
         self.assertTrue(json.loads(result.stdout)['ok'])
@@ -57,6 +56,22 @@ class SystemReleaseTests(unittest.TestCase):
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(altered)],ok=False)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('checksum mismatch',result.stderr)
+
+    def test_optional_plugin_has_only_the_native_helper(self):
+        import release
+
+        # Real native builds catch source-directory dependent code generation.
+        first = release.build_gemini('HEAD', self.temp / 'one')
+        second = release.build_gemini('HEAD', self.temp / 'two')
+        self.assertEqual(snapshot(self.temp / 'one'), snapshot(self.temp / 'two'))
+        self.assertEqual(first['commit'], second['commit'])
+        with zipfile.ZipFile(first['archive']) as plugin:
+            self.assertEqual(plugin.namelist(), ['gemini-desktop/paoe-gemini.exe'])
+            helper = plugin.extract(plugin.namelist()[0], self.temp)
+        stop = self.temp / 'STOP'
+        stop.touch()
+        result = run([helper, 'probe', 'https://gemini.google.com/app/synthetic', str(stop)])
+        self.assertEqual(result.stdout, 'stopped')
 
     def test_gemini_build_rejects_prebuilt_and_cleans_failed_compilation(self):
         from unittest.mock import patch

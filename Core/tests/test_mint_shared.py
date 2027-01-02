@@ -37,6 +37,28 @@ class SharedTurnTests(unittest.TestCase):
         paos_note.append(self.note, paos_note.paragraph(author, via, quote, title, anchor, personal=False))
 
     def invoke(self, script, args, event=None, *, success=True):
+        if script == 'paos.py' and event is None:
+            import io
+            import os
+            from contextlib import redirect_stdout, redirect_stderr
+            import paos
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            old_env = os.environ.copy()
+            try:
+                os.environ.clear()
+                os.environ.update(self.f.environment)
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    try:
+                        rc = paos.main([*self.args, *args])
+                    except SystemExit as exc:
+                        rc = exc.code if isinstance(exc.code, int) else 1
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+            stdout, stderr = out_buf.getvalue(), err_buf.getvalue()
+            self.assertEqual(rc == 0, success, stderr or stdout)
+            return json.loads(stdout) if success else subprocess.CompletedProcess(
+                [script, *args], rc, stdout, stderr)
         result = subprocess.run([sys.executable,'-B','-X','utf8',str(fixture.SCRIPTS/script),
                                  *self.args,*args],input=json.dumps(event),capture_output=True,
                                 encoding='utf8',env=self.f.environment,timeout=30)

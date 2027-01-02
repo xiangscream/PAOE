@@ -36,7 +36,11 @@ def prose(text: str) -> str:
 
 def anchors(text: str) -> set[str]:
     result, seen = set(), Counter()
-    for heading in re.findall(r'^#{1,6}\s+(.+?)\s*#*$', prose(text), re.M):
+    body = prose(text)
+    # An Obsidian block ID ends its paragraph or occupies its own line.
+    # Heading slugs, inline references and fenced examples are not block IDs.
+    result.update(re.findall(r'(?<!\S)(\^[A-Za-z0-9-]+)[ \t]*$', body, re.M))
+    for heading in re.findall(r'^#{1,6}\s+(.+?)\s*#*$', body, re.M):
         heading = re.sub(r'\[([^]]+)\]\([^)]+\)', r'\1', heading)
         # Obsidian links use the decoded heading verbatim, including spaces and punctuation.
         result.add(heading)

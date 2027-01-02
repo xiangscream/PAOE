@@ -59,17 +59,29 @@ class MailClaimTests(unittest.TestCase):
             tasks=[{"id": "T-EXIST", "title": "既有任务", "state": "doing",
                     "source_refs": []}] if owner == "receiver" else []))
 
-    def _cli(self, *args):
-        result = subprocess.run(
-            [sys.executable, "-X", "utf8", str(SCRIPTS / "paos.py"),
-             "--installation-file", str(self.install), "--json", *args],
-            text=True, encoding="utf-8", capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+    def _cli(self, *args, use_subprocess=False):
+        if use_subprocess:
+            result = subprocess.run(
+                [sys.executable, "-X", "utf8", str(SCRIPTS / "paos.py"),
+                 "--installation-file", str(self.install), "--json", *args],
+                text=True, encoding="utf-8", capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        import paos
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            try:
+                rc = paos.main(["--installation-file", str(self.install), "--json", *args])
+            except SystemExit as exc:
+                rc = exc.code if isinstance(exc.code, int) else 1
+        self.assertEqual(rc, 0, err_buf.getvalue() or out_buf.getvalue())
+        return json.loads(out_buf.getvalue())
 
     def test_first_claim_shows_start_before_notice_without_scheduling_a_wake(self):
         args = ("mail", "claim", "1001", "S032", "claim-source-001")
-        first = self._cli(*args)
+        first = self._cli(*args, use_subprocess=True)
         self.assertLess(list(first).index("guidance_hint"), list(first).index("notice"))
         self.assertIn("Libraries", first["guidance_hint"]["next_action"])
         self.assertEqual(first["checkpoint_schedule"]["state"], "schedule_missing")

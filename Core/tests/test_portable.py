@@ -253,6 +253,20 @@ class PortableTests(unittest.TestCase):
             self.init()
         self.assertEqual(list(target.iterdir()), [])
 
+    @unittest.skipUnless(os.name == "nt", "Windows Directory Junction check")
+    def test_data_root_windows_junction_outside_core_is_not_written(self):
+        import subprocess
+        target = Path(self.temp.name) / "junction outside"
+        target.mkdir()
+        r = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(self.root / "data"), str(target)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with self.assertRaises(portable.PortableError):
+            self.init()
+        self.assertEqual(list(target.iterdir()), [])
+
     def test_staging_json_failure_publishes_neither_config(self):
         original = json.dump
         calls = 0

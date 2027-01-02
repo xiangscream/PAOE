@@ -1,6 +1,6 @@
 """One Windows Gemini task, explicitly bound to one Home. No cloud login or retries.
 
-Use the installed, fixed helper beside this adapter. A successful Invoke alone
+Use only the optional plugin in this installation's data root. A successful Invoke alone
 cannot prove submission: only the bound document showing our user turn can.
 """
 
@@ -15,9 +15,18 @@ from paos_installation import effective_data_root, load_installation_descriptor
 
 from .base import InjectionError, InjectionUncertain, check_stop, new_request_id
 
-HELPER = Path(__file__).with_name("paoe-gemini.exe")
+
+def plugin_path(target):
+    data = effective_data_root(load_installation_descriptor(Path(target["installation"])))
+    return data / "plugins/gemini-desktop/paoe-gemini.exe"
+
+
 ADDRESS = re.compile(r"https://gemini\.google\.com/(?:u/\d+/)?app/([A-Za-z0-9_-]+)(?:\?pli=1)?")
 REJECT = {
+    "navigation_pending": "目标页尚未就绪，未输入消息。",
+    "occluded": "Gemini 窗口被遮挡，请露出托管窗口。",
+    "unmanaged_active": "当前对话不属于托管列表，未切换。",
+    "link_missing": "侧栏没有唯一可用的目标链接。",
     "not_open": "指定的 Gemini 任务未打开。",
     "ambiguous": "多个窗口同时打开了绑定的 Gemini 任务。",
     "busy": "任务正在生成或输入中。",
@@ -26,20 +35,33 @@ REJECT = {
     "not_ready": "无法确定任务或发送控件。",
     "stopped": "STOP 已设置。",
     "changed": "发送前任务或输入内容改变，检查草稿。",
-    "unavailable": "桌面辅助功能入口不可用。",
+    "unavailable": "请核对 Gemini 桌面插件是否已安装并启用。",
 }
 
 
-def binding(installation, project, owner, url, targets):
+def _managed(url, urls):
+    if not isinstance(urls, list) or url not in urls:
+        raise ValueError("托管列表必须包含本席任务地址。")
+    ids = set()
+    for item in urls:
+        match = isinstance(item, str) and ADDRESS.fullmatch(item)
+        if not match or match[1] in ids:
+            raise ValueError("托管列表只接受不重复的 Gemini 任务地址。")
+        ids.add(match[1])
+    return urls
+
+
+def binding(installation, project, owner, url, targets, *, managed_urls=None):
     """Reject a second owner of the same conversation, including URL variants."""
     match = ADDRESS.fullmatch(url)
     if not match:
         raise ValueError("请给出指定 Gemini 任务的完整地址，不可使用首页或分享链接。")
+    options = {} if managed_urls is None else {"managed_urls": _managed(url, managed_urls)}
     if owner in targets:
         current = targets[owner]
         if (current.get("runtime"), current.get("session_id")) != ("gemini-desktop", url):
             raise ValueError("已有其他绑定，请先核对原工位。")
-        return current
+        return {**current, **options}
     for other in targets.values():
         if other.get("runtime") == "gemini-desktop":
             prior = ADDRESS.fullmatch(other.get("session_id", ""))
@@ -47,6 +69,7 @@ def binding(installation, project, owner, url, targets):
                 raise ValueError("该 Gemini 任务已绑定其他工位。")
     data = effective_data_root(load_installation_descriptor(installation))
     return {
+        **options,
         "runtime": "gemini-desktop",
         "session_id": url,
         "project_id": project,
@@ -57,14 +80,20 @@ def binding(installation, project, owner, url, targets):
 
 
 def _call(target, operation, prompt=""):
-    if os.name != "nt" or not HELPER.is_file():
+    if os.name != "nt":
         return "unavailable"
+    helper = plugin_path(target)
+    if not helper.is_file() or helper.with_name("DISABLED").exists():
+        return "unavailable"
+    managed = []
+    if operation == "send" and "managed_urls" in target:
+        managed = _managed(target["session_id"], target["managed_urls"])
     try:
         proc = subprocess.run(
-            [str(HELPER), operation, target["session_id"], target["stop_file"]],
+            [str(helper), operation, target["session_id"], target["stop_file"], *managed],
             input=prompt.encode(),
             capture_output=True,
-            timeout=12,
+            timeout=32 if operation == "send" else 12,
             check=False,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -79,6 +108,12 @@ def _call(target, operation, prompt=""):
     return proc.stdout.decode("ascii", errors="replace").strip()
 
 
+def busy_state(target):
+    """Only the visible generation controls, never evidence of a human input."""
+    result = _call(target, "busy-state")
+    return result if result in {"generating", "idle"} else "unknown"
+
+
 def status(target):
     if Path(target["stop_file"]).exists():
         result = "stopped"
@@ -88,6 +123,8 @@ def status(target):
         "prepared": result == "ready",
         "state": result if result in REJECT or result == "ready" else "unknown",
         "reason": REJECT.get(result, ""),
+        **({"generation": busy_state(target)}
+           if target.get("managed_urls") and result in {"busy", "ready"} else {}),
     }
 
 

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 import subprocess
 
-PACKAGE = Path(__file__).resolve().parents[1]
+PACKAGE = Path(__file__).resolve().parents[2]
 SCRIPTS = PACKAGE / "code/paoe/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from paos_data_paths import (
