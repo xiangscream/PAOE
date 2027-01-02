@@ -292,4 +292,15 @@ def inspect_homes(installation, request, *, repair=False):
             repaired.extend(changes)
     if home and not items:
         raise ValueError('未在所选项目中找到工位')
+    if any(item['driver'] == 'antigravity' for item in items):
+        from antigravity_login_check import snapshot
+        sample = snapshot(installation)
+        labels = {'stopped': '已暂停', 'disabled': '未启用', 'runtime_missing': '缺少登记',
+                  'sidecar_offline': '未连通', 'config_unknown': '无法核对配置'}
+        for item in items:
+            state = sample.get(item['home'])
+            if item['driver'] == 'antigravity' and state:
+                item['login_check'] = state
+                if state in labels:
+                    item['reason'] += '。本次登录首次检查时' + labels[state]
     return dict(ok=True, items=items, repaired=repaired)

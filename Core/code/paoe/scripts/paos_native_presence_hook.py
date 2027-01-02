@@ -71,6 +71,9 @@ if __name__ == '__main__':
     owner = observe(json.load(sys.stdin.buffer), args.installation_file, args.runtime,
                     confirm_input=args.confirm_input)
     if owner:
+        if args.runtime == 'antigravity':
+            from antigravity_login_check import launch_once
+            launch_once(args.installation_file)
         from paos_mint_shared import deliver
         deliver(args.installation_file, owner, output)
     else:

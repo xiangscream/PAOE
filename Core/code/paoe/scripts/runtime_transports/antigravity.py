@@ -8,6 +8,8 @@ before a receipt is accepted.
 from __future__ import annotations
 
 import json
+import time
+from paos_antigravity_steps import read_tail
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
@@ -44,6 +46,42 @@ def antigravity(target: Target, message: str, model: Any, *, request_id: str | N
         ) from exc
 
 
+def _baseline(session):
+    try:
+        trajectory, steps = read_tail(session)
+    except (ValueError, OSError):
+        return None
+    return {"trajectory": trajectory, "before_idx": steps[-1].index if steps else -1}
+
+
+def observe_sdk(session, baseline, *, attempts=1):
+    """Observe an SDK step, never infer request identity, receipt or human input."""
+    if not baseline:
+        return None
+    start = time.monotonic()
+    for delay in (0, .40, 1.25)[:attempts]:
+        if delay:
+            time.sleep(max(0, start + delay - time.monotonic()))
+        if time.monotonic() - start > 1.35:
+            return None
+        try:
+            trajectory, steps = read_tail(session)
+        except (ValueError, OSError):
+            return None
+        before = baseline["before_idx"]
+        if trajectory != baseline["trajectory"] or not steps or steps[0].index > before + 1 or steps[-1].index < before:
+            return None
+        fresh = [step for step in steps if step.index > before]
+        # 101/6 is a Hook and occurs on human turns too. 101/5 also covers
+        # background notifications, so this observation cannot identify a message.
+        human = {s.run for s in steps if (s.kind, s.source) == (14, 4)}
+        for step in fresh:
+            if ((step.kind, step.source) == (101, 5) and step.local
+                    and step.run and step.run not in human):
+                return step.index
+    return None
+
+
 def extension_reminder(target: Target, message: str, model: Any, product: str, *,
                        request_id: str | None) -> Receipt:
     """Send once to a host extension with an explicit local conversation grant."""
@@ -58,6 +96,7 @@ def extension_reminder(target: Target, message: str, model: Any, product: str, *
     payload = {"session_id": target["session_id"], "message": message, "clientRequestId": request_id}
     if model is not None:
         payload["modelId"] = model
+    baseline = _baseline(target["session_id"]) if product == "Antigravity" else None
     base.check_stop(target)
     diagnostic = {"request_id": request_id, "phase": "http_wait"}
     try:
@@ -87,5 +126,12 @@ def extension_reminder(target: Target, message: str, model: Any, product: str, *
                                  diagnostic={**diagnostic, **exception_fields(exc)}) from exc
     if status != 200 or not isinstance(result, dict) or result.get("session_id") != target["session_id"] or result.get("clientRequestId") != request_id:
         raise InjectionUncertain(f"{product} native send receipt identity not confirmed; do not resend", diagnostic=diagnostic)
+    if product == "Antigravity":
+        index = observe_sdk(target["session_id"], baseline, attempts=3)
+        if index is not None:
+            return {"request_id": request_id, "native_disposition": "trajectory_sdk_step_observed",
+                    "step_index": index}
+        return {"request_id": request_id, "native_disposition": "exit_zero_unconfirmed",
+                "trajectory_baseline": baseline}
     bridge = result.get("bridge_result")
     return {"request_id": request_id, "native_disposition": bridge.get("disposition") if isinstance(bridge, dict) else None}

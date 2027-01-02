@@ -6,12 +6,12 @@
 
 ## 试装与绑定
 
-Windows 构建机需安装 Visual Studio 的 MSVC x64 工具和 Windows SDK。`release.py build` 从选定提交读取 `main.cpp`，在临时目录编译。System 和 Desktop 两包共用同一份 `paoe-gemini.exe`，解压后与 `scripts/runtime_transports/gemini_desktop.py` 同目录。终端用户无需安装编译器。缺程序时接收端报告 `unavailable`。升级不会创建绑定。
+主包不编译或携带 Gemini 原生程序。构建机用 MSVC x64 和 Windows SDK 执行 `python release.py build-gemini --ref COMMIT --output OUT`。核对独立 ZIP 校验值后，将包解到本安装的 `Data/plugins/`。只从 `gemini-desktop/paoe-gemini.exe` 启动。文件缺失或同目录存在 `DISABLED` 时报告 `unavailable`。更新时先停用，等当前请求结束，再更换插件并移除停用标记。下一次调用加载新版本。安装和更新不会创建绑定。
 
 以下命令使用测试安装的 `paos`。将大写占位符替换为已登记的项目、工位及经过本人确认的任务地址。每个工位独占一条 Gemini 任务。
 
 ```text
-paos wake bind PROJECT HOME --driver gemini-desktop --native-session-id "https://gemini.google.com/app/TASK_ID?pli=1"
+paos wake bind PROJECT HOME --driver gemini-desktop --native-session-id "https://gemini.google.com/app/TASK_ID"
 paos --json wake status PROJECT HOME
 paos --json agent send PROJECT --to HOME --sender-kind agent --sender-id SENDER --message-id UNIQUE_ID --subject "测试" --body "读取已授权的测试原件，交回其中的校验码。" --remind
 paos --json wake status PROJECT HOME --request-id REQUEST_ID
@@ -19,10 +19,14 @@ paos --json wake status PROJECT HOME --request-id REQUEST_ID
 
 - 只把可交给该 Gemini 账号的内容写到原信。适配器会把收件人的原信正文交给 Gemini。大文件用已授权原件的定位，整个提示上限 32 KiB。
 - Windows 上已登录的 Gemini 应开在绑定任务。任务需已完成上一轮，界面为简体中文，附加一个名为 PAOE 的文件夹，输入框为空。注册时人工核对文件夹的实际路径。界面只能验证显示名称和数量。
-- 发送程序按安装位置、完整任务地址和控件检查现场。未开、最小化、同时多开同一任务、忙碌、草稿或 STOP 会阻止提交。它不切任务，不操作浏览器、剪贴板、键盘或鼠标，不清除未发草稿。写入后发现现场变化时保留现场，按原号核对。
+- 默认只发给已经打开的地址。共用一扇专窗时，在每席绑定命令加 `--driver-config managed.json`，文件只填 `{"managed_urls":["https://gemini.google.com/app/TASK_A","https://gemini.google.com/app/TASK_B"]}`。每席只绑定自己的目标。移除轮转授权时用只含本席的列表覆盖原列表。
+- 发送按窗口串行执行。当前任务须在托管列表内，输入框为空，窗口至少露出一成。程序按侧栏链接的完整网址切换。未开、最小化、多扇托管窗、目标忙碌、草稿或 STOP 都会阻止轮转投递。程序不使用剪贴板、键盘或鼠标，不清除未发草稿。写入后发现现场变化时保留现场，按原号核对。
+- 状态查询不切换任务。托管任务显示的 `generating` 和 `idle` 只描述界面上的停止回答与完成控件。窗口遮挡计算参考 [Chromium 的区域差集](https://github.com/chromium/chromium/blob/main/ui/aura/native_window_occlusion_tracker_win.cc)。不能用这些观察推定本人开始工作。
 - 任务界面出现含该请求号的用户消息后才登记 `submitted`。超时或控件断开记 `uncertain`。按原号查询只读取该任务里的消息。没有确认时不自动重发。停止提醒只阻止后续发送，不中止运行中的模型。
 
 草稿占用输入框时，来信保留在原工位。等本人处理完草稿并回到原任务，发件人可以用 `paos wake trigger PROJECT HOME --source-kind system --source-id mail:MESSAGE_ID --retry-unsubmitted` 补投同一封未读信。普通重复发信不会再次按下发送。提交结果未知时仅按原请求号查询。
+
+托管地址需与任务页和侧栏链接完全一致。两处均无查询参数时，不要添加 `?pli=1`。程序不会改写已绑定的地址。
 
 ## 回程及验收
 

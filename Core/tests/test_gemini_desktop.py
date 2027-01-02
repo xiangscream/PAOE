@@ -219,7 +219,7 @@ class DesktopTests(unittest.TestCase):
         self.effect.assert_not_called()
 
     def test_no_discovery_when_helper_absent(self):
-        with patch.object(driver, "HELPER", self.f.root / "missing.exe"):
+        with patch.object(driver, "plugin_path", return_value=self.f.root / "missing.exe"):
             self.effect.side_effect = self.real_call
             self.assertFalse(self.f.call("wake", "status", "3002", self.who)[1]["receiver"]["prepared"])
             self.assertEqual(self.trigger()["state"], "not_submitted")
@@ -456,7 +456,7 @@ class DesktopTests(unittest.TestCase):
             effect.assert_called_once()
 
     def test_helper_timeout_and_problem_response_are_unknown(self):
-        with patch.object(driver, "HELPER", Path(__file__)), patch.object(driver, "os") as mocked:
+        with patch.object(driver, "plugin_path", return_value=Path(__file__)), patch.object(driver, "os") as mocked:
             mocked.name = "nt"
             with (
                 patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True),

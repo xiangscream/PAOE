@@ -42,8 +42,7 @@ class SystemReleaseTests(unittest.TestCase):
         good = Path(first['archive'])
         with zipfile.ZipFile(good) as archive:
             helpers = [p for p in archive.namelist() if p.endswith('/runtime_transports/paoe-gemini.exe')]
-            self.assertEqual(len(helpers), 1)
-            self.assertEqual(archive.read(helpers[0])[:2], b'MZ')
+            self.assertEqual(helpers, [])
             self.assertFalse(any(p.endswith(('.obj', '.pdb')) for p in archive.namelist()))
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(good)])
         self.assertTrue(json.loads(result.stdout)['ok'])
@@ -57,6 +56,16 @@ class SystemReleaseTests(unittest.TestCase):
         result = run([sys.executable,'-B',str(ROOT/'release.py'),'verify',str(altered)],ok=False)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('checksum mismatch',result.stderr)
+
+    def test_optional_plugin_has_only_the_native_helper(self):
+        from unittest.mock import patch
+        import release
+
+        with patch.object(release, 'compile_gemini', return_value=b'MZ-fixture'):
+            result = release.build_gemini('HEAD', self.temp)
+        with zipfile.ZipFile(result['archive']) as plugin:
+            self.assertEqual(plugin.namelist(), ['gemini-desktop/paoe-gemini.exe'])
+            self.assertEqual(plugin.read(plugin.namelist()[0]), b'MZ-fixture')
 
     def test_gemini_build_rejects_prebuilt_and_cleans_failed_compilation(self):
         from unittest.mock import patch
