@@ -725,6 +725,8 @@ return {rows,user:text(document.querySelector('.user-name, .user-nickname')),emp
 
 _XHS_CARDS = _XHS_CARD_START + _XHS_CARD_DETAILS + _XHS_CARD_END
 _XHS_LIST = _XHS_CARD_START + 'rows.push({id,title});' + _XHS_CARD_END
+_XHS_COVERS = _XHS_CARD_START + """rows.push({id,
+    cover:images(card,'.cover img,.note-image,.swiper img')[0]});""" + _XHS_CARD_END
 
 _XHS_NOTE = _XHS_OWNER + r"""
 const key=%s;
@@ -908,6 +910,26 @@ def _xhs_rows(ctx, limit, script):
             if len(seen) >= limit:
                 return
         if len(seen) == previous:
+            return
+
+
+def restore_covers(batch, targets):
+    """Only fetch a requested ID's current thumbnail, never a stored or caller-supplied URL."""
+    if not targets:
+        return
+    for row in _xhs_rows(batch.ctx, 100, _XHS_COVERS):
+        target = targets.pop(row['id'], None)
+        if not target:
+            continue
+        if row.get('cover'):
+            pause()
+            try:
+                data = batch.resource('xiaohongshu', row['cover'], 'xiaohongshu')
+                media.cache_preview(*target, data)
+                batch.receipt['restored'] += 1
+            except ValueError:
+                batch.warn(row['id'], '未取得有效的收藏卡片图片')
+        if not targets:
             return
 
 
