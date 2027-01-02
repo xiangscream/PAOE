@@ -24,7 +24,7 @@ from paos_stage import deliver
 from paos_todo import render_todo
 
 
-class ContentWatchTests(unittest.TestCase):
+class ContentWatchFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -68,6 +68,9 @@ class ContentWatchTests(unittest.TestCase):
             time.sleep(0.03)
         self.fail("Expected observable result did not arrive")
 
+
+
+class ContentWatchTests(ContentWatchFixture):
     def test_scope_originals_excludes_stores_homes_history_and_unregistered(self):
         good = self.write("Works/current.md")
         for name in ("machine-store/secret.md", "Data/x.md", "Workstations/S031/mailbox/x.md",

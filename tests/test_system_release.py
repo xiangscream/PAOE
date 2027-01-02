@@ -58,14 +58,20 @@ class SystemReleaseTests(unittest.TestCase):
         self.assertIn('checksum mismatch',result.stderr)
 
     def test_optional_plugin_has_only_the_native_helper(self):
-        from unittest.mock import patch
         import release
 
-        with patch.object(release, 'compile_gemini', return_value=b'MZ-fixture'):
-            result = release.build_gemini('HEAD', self.temp)
-        with zipfile.ZipFile(result['archive']) as plugin:
+        # Real native builds catch source-directory dependent code generation.
+        first = release.build_gemini('HEAD', self.temp / 'one')
+        second = release.build_gemini('HEAD', self.temp / 'two')
+        self.assertEqual(snapshot(self.temp / 'one'), snapshot(self.temp / 'two'))
+        self.assertEqual(first['commit'], second['commit'])
+        with zipfile.ZipFile(first['archive']) as plugin:
             self.assertEqual(plugin.namelist(), ['gemini-desktop/paoe-gemini.exe'])
-            self.assertEqual(plugin.read(plugin.namelist()[0]), b'MZ-fixture')
+            helper = plugin.extract(plugin.namelist()[0], self.temp)
+        stop = self.temp / 'STOP'
+        stop.touch()
+        result = run([helper, 'probe', 'https://gemini.google.com/app/synthetic', str(stop)])
+        self.assertEqual(result.stdout, 'stopped')
 
     def test_gemini_build_rejects_prebuilt_and_cleans_failed_compilation(self):
         from unittest.mock import patch

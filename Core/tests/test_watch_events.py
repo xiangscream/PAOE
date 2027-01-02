@@ -8,11 +8,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_content_watch import ContentWatchTests
+import test_content_watch
 from paos_content_watch import ContentWatcher
 
 
-class WatchEventTests(ContentWatchTests):
+class WatchEventTests(test_content_watch.ContentWatchFixture):
     def test_same_size_and_mtime_event_reads_new_content(self):
         import os
         file = self.write("Works/same.md", "first")
