@@ -184,7 +184,12 @@ def check(path, commit, python_zip, desktop):
         subprocess.run([*python, "Core/tests/system-board/test_activity.py", "-v"], cwd=root, env=board_env, check=True)
         subprocess.run([*python, "tests/ui/live_activity.py", "--count", "4"], cwd=root, env=board_env, check=True)
         subprocess.run([*python, "Core/tests/system-board/interaction.py"], cwd=root, env=board_env, check=True)
-        subprocess.run([*python, "Core/code/paoe/scripts/verify.py"],
+        # Skip already-verified REQUIRED cases & system-board subdir in verify.py to eliminate 100+ duplicate runs.
+        skip_file = Path(scratch) / "already_verified_tests.txt"
+        skip_file.write_text("\n".join(REQUIRED) + "\n", encoding="utf-8")
+        subprocess.run([*python, "Core/code/paoe/scripts/verify.py",
+                        "--skip-tests-file", str(skip_file),
+                        "--exclude-subdirs", "system-board"],
                        cwd=root, check=True)
     print("Verified distribution", info, flush=True)
 
