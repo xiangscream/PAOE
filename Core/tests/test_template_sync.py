@@ -153,6 +153,19 @@ class TemplateSyncTests(unittest.TestCase):
         self.assertEqual(code,1,out);self.assertIn('stale',out);self.assertIn('聚合已过期',out)
         self.assertEqual(before,self.snapshot())
 
+    def test_block_links_require_a_real_block_outside_fences(self):
+        guide = self.system / 'Guide'
+        page = guide / 'INDEX.md'
+        note = guide / 'note.md'
+        note.write_text('正文 ^end-2\n\n^m-S010-test-12\n\n示例 ^inline 在这里\n'
+                        '~~~text\n^example\n~~~\n', encoding='utf-8')
+        links = ['^end-2', '%5Em-S010-test-12', '^example', '^inline', '^lost']
+        page.write_text('\n'.join(f'[原文](note.md#{key})' for key in links), encoding='utf-8')
+        before = self.snapshot()
+        errors, _ = checks.inspect_markdown(page)
+        self.assertEqual([e.split('#')[-1] for e in errors], links[2:])
+        self.assertEqual(self.snapshot(), before)
+
     def test_history_heading_supports_obsidian_text_and_slug(self):
         guide = self.system / 'Guide'
         (guide / 'HISTORY.md').write_text('## 裁决 · 版本 2\n', encoding='utf-8')
